@@ -346,7 +346,7 @@ def report(call, record, offset, reason, matched, minutes):
                   % secs(record["first_in"], record["playing"]))
     elif record:
         print()
-        print("resist  the page record does not belong to this call, so its times are not used")
+        print("SKIP   the page record does not belong to this call, so its times are not used")
 
     if call:
         print("-" * 78)
