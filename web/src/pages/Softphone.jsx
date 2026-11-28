@@ -830,7 +830,11 @@ export default function Softphone() {
       video: settings.video ? (settings.camId ? { deviceId: { exact: settings.camId } } : true) : false,
     };
     const inviter = new sip.Inviter(ua, sip.UserAgent.makeURI(`sip:${target}@${domain}`), {
-      sessionDescriptionHandlerOptions: { constraints: media },
+      // A call must not wait for ICE gathering to finish before it is placed:
+      // one TURN server that never answers keeps gathering open, and the far end
+      // hears silence long after it answered. A bounded wait keeps whatever
+      // candidates arrived and sends the offer.
+      sessionDescriptionHandlerOptions: { constraints: media, iceGatheringTimeout: 1500 },
     });
     constraintsRef.current = media;
     // The far end talks back in SIP responses before it answers: 180 and 183 are
@@ -926,6 +930,10 @@ export default function Softphone() {
       await invitation.accept({
         sessionDescriptionHandlerOptions: {
           constraints: offeredVideo ? constraints : { ...constraints, video: false },
+          // The answer goes out after a bounded gathering wait, not after every
+          // candidate has been tried: a stalled TURN allocation held the 200 OK
+          // for 16 s and the caller kept hearing ringback.
+          iceGatheringTimeout: 1500,
         },
       });
     } catch (err) {
