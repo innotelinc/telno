@@ -14,11 +14,10 @@ set -u
 i=0
 while [ "$i" -lt 60 ]; do
   if asterisk -rx 'core show version' >/dev/null 2>&1; then
-    if asterisk -rx 'rtp set debug on' >/dev/null 2>&1; then
-      echo "[trace-arm] RTP packet trace armed"
-    else
-      echo "[trace-arm] Asterisk answered but refused the trace" >&2
-    fi
+    # Asterisk's own reply goes to the log: "RTP Packet Debugging Enabled" is
+    # the switch saying the trace is on, not this script claiming it.
+    reply=$(asterisk -rx 'rtp set debug on' 2>&1)
+    echo "[trace-arm] ${reply:-the CLI gave no reply}" 
     exit 0
   fi
   i=$((i + 1))
