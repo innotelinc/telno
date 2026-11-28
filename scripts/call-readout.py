@@ -181,7 +181,7 @@ def timeline(raw):
         "callId": (data.get("callId") or "").strip(),
         "sent": dt.datetime.fromtimestamp(data["sentAt"] / 1000.0, UTC) if data.get("sentAt") else None,
         "received": dt.datetime.fromtimestamp(data["receivedAt"] / 1000.0, UTC) if data.get("receivedAt") else None,
-        "click": None, "playing": None, "track": None, "warm": None,
+        "click": None, "playing": None, "track": None,
         "first_in": None, "first_out": None, "cleared": None,
         "gum_call": None, "gum_ok": None,
     }
@@ -193,8 +193,6 @@ def timeline(raw):
             record["click"] = record["click"] or stamp(rel)
         elif kind == "click" and re.search(r"answer", event.get("label", ""), re.I):
             record["click"] = record["click"] or stamp(rel)
-        elif kind == "warm-state":
-            record["warm"] = dict(event)
         elif kind == "playing":
             record["playing"] = record["playing"] or stamp(rel)
         elif kind in ("track", "audio", "video"):
@@ -288,25 +286,6 @@ def pin(record, calls, wanted):
     return None, offset, "click matches no call in the window", False
 
 
-def describe_warm(warm):
-    """What the ringing-time device request did, in the words that decide next steps."""
-    if not warm.get("asked"):
-        return "never asked while ringing"
-    if warm.get("failed"):
-        return "the warm-up failed" + (" after %.1fs" % (warm["waitedMs"] / 1000.0) if warm.get("waitedMs") else "")
-    if warm.get("openMs") is not None:
-        parts = ["held, opened in %.1fs" % (warm["openMs"] / 1000.0)]
-        if warm.get("ringMs"):
-            parts.append("after %.1fs of ringing" % (warm["ringMs"] / 1000.0))
-        return ", ".join(parts)
-    waited = "still opening"
-    if warm.get("waitedMs"):
-        waited += " after %.1fs" % (warm["waitedMs"] / 1000.0)
-    if warm.get("ringMs"):
-        waited += " (ring %.1fs)" % (warm["ringMs"] / 1000.0)
-    return waited
-
-
 # ------------------------------------------------------------------- report --
 
 def report(call, record, offset, reason, matched, minutes):
@@ -337,8 +316,6 @@ def report(call, record, offset, reason, matched, minutes):
             print("       page clock vs switch: %+.2fs" % offset.total_seconds())
         if record["callId"]:
             print("       record Call-ID: %s" % record["callId"])
-        if record["warm"] is not None:
-            print("       microphone at Answer: %s" % describe_warm(record["warm"]))
 
     print("-" * 78)
     if clicked:
