@@ -1031,6 +1031,12 @@ export default function Softphone() {
       // hearing the caller belong to the page, and only the page can time them.
       callTimeline.arm(extension, invitation.request?.getHeader?.('X-Telno-Call') || '');
       callTimeline.mark('answer-click');
+      // Whether the ringing call had the device open when Answer was pressed:
+      // the difference between "warmed, and it did not help" and "never warmed".
+      callTimeline.mark('warm-state', {
+        held: !!warmStreamRef.current,
+        pending: !!warmPromiseRef.current,
+      });
       // If the invitation arrived before this page could warm the device (a
       // reconnect, or a warm-up that failed), ask now: accept() below reuses
       // whatever is already open.
@@ -1051,6 +1057,9 @@ export default function Softphone() {
       // and holding it would keep the microphone indicator on for the duration.
       releaseWarmMicrophone();
     } catch (err) {
+      // accept() can fail on a dead transport or a refused device; a warm stream
+      // left behind would hold the microphone for a call that never happened.
+      releaseWarmMicrophone();
       toast.error('Could not answer', err.message);
     }
   };

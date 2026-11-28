@@ -181,7 +181,7 @@ def timeline(raw):
         "callId": (data.get("callId") or "").strip(),
         "sent": dt.datetime.fromtimestamp(data["sentAt"] / 1000.0, UTC) if data.get("sentAt") else None,
         "received": dt.datetime.fromtimestamp(data["receivedAt"] / 1000.0, UTC) if data.get("receivedAt") else None,
-        "click": None, "playing": None, "track": None,
+        "click": None, "playing": None, "track": None, "warm": None,
         "first_in": None, "first_out": None, "cleared": None,
         "gum_call": None, "gum_ok": None,
     }
@@ -193,6 +193,8 @@ def timeline(raw):
             record["click"] = record["click"] or stamp(rel)
         elif kind == "click" and re.search(r"answer", event.get("label", ""), re.I):
             record["click"] = record["click"] or stamp(rel)
+        elif kind == "warm-state":
+            record["warm"] = {"held": bool(event.get("held")), "pending": bool(event.get("pending"))}
         elif kind == "playing":
             record["playing"] = record["playing"] or stamp(rel)
         elif kind in ("track", "audio", "video"):
@@ -316,6 +318,10 @@ def report(call, record, offset, reason, matched, minutes):
             print("       page clock vs switch: %+.2fs" % offset.total_seconds())
         if record["callId"]:
             print("       record Call-ID: %s" % record["callId"])
+        if record["warm"] is not None:
+            state = ("held" if record["warm"]["held"]
+                     else "still opening" if record["warm"]["pending"] else "not warmed")
+            print("       microphone at Answer: %s" % state)
 
     print("-" * 78)
     if clicked:
