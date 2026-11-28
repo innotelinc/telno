@@ -643,7 +643,7 @@ export default function Softphone() {
       // SIP.js asks for its local media through a factory; that is the seam for
       // handing over the stream acquired while ringing, without patching
       // getUserMedia for the whole page.
-      const webSip = await import('sip.js/lib/platform/web');
+      const { defaultSessionDescriptionHandlerFactory } = await import('sip.js/lib/platform/web');
       const domain = new URL(data.wssUrl.replace(/^wss:/, 'https:')).hostname;
 
       const constraints = {
@@ -707,11 +707,9 @@ export default function Softphone() {
         transportOptions: { server: data.wssUrl },
         authorizationUsername: data.sip.authUser,
         authorizationPassword: data.sip.password,
-        // A self-signed switch certificate is the normal case on first boot; a
-        // production deployment should install a real one and drop this.
-        sessionDescriptionHandlerFactory: webSip.defaultSessionDescriptionHandlerFactory(async (wanted) => {
+        sessionDescriptionHandlerFactory: defaultSessionDescriptionHandlerFactory(async (wanted) => {
           const warm = warmStreamRef.current;
-          if (warm && !(wanted && wanted.video)) {
+          if (warm && !wanted?.video) {
             handoffRef.current = true;
             // The call owns this stream from here: teardown must not stop it
             // twice, and a later ring must not reuse it.
@@ -721,6 +719,8 @@ export default function Softphone() {
           }
           return navigator.mediaDevices.getUserMedia(wanted);
         }),
+        // A self-signed switch certificate is the normal case on first boot; a
+        // production deployment should install a real one and drop this.
         sessionDescriptionHandlerFactoryOptions: {
           peerConnectionConfiguration: {
             iceServers: data.iceServers,
