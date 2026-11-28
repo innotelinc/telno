@@ -410,6 +410,37 @@ export default function Softphone() {
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
   }, []);
 
+  // The caller's voice must not wait for the dialog to be confirmed: the ACK can
+  // land seconds after media is already flowing, and a play() the browser refuses
+  // is silent on purpose.  So the stream is attached as soon as there are tracks,
+  // and a refusal is retried on the next gesture instead of being swallowed --
+  // otherwise a caller talks into a muted element for as long as confirmation
+  // takes.
+  const attachRemoteAudio = useCallback((pc) => {
+    const element = remoteAudioRef.current;
+    if (!pc || !element) return;
+    const stream = element.srcObject instanceof MediaStream ? element.srcObject : new MediaStream();
+    const absorb = (track) => {
+      if (track && track.kind === 'audio' && !stream.getTracks().includes(track)) stream.addTrack(track);
+    };
+    pc.getReceivers().forEach((receiver) => absorb(receiver.track));
+    pc.addEventListener('track', (event) => absorb(event.track));
+    if (element.srcObject !== stream) element.srcObject = stream;
+    const play = () => {
+      const started = element.play?.();
+      if (started && started.catch) started.catch(() => {});
+    };
+    play();
+    const retry = () => play();
+    document.addEventListener('pointerdown', retry, { once: true });
+    document.addEventListener('keydown', retry, { once: true });
+    element.addEventListener('playing', () => {
+      document.removeEventListener('pointerdown', retry);
+      document.removeEventListener('keydown', retry);
+    }, { once: true });
+  }, []);
+
+
   const hangup = useCallback(async () => {
     const session = sessionRef.current;
     try {
@@ -574,10 +605,7 @@ export default function Softphone() {
                 remoteVideoRef.current.srcObject = remote;
                 remoteVideoRef.current.play?.().catch(() => {});
               }
-              if (remoteAudioRef.current) {
-                remoteAudioRef.current.srcObject = remote;
-                remoteAudioRef.current.play?.().catch(() => {});
-              }
+              attachRemoteAudio(pc);
               const local = new MediaStream();
               pc.getSenders().forEach((sender) => sender.track && local.addTrack(sender.track));
               localStreamRef.current = local;
@@ -871,10 +899,7 @@ export default function Softphone() {
           }
           // Audio plays through its own element so the volume slider and the
           // speaker switch act on the call and nothing else.
-          if (remoteAudioRef.current) {
-            remoteAudioRef.current.srcObject = remote;
-            remoteAudioRef.current.play?.().catch(() => {});
-          }
+          attachRemoteAudio(pc);
           const local = new MediaStream();
           pc.getSenders().forEach((sender) => sender.track && local.addTrack(sender.track));
           localStreamRef.current = local;
@@ -936,6 +961,9 @@ export default function Softphone() {
           iceGatheringTimeout: 1500,
         },
       });
+      // The tracks exist as soon as the answer is applied; wire the
+      // caller's voice now instead of waiting for confirmation.
+      attachRemoteAudio(sessionRef.current?.sessionDescriptionHandler?.peerConnection);
     } catch (err) {
       toast.error('Could not answer', err.message);
     }
