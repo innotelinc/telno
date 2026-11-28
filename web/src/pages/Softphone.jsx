@@ -187,6 +187,9 @@ export default function Softphone() {
   const warmStreamRef = useRef(null);
   const warmWantedRef = useRef(false);
   const warmPromiseRef = useRef(null);
+  // Set by the stream factory when accept() really takes the ringing stream:
+  // "it should have" and "it did" are different claims.
+  const handoffRef = useRef(false);
   // The mask graph currently in the outbound audio path, and the original track
   // it replaced so "off" can put the real microphone back.
   const maskRef = useRef(null);
@@ -637,6 +640,10 @@ export default function Softphone() {
 
       const sip = await import('sip.js');
       const { UserAgent, Registerer } = sip;
+      // SIP.js asks for its local media through a factory; that is the seam for
+      // handing over the stream acquired while ringing, without patching
+      // getUserMedia for the whole page.
+      const webSip = await import('sip.js/lib/platform/web');
       const domain = new URL(data.wssUrl.replace(/^wss:/, 'https:')).hostname;
 
       const constraints = {
@@ -702,6 +709,18 @@ export default function Softphone() {
         authorizationPassword: data.sip.password,
         // A self-signed switch certificate is the normal case on first boot; a
         // production deployment should install a real one and drop this.
+        sessionDescriptionHandlerFactory: webSip.defaultSessionDescriptionHandlerFactory(async (wanted) => {
+          const warm = warmStreamRef.current;
+          if (warm && !(wanted && wanted.video)) {
+            handoffRef.current = true;
+            // The call owns this stream from here: teardown must not stop it
+            // twice, and a later ring must not reuse it.
+            warmStreamRef.current = null;
+            warmWantedRef.current = false;
+            return warm;
+          }
+          return navigator.mediaDevices.getUserMedia(wanted);
+        }),
         sessionDescriptionHandlerFactoryOptions: {
           peerConnectionConfiguration: {
             iceServers: data.iceServers,
@@ -1028,34 +1047,20 @@ export default function Softphone() {
       // hearing the caller belong to the page, and only the page can time them.
       callTimeline.arm(extension, invitation.request?.getHeader?.('X-Telno-Call') || '');
       callTimeline.mark('answer-click');
-      // The device was opened while the call was ringing. Handing that stream to
-      // the peer connection is what removes the second open from the answer
-      // path: holding a second stream did not help (2.4 s median against 2.9 s
-      // cold) because accept() opened its own anyway.
-      const warm = offeredVideo ? null : warmStreamRef.current;
-      const media = navigator.mediaDevices;
-      const own = media?.getUserMedia;
-      if (warm && own) {
-        media.getUserMedia = async () => warm;
-        // The call owns this stream now; the recorder must not stop it later.
-        warmStreamRef.current = null;
-        warmWantedRef.current = false;
-      }
-      try {
-        await invitation.accept({
-          sessionDescriptionHandlerOptions: {
-            constraints: offeredVideo ? constraints : { ...constraints, video: false },
-            // The answer goes out after a bounded gathering wait, not after every
-            // candidate has been tried: a stalled TURN allocation held the 200 OK
-            // for 16 s and the caller kept hearing ringback.
-            iceGatheringTimeout: 1500,
-          },
-        });
-      } finally {
-        // accept() is the only thing that may see the warm stream.
-        if (warm && own) media.getUserMedia = own;
-        if (warm) warm.getTracks().forEach((track) => (track.enabled = true));
-      }
+      // The peer connection takes the ringing stream through the factory above,
+      // so this only has to record whether it did.
+      handoffRef.current = false;
+      const warmWasHeld = !!warmStreamRef.current;
+      await invitation.accept({
+        sessionDescriptionHandlerOptions: {
+          constraints: offeredVideo ? constraints : { ...constraints, video: false },
+          // The answer goes out after a bounded gathering wait, not after every
+          // candidate has been tried: a stalled TURN allocation held the 200 OK
+          // for 16 s and the caller kept hearing ringback.
+          iceGatheringTimeout: 1500,
+        },
+      });
+      callTimeline.mark('handoff', { held: warmWasHeld, used: handoffRef.current });
       // The tracks exist as soon as the answer is applied; wire the
       // caller's voice now instead of waiting for confirmation.
       attachRemoteAudio(sessionRef.current?.sessionDescriptionHandler?.peerConnection);
