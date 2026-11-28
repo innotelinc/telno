@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, prettyNumber } from '../api.js';
+import { callTimeline } from '../lib/callTimeline.js';
 import { Badge, Button, Card, Empty, Icon, Input, Loading, PageHeader, Select, Stat, Switch, useToast } from '../ui.jsx';
 import { isSoftphoneWindow, openSoftphoneWindow } from '../softphoneWindow.js';
 import { readLine, saveLine } from '../softphoneLine.js';
@@ -644,6 +645,12 @@ export default function Softphone() {
             setSharing(false);
             setMuted(false);
             sendPresence('idle', '');
+            // Hand the record over: a call that ended is the only moment this
+            // is worth anything to anyone.
+            const timeline = callTimeline.finish();
+            if (timeline && timeline.ev.length > 1) {
+              api.post('/softphone/timeline', { extension, timeline }).catch(() => {});
+            }
           }
         });
       };
@@ -873,6 +880,8 @@ export default function Softphone() {
       audio: settings.micId ? { deviceId: { exact: settings.micId } } : true,
       video: settings.video ? (settings.camId ? { deviceId: { exact: settings.camId } } : true) : false,
     };
+    callTimeline.arm(extension);
+    callTimeline.mark('dial', { to: target });
     const inviter = new sip.Inviter(ua, sip.UserAgent.makeURI(`sip:${target}@${domain}`), {
       // A call must not wait for ICE gathering to finish before it is placed:
       // one TURN server that never answers keeps gathering open, and the far end
@@ -928,6 +937,10 @@ export default function Softphone() {
         // A call that ends before it was answered is a refusal, not a call that
         // happened: say why once, from the inviter's own response.
         if (!startedAtRef.current) reportOutcome(inviter.inviteResponse?.message?.statusCode);
+        const timeline = callTimeline.finish();
+        if (timeline && timeline.ev.length > 1) {
+          api.post('/softphone/timeline', { extension, timeline }).catch(() => {});
+        }
         sessionRef.current = null;
         startedAtRef.current = 0;
         stopMedia();
@@ -968,6 +981,10 @@ export default function Softphone() {
     const constraints = constraintsRef.current || { audio: true, video: false };
     const offeredVideo = /^m=video\b/m.test(String(invitation.request?.body || ''));
     try {
+      // The timeline starts at the click: the seconds between answering and
+      // hearing the caller belong to the page, and only the page can time them.
+      callTimeline.arm(extension);
+      callTimeline.mark('answer-click');
       await invitation.accept({
         sessionDescriptionHandlerOptions: {
           constraints: offeredVideo ? constraints : { ...constraints, video: false },

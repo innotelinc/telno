@@ -1,4 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { db_, now } from '../db/index.js';
 import { config } from '../config.js';
 import { CALLER_ID_MODES, VOICE_MASKS, scifPolicy } from '../lib/scif.js';
@@ -395,6 +397,29 @@ export default async function softphoneRoutes(app) {
    * switch setting, so saving it regenerates and reloads the configuration
    * rather than waiting for the next unrelated change.
    */
+  /**
+   * The browser's own call timeline.
+   *
+   * Written next to the database so `scripts/call-readout.py` can print the
+   * whole call -- carrier, switch and page on one clock -- without anyone
+   * attaching a debugger to the tab. One file per line, last call wins: this is
+   * a diagnostic, not a call record, and the CDRs remain the record.
+   */
+  app.post('/softphone/timeline', async (request) => {
+    const extension = extensionFor(request.body?.extension, request.account);
+    const timeline = request.body?.timeline;
+    if (!timeline || !Array.isArray(timeline.ev)) throw badRequest('timeline is required');
+    if (!timeline.arm || !timeline.arm.epoch) throw badRequest('timeline.arm is required');
+    const body = JSON.stringify({ extension: extension.extension, ...timeline });
+    if (body.length > 262144) throw badRequest('timeline is too large');
+
+    const dir = resolve(config.dataDir, 'timelines');
+    mkdirSync(dir, { recursive: true });
+    const file = resolve(dir, `${extension.extension}.json`);
+    writeFileSync(file, body);
+    return { ok: true, events: timeline.ev.length };
+  });
+
   app.post('/softphone/scif', async (request) => {
     const account = request.account;
     const extension = extensionFor(request.body?.extension, account);
