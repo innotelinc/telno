@@ -210,6 +210,8 @@ export default function Softphone() {
   const [volume, setVolume] = useState(1);
   const [sinkId, setSinkId] = useState('');
   const remoteAudioRef = useRef(null);
+  // The gesture retry armed by attachRemoteAudio, so a hangup can take it back.
+  const audioRetryRef = useRef(null);
   const outcomeAtRef = useRef({ at: 0, code: 0 });
 
   // Every way an outbound call can end without being answered, in plain words.
@@ -403,6 +405,19 @@ export default function Softphone() {
     const mask = maskRef.current;
     maskRef.current = null;
     mask?.mask.stop();
+    // A hangup gives the remote stream back: an element left playing a dead
+    // stream is a later call that can inherit it.
+    const retryPlay = audioRetryRef.current;
+    audioRetryRef.current = null;
+    if (retryPlay) {
+      document.removeEventListener('pointerdown', retryPlay);
+      document.removeEventListener('keydown', retryPlay);
+    }
+    const remoteAudio = remoteAudioRef.current;
+    if (remoteAudio) {
+      remoteAudio.pause();
+      remoteAudio.srcObject = null;
+    }
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
     cameraTrackRef.current = null;
@@ -432,6 +447,7 @@ export default function Softphone() {
     };
     play();
     const retry = () => play();
+    audioRetryRef.current = retry;
     document.addEventListener('pointerdown', retry, { once: true });
     document.addEventListener('keydown', retry, { once: true });
     element.addEventListener('playing', () => {
