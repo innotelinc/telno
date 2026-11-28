@@ -190,9 +190,29 @@ services:
   # unreadable to it, and coturn then silently falls back to its own defaults — no
   # realm, no auth, every interface — which is an open relay that accepts any
   # credential.
+
+  # Preflight for the relay. A missing config, an unreadable one, or a
+  # static-auth-secret that disagrees with TURN_SECRET stops the deploy here,
+  # with one line saying which, instead of leaving coturn in a restart loop.
+  coturn-check:
+    image: coturn/coturn:4.6.2-alpine
+    container_name: coturn-check
+    restart: "no"
+    profiles: ['turn']
+    network_mode: none
+    entrypoint: ['/bin/sh', '/opt/coturn/check.sh']
+    environment:
+      TURN_SECRET: ${TURN_SECRET:-}
+    volumes:
+      - ${TURN_CONFIG_FILE:-/opt/coturn/turnserver.conf}:/etc/coturn/turnserver.conf:ro
+      - /opt/coturn/check.sh:/opt/coturn/check.sh:ro
+
   coturn:
     image: coturn/coturn:4.6.2-alpine
     container_name: coturn
+    depends_on:
+      coturn-check:
+        condition: service_completed_successfully
     restart: unless-stopped
     profiles: ['turn']
     # Host networking: the relay puts the host's own addresses in its candidates,
