@@ -194,7 +194,7 @@ def timeline(raw):
         elif kind == "click" and re.search(r"answer", event.get("label", ""), re.I):
             record["click"] = record["click"] or stamp(rel)
         elif kind == "warm-state":
-            record["warm"] = {"held": bool(event.get("held")), "pending": bool(event.get("pending"))}
+            record["warm"] = dict(event)
         elif kind == "playing":
             record["playing"] = record["playing"] or stamp(rel)
         elif kind in ("track", "audio", "video"):
@@ -288,6 +288,25 @@ def pin(record, calls, wanted):
     return None, offset, "click matches no call in the window", False
 
 
+def describe_warm(warm):
+    """What the ringing-time device request did, in the words that decide next steps."""
+    if not warm.get("asked"):
+        return "never asked while ringing"
+    if warm.get("failed"):
+        return "the warm-up failed" + (" after %.1fs" % (warm["waitedMs"] / 1000.0) if warm.get("waitedMs") else "")
+    if warm.get("openMs") is not None:
+        parts = ["held, opened in %.1fs" % (warm["openMs"] / 1000.0)]
+        if warm.get("ringMs"):
+            parts.append("after %.1fs of ringing" % (warm["ringMs"] / 1000.0))
+        return ", ".join(parts)
+    waited = "still opening"
+    if warm.get("waitedMs"):
+        waited += " after %.1fs" % (warm["waitedMs"] / 1000.0)
+    if warm.get("ringMs"):
+        waited += " (ring %.1fs)" % (warm["ringMs"] / 1000.0)
+    return waited
+
+
 # ------------------------------------------------------------------- report --
 
 def report(call, record, offset, reason, matched, minutes):
@@ -319,9 +338,7 @@ def report(call, record, offset, reason, matched, minutes):
         if record["callId"]:
             print("       record Call-ID: %s" % record["callId"])
         if record["warm"] is not None:
-            state = ("held" if record["warm"]["held"]
-                     else "still opening" if record["warm"]["pending"] else "not warmed")
-            print("       microphone at Answer: %s" % state)
+            print("       microphone at Answer: %s" % describe_warm(record["warm"]))
 
     print("-" * 78)
     if clicked:

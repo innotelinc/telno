@@ -187,6 +187,12 @@ export default function Softphone() {
   const warmStreamRef = useRef(null);
   const warmWantedRef = useRef(false);
   const warmPromiseRef = useRef(null);
+  // When the ringing-time device request started and how it ended: the only way
+  // to tell a warm-up that helped from one that never resolved.
+  const warmStartRef = useRef(0);
+  const warmEndRef = useRef(0);
+  const warmFailedRef = useRef(false);
+  const inviteAtRef = useRef(0);
   // The mask graph currently in the outbound audio path, and the original track
   // it replaced so "off" can put the real microphone back.
   const maskRef = useRef(null);
@@ -414,11 +420,15 @@ export default function Softphone() {
     if (warmStreamRef.current || warmPromiseRef.current) return;
     const media = navigator.mediaDevices;
     if (!media?.getUserMedia) return;
+    warmStartRef.current = performance.now();
+    warmEndRef.current = 0;
+    warmFailedRef.current = false;
     const pending = media.getUserMedia({ audio: true, video: false });
     warmPromiseRef.current = pending;
     pending
       .then((stream) => {
         warmPromiseRef.current = null;
+        warmEndRef.current = performance.now();
         // Declined, cancelled or already answered while the device was opening:
         // a stream nobody wants now would leave the microphone light on for a
         // call that is not happening.
@@ -432,6 +442,8 @@ export default function Softphone() {
         // No device, or the permission was refused: accept() asks again and the
         // call behaves as it did before, one prompt later.
         warmPromiseRef.current = null;
+        warmEndRef.current = performance.now();
+        warmFailedRef.current = true;
       });
   }, []);
 
@@ -730,7 +742,9 @@ export default function Softphone() {
             // Answer with the same media preferences as an outgoing call.
             constraintsRef.current = constraints;
             // The ring is the chance to have the device ready before the click:
-            // see warmMicrophone.
+            // see warmMicrophone. The instant is kept because how long it had is
+            // part of whether it could have helped.
+            inviteAtRef.current = performance.now();
             warmMicrophone();
           },
         },
@@ -1036,11 +1050,19 @@ export default function Softphone() {
       callTimeline.mark('warm-state', {
         held: !!warmStreamRef.current,
         pending: !!warmPromiseRef.current,
+        asked: !!warmStartRef.current,
+        failed: !!warmFailedRef.current,
+        openMs: warmStartRef.current && warmEndRef.current
+          ? Math.round(warmEndRef.current - warmStartRef.current)
+          : null,
+        waitedMs: warmStartRef.current ? Math.round(performance.now() - warmStartRef.current) : null,
+        ringMs: inviteAtRef.current ? Math.round(performance.now() - inviteAtRef.current) : null,
       });
-      // If the invitation arrived before this page could warm the device (a
-      // reconnect, or a warm-up that failed), ask now: accept() below reuses
-      // whatever is already open.
-      warmMicrophone();
+      // The warm stream is closed before accept() asks for its own. Two requests
+      // for the same device at once is what a 6.51 s open looks like: one at a
+      // time, and the answer request starts from a device that was open a
+      // moment ago rather than one that has never been touched.
+      releaseWarmMicrophone();
       await invitation.accept({
         sessionDescriptionHandlerOptions: {
           constraints: offeredVideo ? constraints : { ...constraints, video: false },
