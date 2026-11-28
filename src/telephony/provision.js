@@ -475,7 +475,7 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
       actions.push(
         `Set(__TELNO_PARK_EXT=${num})`,
         `Set(CHANNEL(parkinglot)=${parkingLot()})`,
-        `Dial(${ringTargets(num)},${config.parking.ringSeconds},tTb(telno-callid))`,
+        `Dial(${ringTargets(num)},${config.parking.ringSeconds},tTb(telno-callid^s^1))`,
         'Park()'
       );
     } else {
@@ -483,7 +483,7 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
       // same extension, so an operator answers wherever they are. Dialing only
       // the desk endpoint alone would leave a browser-only extension unreachable.
       actions.push(
-        `Dial(${ringTargets(num)},25,tTb(telno-callid))`
+        `Dial(${ringTargets(num)},25,tTb(telno-callid^s^1))`
       );
       if (ext.voicemail) actions.push(`VoiceMail(${num}@default,u)`);
     }
@@ -577,7 +577,7 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
   // by the clock.
   out.push(
     '[telno-callid]',
-    'exten => _X.,1,GotoIf($["${TELNO_CALL}" = ""]?done)',
+    'exten => s,1,GotoIf($["${TELNO_CALL}" = ""]?done)',
     ' same => n,Set(PJSIP_HEADER(add,X-Telno-Call)=${TELNO_CALL})',
     ' same => n(done),Return()',
     ''
@@ -621,7 +621,7 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
           ` same => n,Set(__TELNO_DID=${plain(did.e164)})`,
         ` same => n,Set(__TELNO_CALL=\${PJSIP_HEADER(read,call-id)})`,
           ...recordLines,
-          ` same => n,Dial(${ringTargets(safe(did.extension))},20,tTb(telno-callid))`,
+          ` same => n,Dial(${ringTargets(safe(did.extension))},20,tTb(telno-callid^s^1))`,
           ' same => n,GotoIf($["${DIALSTATUS}"="ANSWER"]?answered)',
           ' same => n,Goto(telno-fax-in,s,1)',
           ' same => n(answered),Hangup()',
