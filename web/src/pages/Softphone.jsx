@@ -428,9 +428,10 @@ export default function Softphone() {
         }
         warmStreamRef.current = stream;
       })
-      .catch(() => {
-        // No device, or permission refused: accept() asks again and the call
-        // behaves as it always did, one prompt later.
+      .catch((err) => {
+        // No device, or permission refused: accept() asks again, with the
+        // click's gesture behind it, and the call behaves as it always did.
+        callTimeline.mark('warm-failed', { error: (err && err.name) || 'unknown' });
         warmPromiseRef.current = null;
       });
   }, []);
@@ -709,6 +710,10 @@ export default function Softphone() {
         authorizationPassword: data.sip.password,
         sessionDescriptionHandlerFactory: defaultSessionDescriptionHandlerFactory(async (wanted) => {
           const warm = warmStreamRef.current;
+          // The factory being asked at all is the fact worth keeping: a handoff
+          // that never happened because nobody asked looks like one that was
+          // offered and declined.
+          callTimeline.mark('media-request', { warm: !!warm });
           if (warm && !wanted?.video) {
             handoffRef.current = true;
             // The call owns this stream from here: teardown must not stop it
@@ -1050,7 +1055,6 @@ export default function Softphone() {
       // The peer connection takes the ringing stream through the factory above,
       // so this only has to record whether it did.
       handoffRef.current = false;
-      const warmWasHeld = !!warmStreamRef.current;
       await invitation.accept({
         sessionDescriptionHandlerOptions: {
           constraints: offeredVideo ? constraints : { ...constraints, video: false },
@@ -1060,7 +1064,7 @@ export default function Softphone() {
           iceGatheringTimeout: 1500,
         },
       });
-      callTimeline.mark('handoff', { held: warmWasHeld, used: handoffRef.current });
+      callTimeline.mark('handoff', { used: handoffRef.current });
       // The tracks exist as soon as the answer is applied; wire the
       // caller's voice now instead of waiting for confirmation.
       attachRemoteAudio(sessionRef.current?.sessionDescriptionHandler?.peerConnection);
