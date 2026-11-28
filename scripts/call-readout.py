@@ -99,6 +99,15 @@ def carrier(minutes):
         cdr = next((e for e in window if e.get("kind") == "cdr"), None)
         calls.append({
             "call": call_id,
+            # The switch is invited on a second dialog with its own Call-ID, and
+            # that is the one stamped onto the browser leg; the record names it,
+            # so the carrier's call has to answer to both. That dialog's events
+            # are keyed by its own id, not the carrier's, so it is found by the
+            # time it was placed rather than by the call it belongs to.
+            "peers": sorted({e.get("call") for e in events
+                             if e.get("kind") == "peer-invite" and e.get("call")
+                             and invite["_at"] - dt.timedelta(seconds=2) <= e["_at"]
+                             <= (cdr["_at"] if cdr else invite["_at"] + dt.timedelta(minutes=3))}),
             "invite": invite,
             "answered": answered,
             "cdr": cdr,
@@ -178,7 +187,11 @@ def timeline(raw):
     }
     for event in data.get("ev") or []:
         kind, rel = event.get("kind"), event.get("t", 0)
-        if kind == "click" and re.search(r"answer", event.get("label", ""), re.I):
+        if kind == "answer-click":
+            # The page marks the moment Answer was pressed itself; a labelled
+            # click only exists when the click listener happened to catch it.
+            record["click"] = record["click"] or stamp(rel)
+        elif kind == "click" and re.search(r"answer", event.get("label", ""), re.I):
             record["click"] = record["click"] or stamp(rel)
         elif kind == "playing":
             record["playing"] = record["playing"] or stamp(rel)
@@ -210,7 +223,12 @@ def load_timeline(page_arg, stdin_arg):
         # open pipe with nothing behind it.
         ready, _, _ = select.select([sys.stdin], [], [], 0.2)
         if ready:
-            return sys.stdin.read()
+            text = sys.stdin.read()
+            # A script run over ssh has stdin attached and already at EOF: that
+            # is an empty read, not a record, and it must not hide the one the
+            # switch exported.
+            if text.strip():
+                return text
     return run(["docker", "exec", "telno", "sh", "-c",
                 "ls -t %s 2>/dev/null | head -1 | xargs -r cat" % TIMELINE_GLOB])
 
@@ -235,10 +253,14 @@ def pin(record, calls, wanted):
         return wanted, offset, "no page record", False
 
     call_id = record["callId"]
-    if call_id and wanted and not same_call(call_id, wanted["call"]):
+
+    def named_by(call):
+        return any(same_call(call_id, one) for one in [call["call"]] + call.get("peers", []))
+
+    if call_id and wanted and not named_by(wanted):
         return wanted, offset, "record names another call (%s)" % call_id, False
     if call_id:
-        hits = [c for c in calls if same_call(call_id, c["call"])]
+        hits = [c for c in calls if named_by(c)]
         if len(hits) == 1:
             return hits[0], offset, "matched by SIP Call-ID", True
         if not hits and wanted:
