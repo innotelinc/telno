@@ -410,7 +410,8 @@ export default async function softphoneRoutes(app) {
     const timeline = request.body?.timeline;
     if (!timeline || !Array.isArray(timeline.ev)) throw badRequest('timeline is required');
     if (!timeline.arm || !timeline.arm.epoch) throw badRequest('timeline.arm is required');
-    const body = JSON.stringify({ extension: extension.extension, ...timeline });
+    const body = JSON.stringify({ extension: extension.extension, ...timeline,
+                                  receivedAt: Date.now() });
     if (body.length > 262144) throw badRequest('timeline is too large');
 
     const dir = resolve(config.dataDir, 'timelines');

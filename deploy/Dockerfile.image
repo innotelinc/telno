@@ -1,0 +1,32 @@
+# The image the platform actually runs, built from this checkout.
+#
+#   docker build -f deploy/Dockerfile.image -t telno:$(date -u +%Y-%m-%d) .
+#
+# Two stages, because the switch base is large and slow to build:
+#
+#   web    the console, built from this repository's sources with this
+#          repository's lockfile -- never a pre-built dist from a laptop
+#   final  the deployed switch image with the freshly built console and the
+#          platform's own source laid over it
+#
+# The base is a parameter so a release can be reproduced on top of the exact
+# image that is running, without building Asterisk again.
+ARG BASE_IMAGE=ghcr.io/innotelinc/telno:feature-onboarding-email-edit
+ARG NODE_IMAGE=node:24-bookworm-slim
+
+FROM ${NODE_IMAGE} AS web
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web ./web
+COPY scripts ./scripts
+COPY deploy ./deploy
+RUN cd web && npm run build
+
+FROM ${BASE_IMAGE}
+COPY --from=web /app/web/dist /app/web/dist
+COPY src /app/src
+
+# Same files the base image shipped; the console is a static asset and the
+# platform reads its source from /app/src.
+WORKDIR /app

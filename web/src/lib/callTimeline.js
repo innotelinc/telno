@@ -149,7 +149,11 @@ export const callTimeline = {
   /** Stop recording and return the record, or null when there is none. */
   finish({ discard = false } = {}) {
     if (!state) return null;
-    const snapshot = { extension: state.extension, arm: state.arm, ev: state.ev.slice() };
+    // The wall clock at the moment of sending, paired with the platform's
+    // stamp on arrival: the difference is this machine's clock offset, and
+    // that is what pins the record to a call instead of a guess.
+    const snapshot = { extension: state.extension, arm: state.arm, ev: state.ev.slice(),
+                       sentAt: Date.now() };
     state = null;
     lastConnection = null;
     return discard ? null : snapshot;

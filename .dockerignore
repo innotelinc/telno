@@ -1,18 +1,12 @@
+# The build context is the checkout, not the machine it runs on.
 node_modules
+web/node_modules
 web/dist
 data
 .git
-.gitignore
-.env
-.env.*
-!.env.example
-*.log
-*.db
-*.db-wal
-*.db-shm
-reports-*.json
-insp-*.json
-err.txt
+.github
 docs
-scripts/cdp-inspect.mjs
-README.md
+native
+test
+*.log
+.tmp
