@@ -184,6 +184,9 @@ export default function Softphone() {
   const pcRef = useRef(null);
   const wsRef = useRef(null);
   const localStreamRef = useRef(null);
+  const warmStreamRef = useRef(null);
+  const warmWantedRef = useRef(false);
+  const warmPromiseRef = useRef(null);
   // The mask graph currently in the outbound audio path, and the original track
   // it replaced so "off" can put the real microphone back.
   const maskRef = useRef(null);
@@ -400,7 +403,44 @@ export default function Softphone() {
 
   /* ------------------------------------------------------------- teardown -- */
 
+  // The ring is the only free time there is: opening the microphone costs seconds
+  // (2.9 s median measured cold) and none of that needs a call to be answered.
+  // The stream is kept, not just warmed, because accept() is then given this one
+  // instead of opening a second device.
+  const warmMicrophone = useCallback(() => {
+    warmWantedRef.current = true;
+    if (warmStreamRef.current || warmPromiseRef.current) return;
+    const media = navigator.mediaDevices;
+    if (!media?.getUserMedia) return;
+    const pending = media.getUserMedia({ audio: true, video: false });
+    warmPromiseRef.current = pending;
+    pending
+      .then((stream) => {
+        warmPromiseRef.current = null;
+        // Declined or gone while the device was opening: a stream nobody wants
+        // would leave the microphone light on for a call that is not happening.
+        if (!warmWantedRef.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        warmStreamRef.current = stream;
+      })
+      .catch(() => {
+        // No device, or permission refused: accept() asks again and the call
+        // behaves as it always did, one prompt later.
+        warmPromiseRef.current = null;
+      });
+  }, []);
+
+  const releaseWarmMicrophone = useCallback(() => {
+    warmWantedRef.current = false;
+    const stream = warmStreamRef.current;
+    warmStreamRef.current = null;
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+  }, []);
+
   const stopMedia = useCallback(() => {
+    releaseWarmMicrophone();
     // The mask graph must not outlive the call: an AudioContext left open keeps
     // the tab's audio pipeline awake and holds the microphone indicator on.
     const mask = maskRef.current;
@@ -424,7 +464,7 @@ export default function Softphone() {
     cameraTrackRef.current = null;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-  }, []);
+  }, [releaseWarmMicrophone]);
 
   // The caller's voice must not wait for the dialog to be confirmed: the ACK can
   // land seconds after media is already flowing, and a play() the browser refuses
@@ -686,6 +726,9 @@ export default function Softphone() {
             sendPresence('ringing', invitation.remoteIdentity?.uri?.user || '');
             // Answer with the same media preferences as an outgoing call.
             constraintsRef.current = constraints;
+            // Free time: the caller is hearing ringback, and the device can be
+            // opening in it.
+            warmMicrophone();
           },
         },
       });
@@ -985,19 +1028,41 @@ export default function Softphone() {
       // hearing the caller belong to the page, and only the page can time them.
       callTimeline.arm(extension, invitation.request?.getHeader?.('X-Telno-Call') || '');
       callTimeline.mark('answer-click');
-      await invitation.accept({
-        sessionDescriptionHandlerOptions: {
-          constraints: offeredVideo ? constraints : { ...constraints, video: false },
-          // The answer goes out after a bounded gathering wait, not after every
-          // candidate has been tried: a stalled TURN allocation held the 200 OK
-          // for 16 s and the caller kept hearing ringback.
-          iceGatheringTimeout: 1500,
-        },
-      });
+      // The device was opened while the call was ringing. Handing that stream to
+      // the peer connection is what removes the second open from the answer
+      // path: holding a second stream did not help (2.4 s median against 2.9 s
+      // cold) because accept() opened its own anyway.
+      const warm = offeredVideo ? null : warmStreamRef.current;
+      const media = navigator.mediaDevices;
+      const own = media?.getUserMedia;
+      if (warm && own) {
+        media.getUserMedia = async () => warm;
+        // The call owns this stream now; the recorder must not stop it later.
+        warmStreamRef.current = null;
+        warmWantedRef.current = false;
+      }
+      try {
+        await invitation.accept({
+          sessionDescriptionHandlerOptions: {
+            constraints: offeredVideo ? constraints : { ...constraints, video: false },
+            // The answer goes out after a bounded gathering wait, not after every
+            // candidate has been tried: a stalled TURN allocation held the 200 OK
+            // for 16 s and the caller kept hearing ringback.
+            iceGatheringTimeout: 1500,
+          },
+        });
+      } finally {
+        // accept() is the only thing that may see the warm stream.
+        if (warm && own) media.getUserMedia = own;
+        if (warm) warm.getTracks().forEach((track) => (track.enabled = true));
+      }
       // The tracks exist as soon as the answer is applied; wire the
       // caller's voice now instead of waiting for confirmation.
       attachRemoteAudio(sessionRef.current?.sessionDescriptionHandler?.peerConnection);
     } catch (err) {
+      // A failed answer must not leave the device open for a call that is not
+      // happening.
+      releaseWarmMicrophone();
       toast.error('Could not answer', err.message);
     }
   };
@@ -1005,6 +1070,8 @@ export default function Softphone() {
   const decline = async () => {
     setIncoming(false);
     stopRingtone();
+    // Refusing the call must not leave the microphone open for it.
+    releaseWarmMicrophone();
     try {
       await sessionRef.current?.reject();
     } catch {
