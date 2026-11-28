@@ -176,6 +176,32 @@ services:
     # network_mode with published ports — Docker rejects that combination.
     # Switch modes by editing the service above, not by layering another file.
 
+
+  # TURN relay for clients behind symmetric NAT.
+  #
+  # The softphone's ICE list carries whatever TURN_URLS names, and this is the
+  # server on the other end: coturn's `use-auth-secret` verifies the same HMAC the
+  # app mints — base64(HMAC-SHA1(secret, "<expiry>:<identity>")) — so there are no
+  # static users and no per-session API call.
+  #
+  # The secret stays out of this file. /opt/coturn/turnserver.conf holds
+  # `static-auth-secret=<the same TURN_SECRET>` and is mounted read-only; it must
+  # be readable by the image's `nobody` user (mode 0440). A 0600 file is
+  # unreadable to it, and coturn then silently falls back to its own defaults — no
+  # realm, no auth, every interface — which is an open relay that accepts any
+  # credential.
+  coturn:
+    image: coturn/coturn:4.6.2-alpine
+    container_name: coturn
+    restart: unless-stopped
+    profiles: ['turn']
+    # Host networking: the relay puts the host's own addresses in its candidates,
+    # and Docker's NAT would rewrite them.
+    network_mode: host
+    volumes:
+      - ${TURN_CONFIG_FILE:-/opt/coturn/turnserver.conf}:/etc/coturn/turnserver.conf:ro
+    command: ['-c', '/etc/coturn/turnserver.conf']
+
 volumes:
   telno-data:
   telno-asterisk:
