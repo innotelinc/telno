@@ -475,7 +475,7 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
       actions.push(
         `Set(__TELNO_PARK_EXT=${num})`,
         `Set(CHANNEL(parkinglot)=${parkingLot()})`,
-        `Dial(${ringTargets(num)},${config.parking.ringSeconds},tT)`,
+        `Dial(${ringTargets(num)},${config.parking.ringSeconds},tTb(telno-callid))`,
         'Park()'
       );
     } else {
@@ -483,7 +483,7 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
       // same extension, so an operator answers wherever they are. Dialing only
       // the desk endpoint alone would leave a browser-only extension unreachable.
       actions.push(
-        `Dial(${ringTargets(num)},25,tT)`
+        `Dial(${ringTargets(num)},25,tTb(telno-callid))`
       );
       if (ext.voicemail) actions.push(`VoiceMail(${num}@default,u)`);
     }
@@ -570,6 +570,19 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     ''
   );
 
+  // The carrier's Call-ID is the one identifier that survives the whole
+  // path, but chan_pjsip makes a new one for the leg to the browser. The
+  // inbound value is stamped on the outbound INVITE, so the page can say
+  // which call it just answered; without it a record can only be guessed at
+  // by the clock.
+  out.push(
+    '[telno-callid]',
+    'exten => _X.,1,GotoIf($["${TELNO_CALL}" = ""]?done)',
+    ' same => n,Set(PJSIP_HEADER(add,X-Telno-Call)=${TELNO_CALL})',
+    ' same => n(done),Return()',
+    ''
+  );
+
   out.push('[registry]');
   if (dids.length) {
     for (const did of dids) {
@@ -606,8 +619,9 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
         out.push(
           `exten => ${digits},1,NoOp(${plain(did.display_name)} <- ${plain(did.e164)})`,
           ` same => n,Set(__TELNO_DID=${plain(did.e164)})`,
+        ` same => n,Set(__TELNO_CALL=\${PJSIP_HEADER(read,call-id)})`,
           ...recordLines,
-          ` same => n,Dial(${ringTargets(safe(did.extension))},20,tT)`,
+          ` same => n,Dial(${ringTargets(safe(did.extension))},20,tTb(telno-callid))`,
           ' same => n,GotoIf($["${DIALSTATUS}"="ANSWER"]?answered)',
           ' same => n,Goto(telno-fax-in,s,1)',
           ' same => n(answered),Hangup()',
@@ -618,6 +632,7 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
       out.push(
         `exten => ${digits},1,NoOp(${plain(did.display_name)} <- ${plain(did.e164)})`,
         ` same => n,Set(__TELNO_DID=${plain(did.e164)})`,
+        ` same => n,Set(__TELNO_CALL=\${PJSIP_HEADER(read,call-id)})`,
         ...(isFax ? [] : recordLines),
         ` same => n,${goto}`,
         `exten => _+${digits},1,Goto(${digits},1)`

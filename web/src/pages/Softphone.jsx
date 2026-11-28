@@ -983,7 +983,7 @@ export default function Softphone() {
     try {
       // The timeline starts at the click: the seconds between answering and
       // hearing the caller belong to the page, and only the page can time them.
-      callTimeline.arm(extension);
+      callTimeline.arm(extension, invitation.request?.getHeader?.('X-Telno-Call') || '');
       callTimeline.mark('answer-click');
       await invitation.accept({
         sessionDescriptionHandlerOptions: {

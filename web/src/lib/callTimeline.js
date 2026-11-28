@@ -134,10 +134,17 @@ function hook() {
 
 export const callTimeline = {
   /** Start a fresh record. Arm at the click that places or answers a call. */
-  arm(extension) {
+  arm(extension, callId) {
     this.finish({ discard: true });
     hook();
-    state = { extension: extension || '', arm: { perf: at(), epoch: Date.now() }, ev: [] };
+    // The carrier's Call-ID, stamped on this leg by the switch: the record
+    // names its call instead of relying on being the newest one.
+    state = {
+      extension: extension || '',
+      callId: callId || '',
+      arm: { perf: at(), epoch: Date.now() },
+      ev: []
+    };
     lastConnection = null;
     push('armed', { extension: extension || '' });
   },
@@ -152,8 +159,8 @@ export const callTimeline = {
     // The wall clock at the moment of sending, paired with the platform's
     // stamp on arrival: the difference is this machine's clock offset, and
     // that is what pins the record to a call instead of a guess.
-    const snapshot = { extension: state.extension, arm: state.arm, ev: state.ev.slice(),
-                       sentAt: Date.now() };
+    const snapshot = { extension: state.extension, callId: state.callId,
+                       arm: state.arm, ev: state.ev.slice(), sentAt: Date.now() };
     state = null;
     lastConnection = null;
     return discard ? null : snapshot;
