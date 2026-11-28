@@ -583,6 +583,19 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     ''
   );
 
+  // A synthetic call for proving the stamp without waiting for a real DID
+  // call: `scripts/probe-callid.py` originates Local/<extension>@telno-probe
+  // and reads the INVITE back out of the switch log. It sets its own marker,
+  // so a header seen in the log can be tied to the run that asked for it, and
+  // nothing routes here on its own.
+  out.push(
+    '[telno-probe]',
+    'exten => _X.,1,Set(__TELNO_CALL=probe-${EPOCH})',
+    ' same => n,Dial(PJSIP/webrtc-${EXTEN},10,tTb(telno-callid^s^1))',
+    ' same => n,Hangup()',
+    ''
+  );
+
   out.push('[registry]');
   if (dids.length) {
     for (const did of dids) {

@@ -26,6 +26,8 @@ RUN cd web && npm run build
 FROM ${BASE_IMAGE}
 COPY --from=web /app/web/dist /app/web/dist
 COPY src /app/src
+COPY docker/trace-arm.sh /usr/local/bin/trace-arm
+COPY --chmod=0644 docker/supervisord.conf /etc/supervisor/telno.conf
 
 # Same files the base image shipped; the console is a static asset and the
 # platform reads its source from /app/src.
