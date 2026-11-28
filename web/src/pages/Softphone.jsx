@@ -184,15 +184,6 @@ export default function Softphone() {
   const pcRef = useRef(null);
   const wsRef = useRef(null);
   const localStreamRef = useRef(null);
-  const warmStreamRef = useRef(null);
-  const warmWantedRef = useRef(false);
-  const warmPromiseRef = useRef(null);
-  // When the ringing-time device request started and how it ended: the only way
-  // to tell a warm-up that helped from one that never resolved.
-  const warmStartRef = useRef(0);
-  const warmEndRef = useRef(0);
-  const warmFailedRef = useRef(false);
-  const inviteAtRef = useRef(0);
   // The mask graph currently in the outbound audio path, and the original track
   // it replaced so "off" can put the real microphone back.
   const maskRef = useRef(null);
@@ -409,53 +400,7 @@ export default function Softphone() {
 
   /* ------------------------------------------------------------- teardown -- */
 
-  // A ringing call is the only moment the microphone can be opened before
-  // anyone presses Answer. Permission, device start-up and the first capture all
-  // live in that gap, and paying for them after the click is exactly what the
-  // caller hears as silence: 4.4 s of the measured 6.9 s from Answer to audio.
-  // The device is left open through accept(), whose own request is then cheap,
-  // and closed again the moment the call no longer needs it.
-  const warmMicrophone = useCallback(() => {
-    warmWantedRef.current = true;
-    if (warmStreamRef.current || warmPromiseRef.current) return;
-    const media = navigator.mediaDevices;
-    if (!media?.getUserMedia) return;
-    warmStartRef.current = performance.now();
-    warmEndRef.current = 0;
-    warmFailedRef.current = false;
-    const pending = media.getUserMedia({ audio: true, video: false });
-    warmPromiseRef.current = pending;
-    pending
-      .then((stream) => {
-        warmPromiseRef.current = null;
-        warmEndRef.current = performance.now();
-        // Declined, cancelled or already answered while the device was opening:
-        // a stream nobody wants now would leave the microphone light on for a
-        // call that is not happening.
-        if (!warmWantedRef.current) {
-          stream.getTracks().forEach((track) => track.stop());
-          return;
-        }
-        warmStreamRef.current = stream;
-      })
-      .catch(() => {
-        // No device, or the permission was refused: accept() asks again and the
-        // call behaves as it did before, one prompt later.
-        warmPromiseRef.current = null;
-        warmEndRef.current = performance.now();
-        warmFailedRef.current = true;
-      });
-  }, []);
-
-  const releaseWarmMicrophone = useCallback(() => {
-    warmWantedRef.current = false;
-    const stream = warmStreamRef.current;
-    warmStreamRef.current = null;
-    stream?.getTracks().forEach((track) => track.stop());
-  }, []);
-
   const stopMedia = useCallback(() => {
-    releaseWarmMicrophone();
     // The mask graph must not outlive the call: an AudioContext left open keeps
     // the tab's audio pipeline awake and holds the microphone indicator on.
     const mask = maskRef.current;
@@ -479,7 +424,7 @@ export default function Softphone() {
     cameraTrackRef.current = null;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-  }, [releaseWarmMicrophone]);
+  }, []);
 
   // The caller's voice must not wait for the dialog to be confirmed: the ACK can
   // land seconds after media is already flowing, and a play() the browser refuses
@@ -741,11 +686,6 @@ export default function Softphone() {
             sendPresence('ringing', invitation.remoteIdentity?.uri?.user || '');
             // Answer with the same media preferences as an outgoing call.
             constraintsRef.current = constraints;
-            // The ring is the chance to have the device ready before the click:
-            // see warmMicrophone. The instant is kept because how long it had is
-            // part of whether it could have helped.
-            inviteAtRef.current = performance.now();
-            warmMicrophone();
           },
         },
       });
@@ -1045,24 +985,6 @@ export default function Softphone() {
       // hearing the caller belong to the page, and only the page can time them.
       callTimeline.arm(extension, invitation.request?.getHeader?.('X-Telno-Call') || '');
       callTimeline.mark('answer-click');
-      // Whether the ringing call had the device open when Answer was pressed:
-      // the difference between "warmed, and it did not help" and "never warmed".
-      callTimeline.mark('warm-state', {
-        held: !!warmStreamRef.current,
-        pending: !!warmPromiseRef.current,
-        asked: !!warmStartRef.current,
-        failed: !!warmFailedRef.current,
-        openMs: warmStartRef.current && warmEndRef.current
-          ? Math.round(warmEndRef.current - warmStartRef.current)
-          : null,
-        waitedMs: warmStartRef.current ? Math.round(performance.now() - warmStartRef.current) : null,
-        ringMs: inviteAtRef.current ? Math.round(performance.now() - inviteAtRef.current) : null,
-      });
-      // The warm stream is closed before accept() asks for its own. Two requests
-      // for the same device at once is what a 6.51 s open looks like: one at a
-      // time, and the answer request starts from a device that was open a
-      // moment ago rather than one that has never been touched.
-      releaseWarmMicrophone();
       await invitation.accept({
         sessionDescriptionHandlerOptions: {
           constraints: offeredVideo ? constraints : { ...constraints, video: false },
@@ -1075,13 +997,7 @@ export default function Softphone() {
       // The tracks exist as soon as the answer is applied; wire the
       // caller's voice now instead of waiting for confirmation.
       attachRemoteAudio(sessionRef.current?.sessionDescriptionHandler?.peerConnection);
-      // The call has its own stream now; the warm one was only ever the device,
-      // and holding it would keep the microphone indicator on for the duration.
-      releaseWarmMicrophone();
     } catch (err) {
-      // accept() can fail on a dead transport or a refused device; a warm stream
-      // left behind would hold the microphone for a call that never happened.
-      releaseWarmMicrophone();
       toast.error('Could not answer', err.message);
     }
   };
@@ -1089,8 +1005,6 @@ export default function Softphone() {
   const decline = async () => {
     setIncoming(false);
     stopRingtone();
-    // Refusing the call must not leave the microphone open for it.
-    releaseWarmMicrophone();
     try {
       await sessionRef.current?.reject();
     } catch {
