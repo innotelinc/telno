@@ -47,6 +47,9 @@ const numberCostView = (row) => ({
   renewsInDays: daysUntil(row.next_billing_at),
 });
 
+const findRentedNumber = (value) =>
+  db_.get("SELECT * FROM numbers WHERE (id = ? OR e164 = ?) AND provider <> ''", [value, value]);
+
 const accountByEmail = (email) => {
   if (!email) return null;
   const row = db_.get('SELECT id, email, name FROM accounts WHERE email = ?', [email]);
@@ -274,22 +277,108 @@ export default async function carrierRoutes(app) {
   });
 
   /**
-   * Release a DID back to the carrier.
+   * Release a number from its customer. The DID stays with the carrier.
+   *
+   * Two different intentions used to share this route, and the destructive one
+   * won: releasing a line cancelled the DID at VoIP.ms, so a number that only
+   * needed moving to another customer was gone for good. Releasing now means
+   * exactly what an operator means by it — the line comes off this customer's
+   * account, stops ringing their extension, and goes back in the pool where it
+   * can be put on another customer's line. Nothing is cancelled at the carrier
+   * and the row keeps its receipt, rent and DID.
+   *
+   * `released_at` stays NULL and that is the point: it records "no longer held at
+   * the carrier", and this number is still held and still billed to us. Deleting
+   * at the carrier is the separate route below, which is the only thing that
+   * stamps it.
+   */
+  app.delete('/provider/voipms/numbers/:value', { preHandler: requireWrite }, async (request) => {
+    const row = findRentedNumber(request.params.value);
+    if (!row) throw notFound('No rented number matches that');
+    if (row.released_at) {
+      throw conflict(`${row.e164} was deleted at the carrier on ${row.released_at.slice(0, 10)}; there is nothing left to release`);
+    }
+
+    const stamp = now();
+    const heldBy = row.account_id;
+    db_.run(
+      `UPDATE numbers
+          SET account_id = NULL, status = 'registered', updated_at = ?
+        WHERE id = ?`,
+      [stamp, row.id]
+    );
+    // The line has to stop ringing for the customer it just left, or the number
+    // is "free" in the console while their phone still answers it — and the next
+    // customer's line would fight with theirs over the same DID.
+    const detached = db_.run('UPDATE extensions SET number_id = NULL WHERE number_id = ?', [row.id]);
+    // The customer keeps the month they had the line, and the months after it
+    // stop being theirs — but they are still ours to pay. Voiding them would
+    // erase the platform's own cost AND, because the unique key is per number
+    // per month, stop the sweep ever recording those months again; handing them
+    // to nobody puts them in the unassigned bucket where a pooled line's rent
+    // belongs.
+    const moved = db_.run(
+      "UPDATE number_charges SET account_id = NULL WHERE number_id = ? AND status = 'pending' AND period > ?",
+      [row.id, monthPeriod()]
+    );
+
+    logEvent({
+      actor: request.account?.email || request.apiKey?.label || 'api',
+      action: 'provider.number_released_from_customer',
+      subject: row.e164,
+      detail: JSON.stringify({
+        heldBy: heldBy || null,
+        extensionsDetached: detached.changes ?? 0,
+        futureChargesMovedToPlatform: moved.changes ?? 0,
+      }),
+      ip: request.ip,
+    });
+    const applied = await applyAfterChange(request);
+    const fresh = db_.get('SELECT * FROM numbers WHERE id = ?', [row.id]);
+    return {
+      number: numberCostView(fresh),
+      releasedFromCustomer: true,
+      stillHeldAtCarrier: true,
+      futureChargesMovedToPlatform: moved.changes ?? 0,
+      applied: applied || null,
+    };
+  });
+
+  /**
+   * Delete a DID at the carrier. Irreversible, and never the default.
    *
    * The order matters in reverse: cancel at the carrier first, and only then
    * retire the line. Retiring first would leave the platform believing a number
    * was free while the carrier kept billing for it.
+   *
+   * Refuses while a customer still holds the number: deleting their line at the
+   * carrier is how a working phone goes dead without anybody asking for it. Release
+   * it first — that keeps it usable, and this route stays available afterwards.
    */
-  app.delete('/provider/voipms/numbers/:value', { preHandler: requireWrite }, async (request) => {
-    const row = db_.get(
-      "SELECT * FROM numbers WHERE (id = ? OR e164 = ?) AND provider <> ''",
-      [request.params.value, request.params.value]
-    );
+  app.delete('/provider/voipms/numbers/:value/carrier', { preHandler: requireWrite }, async (request) => {
+    const row = findRentedNumber(request.params.value);
     if (!row) throw notFound('No rented number matches that');
-    if (row.released_at) throw conflict(`${row.e164} was already released on ${row.released_at.slice(0, 10)}`);
+    if (row.released_at) {
+      throw conflict(`${row.e164} was already deleted at the carrier on ${row.released_at.slice(0, 10)}`);
+    }
+    if (row.account_id) {
+      throw conflict(`${row.e164} is still on a customer's account — release it first, then delete it at the carrier`);
+    }
 
     const comment = v.str(request.body?.comment, { name: 'comment', max: 200, required: false });
-    await voipms.releaseNumber(row.e164, { comment: comment || `Released from the Telno console by ${request.account?.email || 'api'}` });
+    // cancelDID is sent for the digits in this row, so a row whose digits drifted
+    // (the case scripts/repair-number.mjs exists for) would ask the carrier to
+    // cancel a number it does not hold — and the number that shares those digits
+    // belongs to somebody. Ask the carrier what it actually has first.
+    const held = await voipms.numberInfo(row.e164);
+    if (!held || held.e164 !== row.e164) {
+      throw conflict(
+        `VoIP.ms does not hold ${row.e164} — this row's digits are wrong, so the DID cannot be cancelled from here. Repair the row first: node scripts/repair-number.mjs ${row.id} <the number VoIP.ms lists>`
+      );
+    }
+    await voipms.releaseNumber(row.e164, {
+      comment: comment || `Deleted at the carrier from the Telno console by ${request.account?.email || 'api'}`,
+    });
 
     const stamp = now();
     db_.run(
@@ -298,14 +387,18 @@ export default async function carrierRoutes(app) {
         WHERE id = ?`,
       [stamp, stamp, row.id]
     );
-    // Rent already incurred stays on the account's record; nothing after this
-    // month is charged again.
     const voided = voidFutureCharges(row.id);
 
-    logEvent({ actor: request.account?.email || request.apiKey?.label || 'api', action: 'provider.number_released', subject: row.e164, detail: JSON.stringify({ voided }), ip: request.ip });
+    logEvent({
+      actor: request.account?.email || request.apiKey?.label || 'api',
+      action: 'provider.number_deleted_at_carrier',
+      subject: row.e164,
+      detail: JSON.stringify({ voided }),
+      ip: request.ip,
+    });
     const applied = await applyAfterChange(request);
     const fresh = db_.get('SELECT * FROM numbers WHERE id = ?', [row.id]);
-    return { number: numberCostView(fresh), voidedCharges: voided, applied: applied || null };
+    return { number: numberCostView(fresh), deletedAtCarrier: true, voidedCharges: voided, applied: applied || null };
   });
 
   /**
