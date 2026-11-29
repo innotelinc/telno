@@ -125,6 +125,7 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY src ./src
 COPY --from=build /app/web/dist ./web/dist
 COPY scripts ./scripts
+COPY --chmod=0755 docker/trace-arm.sh /usr/local/bin/trace-arm
 
 # The base image is an argument, so a mirror or a pin can point it at an older
 # Node. Fail the build with the reason instead of shipping an image that dies on
