@@ -86,9 +86,45 @@ export function getSecret(rawName) {
   try {
     return decrypt(row.cipher);
   } catch {
-    console.warn(`[vault] ${name} could not be decrypted — re-enter it in Settings`);
+    console.error(`[vault] ${name} could not be decrypted — re-enter it in Settings`);
     return '';
   }
+}
+
+/** Whether a name is absent, readable, or present but unreadable. */
+export function secretState(rawName) {
+  const name = String(rawName || '').trim().toUpperCase();
+  if (!isSecretName(name)) return 'invalid';
+  const row = db_.get('SELECT cipher FROM secrets WHERE name = ?', [name]);
+  if (!row) return 'absent';
+  try {
+    decrypt(row.cipher);
+    return 'readable';
+  } catch {
+    return 'unreadable';
+  }
+}
+
+/**
+ * The names of every stored secret this process cannot open.
+ *
+ * `getSecret` falls back to '' on purpose, so a rotated key cannot take the
+ * console down - but that also makes "stored and unreadable" look exactly like
+ * "never entered". Callers that report a provider's health need the difference:
+ * one is a fresh install, the other an install whose credentials were lost.
+ */
+export function unreadableSecrets() {
+  return db_
+    .all('SELECT name, cipher FROM secrets ORDER BY name')
+    .filter((row) => {
+      try {
+        decrypt(row.cipher);
+        return false;
+      } catch {
+        return true;
+      }
+    })
+    .map((row) => row.name);
 }
 
 export const hasSecret = (name) => !!getSecret(name);

@@ -1,6 +1,6 @@
 import { config } from '../../config.js';
 import { db_ } from '../../db/index.js';
-import { getSecret } from '../vault.js';
+import { getSecret , secretState } from '../vault.js';
 import { normalizeNumber, formatNumber } from '../e164.js';
 import { HttpError, badRequest } from '../errors.js';
 
@@ -51,6 +51,29 @@ const notConfigured = () =>
     'VoIP.ms is not connected. Add the API username and API password in Settings → Numbers from VoIP.ms (or VOIPMS_API_USERNAME and VOIPMS_API_PASSWORD in the environment).'
   );
 
+/**
+ * Stored, but unopenable.
+ *
+ * A vault entry that cannot be decrypted is not a missing one: the operator did
+ * enter these credentials and the database still holds them. Answering
+ * `not_configured` sent them to look at settings that are already there, so this
+ * names the real fault and the one place that fixes it.
+ */
+const secretUnreadable = (names) =>
+  new HttpError(
+    409,
+    'secret_unreadable',
+    `${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} stored in the vault but cannot be decrypted with this deployment's SESSION_SECRET. Re-enter ${names.length > 1 ? 'them' : 'it'} in Settings -> Numbers from VoIP.ms - a rotated SESSION_SECRET, or a database copied from another install, produces exactly this.`,
+    { secrets: names }
+  );
+
+/** Vault entries that exist but cannot be opened. */
+const unreadableCredentials = () =>
+  [USER_KEY, PASS_KEY].filter((name) => secretState(name) === 'unreadable');
+
+/** An environment fallback still works, so unreadable vault copies are not fatal. */
+const envFilled = () => !!(config.voipms.apiUsername && config.voipms.apiPassword);
+
 function credentials() {
   return {
     username: getSecret(USER_KEY) || config.voipms.apiUsername || '',
@@ -67,6 +90,8 @@ export const voipmsConfigured = () => {
 
 /** Fail with 409, not a 500, when a write needs a provider that is not set up. */
 export function assertConfigured() {
+  const stored = unreadableCredentials();
+  if (stored.length && !envFilled()) throw secretUnreadable(stored);
   if (!voipmsConfigured()) throw notConfigured();
 }
 
@@ -372,7 +397,19 @@ export async function providerStatus() {
     checkedAt: new Date().toISOString(),
   };
 
-  if (!configured) return base;
+  if (!configured) {
+    const unreadable = unreadableCredentials();
+    if (unreadable.length && !envFilled()) {
+      return {
+        ...base,
+        error: 'secret_unreadable',
+        code: 'secret_unreadable',
+        message: `${unreadable.join(' and ')} ${unreadable.length > 1 ? 'are' : 'is'} stored in the vault but cannot be decrypted with this SESSION_SECRET. Re-enter ${unreadable.length > 1 ? 'them' : 'it'} in Settings -> Numbers from VoIP.ms.`,
+        unreadableSecrets: unreadable,
+      };
+    }
+    return base;
+  }
 
   try {
     const info = await balance();
