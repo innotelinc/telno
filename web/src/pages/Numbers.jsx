@@ -671,7 +671,7 @@ function NumberDetail({ id, onClose, onChanged }) {
     const label = data?.number?.display || data?.number?.e164 || 'this number';
     if (
       !window.confirm(
-        `Release ${label} back to VoIP.ms? It stops ringing here, the customer loses the line, and the number cannot be recovered from this console.`
+        `Release ${label} from this customer? It stops ringing on their line and goes back in the pool. The number stays with VoIP.ms and with this console, so it can be put on another customer.`
       )
     ) {
       return;
@@ -680,9 +680,28 @@ function NumberDetail({ id, onClose, onChanged }) {
       await api.del(`/provider/voipms/numbers/${encodeURIComponent(data.number.e164)}`);
       onChanged?.();
       onClose();
-      toast.success('Number released', `${label} is back with the carrier`);
+      toast.success('Number released', `${label} is free to assign to another customer`);
     } catch (err) {
       toast.error('Release failed', err.message);
+    }
+  };
+
+  const deleteAtCarrier = async () => {
+    const label = data?.number?.display || data?.number?.e164 || 'this number';
+    if (
+      !window.confirm(
+        `Delete ${label} at VoIP.ms? The DID is cancelled at the carrier and cannot be recovered from this console — this is the only action that gives the number up.`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.del(`/provider/voipms/numbers/${encodeURIComponent(data.number.e164)}/carrier`);
+      onChanged?.();
+      onClose();
+      toast.success('Deleted at the carrier', `${label} is no longer rented`);
+    } catch (err) {
+      toast.error('Delete at carrier failed', err.message);
     }
   };
 
@@ -708,7 +727,12 @@ function NumberDetail({ id, onClose, onChanged }) {
         <>
           <Button variant="danger" icon="trash" onClick={removeNumber}>Delete</Button>
           {data?.number?.provider && !data?.number?.releasedAt ? (
-            <Button variant="ghost" icon="arrowUp" onClick={releaseNumber}>Release to carrier</Button>
+            <>
+              {data.number.accountId ? (
+                <Button variant="ghost" icon="arrowUp" onClick={releaseNumber}>Release from customer</Button>
+              ) : null}
+              <Button variant="danger" icon="trash" onClick={deleteAtCarrier}>Delete at carrier</Button>
+            </>
           ) : null}
           <div className="spacer" />
           <Button variant="ghost" onClick={onClose}>Close</Button>
@@ -773,6 +797,14 @@ function NumberDetail({ id, onClose, onChanged }) {
               <dd>VoIP.ms · {data.number.providerRef || '—'}</dd>
               <dt>Rent</dt>
               <dd>{money(data.number.monthlyCostCents, data.number.currency)} / month</dd>
+              <dt>Held by</dt>
+              <dd>
+                {data.number.releasedAt
+                  ? 'nobody — deleted at the carrier'
+                  : data.number.accountId
+                    ? 'a customer'
+                    : 'nobody — in the pool, still rented'}
+              </dd>
               <dt>Renews</dt>
               <dd>{data.number.nextBillingAt ? relativeTime(data.number.nextBillingAt) : '—'}</dd>
               {data.number.releasedAt ? (
