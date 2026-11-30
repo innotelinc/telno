@@ -44,7 +44,11 @@ function freePort() {
 async function startServer() {
   const port = await freePort();
   const child = spawn(process.execPath, [join(root, 'server', 'index.js')], {
-    env: { ...process.env, DATA_DIR: dataDir, PORT: String(port), HOST: '127.0.0.1', ADMIN_PASSWORD: PASSWORD },
+    // TRUST_PROXY is cleared, not inherited: the assertion on the startup line below
+    // is about the default mode, and a build or a shell that exports a deployment's
+    // value (Coolify hands its build one) would otherwise fail it for the right
+    // reason at the wrong time. An empty value is what the server treats as unset.
+    env: { ...process.env, TRUST_PROXY: '', DATA_DIR: dataDir, PORT: String(port), HOST: '127.0.0.1', ADMIN_PASSWORD: PASSWORD },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let log = '';
