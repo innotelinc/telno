@@ -7,7 +7,7 @@ import { isAllowedWhileOnboarding, needsOnboarding, onboardingState } from '../l
 
 export const SESSION_COOKIE = 'telno_session';
 
-export const cookieOptions = {
+const SESSION_COOKIE_BASE = {
   httpOnly: true,
   sameSite: 'lax',
   secure: config.isProd,
@@ -40,8 +40,10 @@ export function crossSiteOrigin(request) {
 export function cookieOptionsFor(request) {
   const crossSite = Boolean(crossSiteOrigin(request));
   return {
-    ...cookieOptions,
+    ...SESSION_COOKIE_BASE,
     sameSite: crossSite ? 'none' : 'lax',
+    // SameSite=None is only honoured on a Secure cookie, so the app origin forces
+    // it even where the deployment is not marked as production.
     secure: config.isProd || crossSite,
   };
 }

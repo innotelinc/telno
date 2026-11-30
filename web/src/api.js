@@ -14,7 +14,9 @@ export class ApiError extends Error {
  * deployment and every call becomes absolute — and has to carry the cookie
  * across origins, which is why APP_ORIGINS must name the app on the server.
  */
-export const PLATFORM_ORIGIN = String(import.meta.env.VITE_PLATFORM_ORIGIN || '').replace(/\/+$/, '');
+// `import.meta.env` is undefined when this module is imported by a Node test;
+// Vite still replaces the member expression itself with the compiled value.
+export const PLATFORM_ORIGIN = String((import.meta.env && import.meta.env.VITE_PLATFORM_ORIGIN) || '').replace(/\/+$/, '');
 
 export const apiUrl = (path) => (/^[a-z]+:\/\//i.test(path) ? path : `${PLATFORM_ORIGIN}${path}`);
 

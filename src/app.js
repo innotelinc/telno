@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
-import { crossSiteOrigin, installAuth } from './plugins/auth.js';
+import { installAuth } from './plugins/auth.js';
+import { registerCors } from './plugins/cors.js';
 import { errorHandler, forbidden, paymentRequired } from './lib/errors.js';
 import { registerRoutes } from './routes/index.js';
 import { registerWssRelay } from './telephony/wssRelay.js';
@@ -74,20 +75,9 @@ export async function buildApp(opts = {}) {
   // as long as a keep-alive connection may live.
   app.server.headersTimeout = 96_000;
 
-  // Credentialed CORS for the origins named in APP_ORIGINS. The iOS app loads
-  // the bundled build from capacitor://localhost and calls this API with the
-  // session cookie, so the origin has to be answered by name and the preflight
-  // has to succeed; same-origin requests (the web console) take none of this.
-  app.addHook('onRequest', async (request, reply) => {
-    const origin = crossSiteOrigin(request);
-    if (!origin) return;
-    reply.header('Access-Control-Allow-Origin', origin);
-    reply.header('Access-Control-Allow-Credentials', 'true');
-    reply.header('Vary', 'Origin');
-    reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    reply.header('Access-Control-Allow-Headers', 'content-type, x-file-name, x-api-key, authorization, x-csrf');
-    if (request.method === 'OPTIONS') return reply.code(204).send();
-  });
+  // Credentialed CORS for the app origin, and the cross-site guard that
+  // SameSite=None needs. See plugins/cors.js.
+  registerCors(app);
 
   await app.register(cookie, { secret: config.sessionSecret });
   // Softphone presence/intent channel. Registered at the root because the
