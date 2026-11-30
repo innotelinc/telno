@@ -95,12 +95,18 @@ locally. There is deliberately no HTTP route that resets a password without the
 current one, so it is changed on the host that owns the data:
 
 ```bash
-docker exec <its container> node server/set-password.js admin '<new password>'
+# -i is what passes stdin through; the password is never an argument
+printf '%s' '<new password>' | docker exec -i <its container> node server/set-password.js admin
 ```
 
-`npm run set-password -- admin '<new password>'` does the same from a checkout with
-`DATA_DIR` pointing at that database. Nothing in this repository can do it from
-outside that host.
+`npm run set-password -- admin --file /root/admin.pw` does the same from a checkout
+with `DATA_DIR` pointing at that database. Nothing in this repository can do it
+from outside that host.
+
+The password comes from stdin or `--file`, not from an argument, because the shell
+and terminal get to re-read an argument first and `ps` can see it. The command also
+verifies the hash it writes and exits 1, restoring the previous one, if the bytes
+it was handed do not produce a hash that accepts them.
 
 ## Where the edge and the Coolify panel actually are
 
