@@ -60,9 +60,13 @@ export async function registerFaxlineProxy(app) {
       return reply.code(401).send({ error: 'Sign in to the Telno console to open the fax workspace' });
     }
 
-    // Strip the mount prefix: the workspace is written to be served at its own
-    // root and the token tells it that the console vouches for this request.
-    const path = request.raw.url.replace(PREFIX, '') || '/';
+    // The path goes through untouched: the workspace mounts itself under
+    // /faxline (its page, its css/js and its api all carry that base — it stamps
+    // a `faxline-base` meta tag into the page), so it is not a server that can be
+    // served from the console's root. Stripping the prefix asked it for "/",
+    // which it answers 404 "Not found", and that is what a signed-in visit to
+    // the console's Faxline link used to show.
+    const path = request.raw.url || '/';
     const headers = {
       ...request.headers,
       host: upstream.host,
