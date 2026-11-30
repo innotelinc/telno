@@ -1,11 +1,11 @@
 # ═══════════════════════════════════════════════════════════════════════════
 # subtree-drift.yml — an imported tree may not fall silently behind upstream.
 #
-# apps/imports/asterisk-console is a `git subtree --squash` snapshot of
-# innotelinc/asterisk-console. Nothing about a snapshot changes when upstream
-# does, so a fix can ship, deploy, and never reach this copy — which is what
-# happened to the stdin/file password reset: three commits were pushed upstream
-# while this tree still carried the argv version.
+# apps/imports/asterisk-console and apps/imports/scif are `git subtree --squash`
+# snapshots. Nothing about a snapshot changes when upstream does, so a fix can
+# ship, deploy, and never reach this copy — which is what happened to the
+# stdin/file password reset: three commits were pushed upstream while this tree
+# still carried the argv version.
 #
 # scripts/check-subtree-drift.mjs compares the prefix's `git-subtree-split`
 # trailer with upstream's head and fails on any difference, including "could not
@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   drift:
-    name: Check the imported tree against upstream
+    name: Check the imported trees against upstream
     runs-on: ubuntu-latest
     steps:
       # The trailer lives on the squash commit behind the merge, so the whole
@@ -50,5 +50,5 @@ jobs:
         with:
           node-version: 22
 
-      - name: apps/imports/asterisk-console matches innotelinc/asterisk-console main
+      - name: Each imported tree matches its upstream head
         run: node scripts/check-subtree-drift.mjs

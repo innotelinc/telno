@@ -3,40 +3,52 @@
  * check-subtree-drift.mjs — fails when an imported tree is behind the repository
  * it was pulled from.
  *
- * apps/imports/asterisk-console is a `git subtree --squash` snapshot. A snapshot
- * does not notice that upstream moved: the copy keeps working, looks current, and
- * quietly describes an older console. That is exactly what happened before the
- * stdin/file password fix — three commits sat in the console's repository while
- * this copy still had the argv version.
+ * apps/imports/asterisk-console and apps/imports/scif are `git subtree --squash`
+ * snapshots. A snapshot does not notice that upstream moved: the copy keeps
+ * working, looks current, and quietly describes an older program. That is exactly
+ * what happened to the console — three commits of password-reset work sat in its
+ * repository while this copy still carried the argv version.
  *
  * The commit that last pulled a prefix records upstream's head in its
  * `git-subtree-split:` trailer, so the check is a comparison, not a guess: read
  * that trailer, ask upstream for its current head, and fail when they differ.
+ * Every tree is checked and reported, so one being behind does not hide the
+ * state of the other.
  *
- * Exit status is the interface: 0 when the copy is level with upstream, 1 when it
- * is behind, has no trailer to compare, or upstream cannot be read. The last one
- * fails on purpose: a check that cannot reach upstream knows nothing about the
- * copy, and "unknown" must not be reported as "current".
+ * Exit status is the interface: 0 when every tree is level with upstream, 1 when
+ * any tree is behind, has no trailer to compare, or upstream cannot be read. The
+ * last one fails on purpose: a check that cannot reach upstream knows nothing
+ * about the copy, and "unknown" must not be reported as "current".
  *
  *   node scripts/check-subtree-drift.mjs
- *   node scripts/check-subtree-drift.mjs --prefix apps/imports/scif --remote https://github.com/innotelinc/scif.git
+ *   node scripts/check-subtree-drift.mjs --prefix apps/imports/scif
  */
 import { execFileSync } from 'node:child_process';
 
-const PREFIX = 'apps/imports/asterisk-console';
-const REMOTE = 'https://github.com/innotelinc/asterisk-console.git';
-const BRANCH = 'main';
+/** The imported trees this repository keeps, and where each came from. */
+const IMPORTS = [
+  {
+    prefix: 'apps/imports/asterisk-console',
+    remote: 'https://github.com/innotelinc/asterisk-console.git',
+    branch: 'main'
+  },
+  {
+    prefix: 'apps/imports/scif',
+    remote: 'https://github.com/innotelinc/scif.git',
+    branch: 'main'
+  }
+];
 
-function flag(name, fallback) {
+function flag(name) {
   const at = process.argv.indexOf(`--${name}`);
-  if (at === -1) return fallback;
+  if (at === -1) return null;
   const value = process.argv[at + 1];
-  return value === undefined || value.startsWith('--') ? fallback : value;
+  return value === undefined || value.startsWith('--') ? null : value;
 }
 
-const prefix = flag('prefix', PREFIX);
-const remote = flag('remote', REMOTE);
-const branch = flag('branch', BRANCH);
+const only = flag('prefix');
+const remoteOverride = flag('remote');
+const branchOverride = flag('branch');
 const short = (sha) => `${sha.slice(0, 12)}…`;
 
 function git(args, { timeout } = {}) {
@@ -44,7 +56,7 @@ function git(args, { timeout } = {}) {
 }
 
 /** The upstream commit the last pull of this prefix recorded. */
-function recordedSplit() {
+function recordedSplit(prefix) {
   // The merge commit a `subtree pull` makes carries no trailer of its own; the
   // squash commit it merges does, and it is the newest message naming this
   // directory. Newest first, one only, so a re-pull supersedes the last one.
@@ -54,7 +66,7 @@ function recordedSplit() {
 }
 
 /** Upstream's current head, or null when it cannot be read. */
-function upstreamHead() {
+function upstreamHead(remote, branch) {
   try {
     const out = git(['ls-remote', remote, `refs/heads/${branch}`], { timeout: 60_000 });
     const sha = out.split(/\s+/)[0];
@@ -64,30 +76,52 @@ function upstreamHead() {
   }
 }
 
-const pullCommand = `git subtree pull --squash --prefix ${prefix} ${remote} ${branch}`;
-
-if (recordedSplit() === null) {
-  console.error(`::error::${prefix} has no git-subtree-split trailer to compare, so drift cannot be ruled out.`);
-  console.error(`A real subtree pull records it: ${pullCommand}`);
+const selected = only ? IMPORTS.filter((item) => item.prefix === only) : IMPORTS;
+if (selected.length === 0) {
+  console.error(`::error::Unknown --prefix '${only}'. Known imports:`);
+  for (const item of IMPORTS) console.error(`  ${item.prefix}  (${item.remote} ${item.branch})`);
   process.exit(1);
 }
 
-const recorded = recordedSplit();
-const upstream = upstreamHead();
+let failed = 0;
 
-if (upstream === null) {
-  console.error(`::error::Could not read ${branch} from ${remote}.`);
-  console.error(`${prefix} records ${short(recorded)}; whether it is current is unknown until that answers.`);
+for (const item of selected) {
+  const remote = remoteOverride || item.remote;
+  const branch = branchOverride || item.branch;
+  const pullCommand = `git subtree pull --squash --prefix ${item.prefix} ${remote} ${branch}`;
+
+  const recorded = recordedSplit(item.prefix);
+  if (recorded === null) {
+    console.error(`::error::${item.prefix} has no git-subtree-split trailer to compare, so drift cannot be ruled out.`);
+    console.error(`A real subtree pull records it: ${pullCommand}`);
+    failed += 1;
+    continue;
+  }
+
+  const upstream = upstreamHead(remote, branch);
+  if (upstream === null) {
+    console.error(`::error::Could not read ${branch} from ${remote}.`);
+    console.error(`${item.prefix} records ${short(recorded)}; whether it is current is unknown until that answers.`);
+    failed += 1;
+    continue;
+  }
+
+  if (recorded !== upstream) {
+    console.error(`::error::${item.prefix} is not level with ${remote} ${branch}.`);
+    console.error(`  the copy records: ${recorded}`);
+    console.error(`  upstream tip:     ${upstream}`);
+    console.error('Bring it in and commit the result:');
+    console.error(`  ${pullCommand}`);
+    failed += 1;
+    continue;
+  }
+
+  console.log(`${item.prefix} is level with ${remote} ${branch} (${short(upstream)}).`);
+}
+
+if (failed !== 0) {
+  console.error(`${failed} of ${selected.length} imported tree(s) not level with upstream.`);
   process.exit(1);
 }
 
-if (recorded !== upstream) {
-  console.error(`::error::${prefix} is not level with ${remote} ${branch}.`);
-  console.error(`  the copy records: ${recorded}`);
-  console.error(`  upstream tip:     ${upstream}`);
-  console.error('Bring it in and commit the result:');
-  console.error(`  ${pullCommand}`);
-  process.exit(1);
-}
-
-console.log(`${prefix} is level with ${remote} ${branch} (${short(upstream)}).`);
+console.log(`${selected.length} imported tree(s) level with upstream.`);
