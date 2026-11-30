@@ -177,6 +177,9 @@ jobs:
 
       - name: Apply the SCIF wrapper
         working-directory: native
+        env:
+          # Cannot exceed the SDK on the runner; raise to 27 once Xcode 27 ships.
+          APP_MIN_IOS: ${{ vars.IOS_MIN_VERSION || '26.0' }}
         run: |
           set -euo pipefail
           # MARKETING_VERSION comes from the version string Apple compares on
@@ -189,7 +192,7 @@ jobs:
           node scripts/ios-prep.mjs
           gem install xcodeproj --no-document
           TEAM_ID="$TEAM_ID" APP_BUNDLE_ID="$APP_BUNDLE_ID" \
-            APP_VERSION="$APP_VERSION" APP_BUILD="$APP_BUILD" \
+            APP_VERSION="$APP_VERSION" APP_BUILD="$APP_BUILD" APP_MIN_IOS="$APP_MIN_IOS" \
             ruby scripts/ios-project.rb
 
       # The wrapper is the part that cannot be checked on any other machine: it
