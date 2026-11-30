@@ -23,6 +23,33 @@ docs/REPORT.md   reverse-engineering findings, decisions, open questions
 docs/deployment.md image, volume ownership, first boot, rollback
 ```
 
+## The other two projects
+
+`apps/console` and `apps/server` above are this platform. Two standalone
+products are kept here too, so all three repositories are managed from one place:
+
+```
+apps/imports/asterisk-console  innotelinc/asterisk-console — its own API, React UI and Dockerfile
+apps/imports/scif              innotelinc/scif — the SCIF app, server and compose file
+```
+
+Neither is part of this build. `apps/*` is the npm workspaces glob and
+`apps/imports/*` sits one level below it, so `npm ci`, `npm run build` and
+`docker compose build` still see only `apps/server` and `apps/console`; the
+imported trees are excluded from the image build context in `.dockerignore`.
+Each keeps deploying from its own repository — this is the copy kept for review.
+
+They arrived with `git subtree add --squash`, one commit per project: the guard in
+`.githooks/` reads every commit the default branch reaches, and the imported histories
+carry trailers it rejects. The trees are snapshots, so pull with `--squash` too.
+
+Pulling later work from them:
+
+```bash
+git subtree pull --squash --prefix apps/imports/asterisk-console https://github.com/innotelinc/asterisk-console.git main
+git subtree pull --squash --prefix apps/imports/scif            https://github.com/innotelinc/scif.git main
+```
+
 ## Quick start
 
 ```bash
