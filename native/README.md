@@ -106,7 +106,8 @@ equivalent.
 ### TestFlight
 
 The **iOS** workflow builds on a macOS runner (free for public repositories) and
-uploads to TestFlight. It needs four repository secrets:
+uploads to TestFlight. It needs four repository secrets, and takes two optional
+ones:
 
 | Secret | Where it comes from |
 |---|---|
@@ -114,13 +115,23 @@ uploads to TestFlight. It needs four repository secrets:
 | `APP_STORE_CONNECT_ISSUER_ID` | the issuer UUID on the same page |
 | `APP_STORE_CONNECT_KEY` | the `.p8` file's contents, downloaded once when the key is created |
 | `APPLE_TEAM_ID` | Membership details, a 10-character id |
+| `IOS_DIST_P12` *(optional)* | the Apple Distribution `.p12`, base64-encoded |
+| `IOS_DIST_P12_PASSWORD` *(optional)* | that `.p12`'s password |
 
 A variable `APP_BUNDLE_ID` overrides `us.innotel.scif`. The key needs **App
-Manager** rights: signing is automatic, so the runner asks App Store Connect for
-the certificate and profile it does not have rather than carrying a `.p12`.
+Manager** rights: the export asks App Store Connect for the certificate and
+profile the runner does not have, rather than carrying a `.p12`.
 The app record for the bundle id has to exist before the first upload, and
 the build number is the workflow run number, so TestFlight never sees the same
 build twice.
+
+Signing takes one of two paths, and the run states which: with `IOS_DIST_P12`
+and `IOS_DIST_P12_PASSWORD` set it imports that certificate and signs the
+archive for distribution (`signing path: imported`); without them the archive is
+built unsigned and the export creates the identity from the App Store Connect
+key (`signing path: automatic`). The first avoids minting a certificate per run,
+which is what fills a team's ten-certificate cap; the second is why a run works
+with only the four secrets above.
 
 Run it from **Actions → iOS → Run workflow**, or push a tag `ios-v1.0.0`. It does
 not run on every commit on purpose: without the secrets it can only fail.
