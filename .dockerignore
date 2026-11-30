@@ -10,3 +10,6 @@ native
 test
 *.log
 .tmp
+# The other projects live here for management only; the image copies its own
+# paths by name and never needs them.
+apps
