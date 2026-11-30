@@ -1,0 +1,64 @@
+services:
+  # One-off upgrade step: hold music used to live inside pbx-data, which the new
+  # pbx-moh mount would hide. Copy it across before the app starts; a no-op for
+  # fresh installs and when /var/lib/asterisk/moh is already populated.
+  moh-seed:
+    build: .
+    image: asterisk-console:latest
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -n "$(ls -A /from/media/moh 2>/dev/null)" ] && [ -z "$(ls -A /to 2>/dev/null)" ]; then
+          cp -a /from/media/moh/. /to/ && echo "seeded hold music from the data volume"
+        fi
+    volumes:
+      - pbx-data:/from:ro
+      - pbx-moh:/to
+    restart: "no"
+
+  asterisk-console:
+    build: .
+    image: asterisk-console:latest
+    container_name: asterisk-console
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # The only source of the first administrator's password. Omit it and the
+      # first-run setup screen creates the account instead — there is no default.
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      ADMIN_USER: "${ADMIN_USER:-admin}"
+      # Set a long random value so sessions survive container restarts.
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      # Which hops may report the client address, for the login throttle's key.
+      # Empty trusts the private/loopback addresses a proxy in front of this
+      # container actually has (rightmost X-Forwarded-For entry wins, so a
+      # client-supplied prefix is ignored). Set 0 to trust nothing on a directly
+      # exposed console, a hop count such as 1, or a subnet list.
+      TRUST_PROXY: "${TRUST_PROXY:-}"
+      # AI audio (generated recordings and music-on-hold jingles). Any
+      # OpenAI-compatible gateway works; the key stays in your .env.
+      OMNIROUTE_BASE_URL: "${OMNIROUTE_BASE_URL:-https://gateway.innotel.us/v1}"
+      OMNIROUTE_API_KEY: "${OMNIROUTE_API_KEY:-}"
+      AI_TTS_MODEL: "${AI_TTS_MODEL:-google/gemini-2.5-flash-preview-tts}"
+      AI_STT_MODEL: "${AI_STT_MODEL:-gemini/gemini-2.5-flash}"
+    depends_on:
+      moh-seed:
+        condition: service_completed_successfully
+    volumes:
+      - pbx-data:/data
+      # The same audio at both paths: the console stores and serves it under
+      # /data/media/moh, and Asterisk finds it at its stock hold-music path.
+      - pbx-moh:/data/media/moh
+      - pbx-moh:/var/lib/asterisk/moh
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  pbx-data:
+  pbx-moh:
