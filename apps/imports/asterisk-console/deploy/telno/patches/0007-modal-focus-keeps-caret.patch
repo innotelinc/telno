@@ -1,0 +1,50 @@
+diff --git a/web/src/ui.jsx b/web/src/ui.jsx
+index 6b7dbed..82ce3ae 100644
+--- a/web/src/ui.jsx
++++ b/web/src/ui.jsx
+@@ -271,18 +271,30 @@ export function Tabs({ tabs, value, onChange }) {
+ export function Modal({ title, subtitle, children, footer, onClose, wide }) {
+   const ref = useRef(null);
+   const titleId = useId();
++  // Callers pass an inline arrow function, so `onClose` is a new value on every
++  // render; the key handler reads it through a ref instead of depending on it.
++  const closeRef = useRef(onClose);
++  closeRef.current = onClose;
+ 
++  // Focus once, on mount. This used to depend on `onClose`, which meant every
++  // keystroke in a field re-ran it and threw the caret back to the first input.
+   useEffect(() => {
+     const previous = document.activeElement;
+     const node = ref.current;
+     // Prefer the first real field over the close button.
+     const field = node?.querySelector('input:not([type="hidden"]), select, textarea');
+     (field || node?.querySelector('.dialog-foot button, .dialog-body button'))?.focus();
++    return () => {
++      previous?.focus?.();
++    };
++  }, []);
+ 
++  useEffect(() => {
++    const node = ref.current;
+     const onKey = (event) => {
+       if (event.key === 'Escape') {
+         event.stopPropagation();
+-        onClose?.();
++        closeRef.current?.();
+       }
+       if (event.key === 'Tab' && node) {
+         const items = [...node.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])')];
+@@ -299,11 +311,8 @@ export function Modal({ title, subtitle, children, footer, onClose, wide }) {
+       }
+     };
+     document.addEventListener('keydown', onKey);
+-    return () => {
+-      document.removeEventListener('keydown', onKey);
+-      previous?.focus?.();
+-    };
+-  }, [onClose]);
++    return () => document.removeEventListener('keydown', onKey);
++  }, []);
+ 
+   return (
+     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
