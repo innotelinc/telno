@@ -40,5 +40,12 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<false/>
 	</dict>
+
+	<!-- App Store Connect asks every uploaded build whether it uses
+	     non-exempt encryption, and a build that has not answered sits in
+	     TestFlight as "Missing Compliance" and cannot be tested. This app uses
+	     only the system's HTTPS and WSS stacks, which are exempt. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 </dict>
 </plist>

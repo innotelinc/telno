@@ -24,6 +24,16 @@
 # workflow has always built. Both paths upload the same way, and the run says
 # which one it took.
 #
+# The marketing version is the workflow_dispatch input `marketing_version`,
+# defaulting to 1.0. It becomes APP_VERSION, which the wrapper writes into
+# MARKETING_VERSION, so shipping 1.1 is a run rather than a commit to this file.
+# A tag push has no input and builds the default.
+#
+# Export compliance is answered in the bundle itself:
+# ITSAppUsesNonExemptEncryption=NO is merged in from scif/Info.additions.plist,
+# so a build does not wait in App Store Connect as "Missing Compliance" for
+# someone to answer the question by hand.
+#
 # One-time, in App Store Connect: the app record must exist for the bundle id,
 # and the API key needs App Manager rights, because the export asks it for the
 # certificate and profile the runner does not have, and because the last step
@@ -45,6 +55,10 @@ on:
         description: Upload the build to TestFlight
         type: boolean
         default: true
+      marketing_version:
+        description: Marketing version to ship, e.g. 1.1 (defaults to 1.0)
+        type: string
+        default: '1.0'
       prepare_only:
         description: Only generate the project and apply the wrapper (no credentials needed)
         type: boolean
@@ -76,7 +90,7 @@ jobs:
       # TestFlight rejects a build number it has already seen, so it is the run
       # number — the alternative is a human remembering to bump it.
       APP_BUILD: ${{ github.run_number }}
-      APP_VERSION: '1.0'
+      APP_VERSION: ${{ inputs.marketing_version || '1.0' }}
       DEPLOYMENT: https://telno.services
       KEY_PATH: ${{ github.workspace }}/.asc/AuthKey.p8
 
@@ -152,6 +166,13 @@ jobs:
         working-directory: native
         run: |
           set -euo pipefail
+          # MARKETING_VERSION comes from the version string Apple compares on
+          # upload; an empty or malformed one fails the archive with an error
+          # that says nothing about the input it came from.
+          if ! printf '%s' "$APP_VERSION" | grep -qE '^[0-9]+(\.[0-9]+){0,2}$'; then
+            echo "::error::marketing_version must look like 1, 1.0 or 1.0.1, not \"$APP_VERSION\""
+            exit 1
+          fi
           node scripts/ios-prep.mjs
           gem install xcodeproj --no-document
           TEAM_ID="$TEAM_ID" APP_BUNDLE_ID="$APP_BUNDLE_ID" \
@@ -184,6 +205,7 @@ jobs:
           echo
           /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' ios/App/App/Info.plist
           /usr/libexec/PlistBuddy -c 'Print :aps-environment' ios/App/App/App.entitlements
+          /usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' ios/App/App/Info.plist
           grep -c 'ScifCallManager.shared.start()' ios/App/App/AppDelegate.swift
           echo "The wrapper applied to the generated project."
 
@@ -287,6 +309,12 @@ jobs:
             -authenticationKeyPath "$KEY_PATH" -authenticationKeyID "$KEY_ID" \
             -authenticationKeyIssuerID "$ISSUER_ID"
           ls -l "$PWD/build/ipa"
+          # The answer to "does this build use encryption?" has to be in the
+          # shipped bundle: without the key, App Store Connect holds the build as
+          # "Missing Compliance" and it cannot be tested. Read it back from the
+          # .ipa, not from the project, because that is what Apple receives.
+          unzip -p "$PWD/build/ipa/"*.ipa Payload/App.app/Info.plist > "$RUNNER_TEMP/ipa-Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$RUNNER_TEMP/ipa-Info.plist"
 
       - name: Upload the build as an artifact
         if: ${{ !inputs.prepare_only }}

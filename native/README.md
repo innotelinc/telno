@@ -90,7 +90,7 @@ step that only exists in someone's memory is a step that gets missed:
 | Applied | By |
 |---|---|
 | the four Swift plugins, into the App target's sources | `scripts/ios-prep.mjs`, `scripts/ios-project.rb` |
-| `UIBackgroundModes` (`voip`, `audio`, `remote-notification`), the camera/microphone/speech/Face ID usage strings, ATS | `scripts/ios-prep.mjs`, from [Info.additions.plist](scif/Info.additions.plist) |
+| `UIBackgroundModes` (`voip`, `audio`, `remote-notification`), the camera/microphone/speech/Face ID usage strings, ATS, `ITSAppUsesNonExemptEncryption=NO` | `scripts/ios-prep.mjs`, from [Info.additions.plist](scif/Info.additions.plist) |
 | the push entitlement (`aps-environment`) | `scripts/ios-prep.mjs`, from [App.entitlements](scif/App.entitlements) |
 | `ScifCallManager.shared.start()` in `didFinishLaunchingWithOptions` | `scripts/ios-prep.mjs` — a VoIP push that arrives before it runs is dropped |
 | team, bundle id, version and build number, automatic signing | `scripts/ios-project.rb` |
@@ -135,6 +135,18 @@ with only the four secrets above.
 
 Run it from **Actions → iOS → Run workflow**, or push a tag `ios-v1.0.0`. It does
 not run on every commit on purpose: without the secrets it can only fail.
+The run's `marketing_version` input (default `1.0`) becomes the app's marketing
+version, so shipping 1.1 is a run rather than a commit to the workflow; the
+input is checked before anything is built, because Apple reads that string.
+Unticking **Upload the build to TestFlight** still builds, signs and exports the
+`.ipa` and attaches it to the run as an artifact, which is how to exercise a
+change to signing or to the wrapper without sending anything to Apple.
+
+The bundle answers export compliance itself
+(`ITSAppUsesNonExemptEncryption=NO`, merged in from `Info.additions.plist`),
+and the export reads the key back out of the `.ipa`, because a build that has
+not answered the question waits in App Store Connect as *Missing Compliance* and
+cannot be tested.
 
 The app opens the deployed softphone (`server.url`), so a change to the web app
 needs no rebuild. `npm run origin -- <url>` rewrites that address, including the
@@ -221,7 +233,7 @@ dial.
 | [scif/ScifSpeechPlugin.swift](scif/ScifSpeechPlugin.swift) | SFSpeechRecognizer for a WKWebView |
 | [scif/ScifBiometricsPlugin.swift](scif/ScifBiometricsPlugin.swift) | Face ID / Touch ID unlock through LocalAuthentication |
 | [scif/App.entitlements](scif/App.entitlements) | `aps-environment`, set to production for a TestFlight build |
-| [scif/Info.additions.plist](scif/Info.additions.plist) | background modes and usage strings, merged into the generated Info.plist |
+| [scif/Info.additions.plist](scif/Info.additions.plist) | background modes, usage strings, ATS and export compliance, merged into the generated Info.plist |
 | [scripts/ios-prep.mjs](scripts/ios-prep.mjs) | applies the wrapper to a generated project |
 | [scripts/ios-project.rb](scripts/ios-project.rb) | sources, entitlements, signing and versions, in the Xcode project |
 | [../web/src/native.js](../web/src/native.js) | the page's half: register, react, prefer Apple's recognizer |
