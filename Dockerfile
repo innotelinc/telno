@@ -4,8 +4,25 @@
 FROM node:24-alpine AS build
 WORKDIR /app
 
+# The fax dialplan test writes its post script, runs it under bash and lets it
+# post to a local listener with curl. The script itself runs on the switch
+# (`System(/etc/asterisk/fax-post.sh ...)`), not in this image, so these two
+# packages belong to the build stage only. Without them the test skips itself and
+# the build would vouch for 91 of 92 tests instead of all of them.
+RUN apk add --no-cache bash curl
+
 COPY package.json ./
 RUN npm install --no-audit --no-fund
+
+# The suite runs here, in the build, and not only in CI. Coolify builds whatever
+# reaches main and this instance's panel is reachable only from the LAN, so the
+# Tests workflow cannot gate the build from GitHub's side; a red suite has to
+# fail the build itself. A failing test stops this stage, no image is produced and
+# the previous container keeps serving. The test stage is discarded, so neither
+# test/ nor the dev dependencies end up in the runtime image.
+COPY server ./server
+COPY test ./test
+RUN npm test
 
 COPY web ./web
 RUN npm run build
