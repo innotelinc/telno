@@ -1,0 +1,90 @@
+diff --git a/src/lib/provisioning.js b/src/lib/provisioning.js
+index edf2fe2..3abad4a 100644
+--- a/src/lib/provisioning.js
++++ b/src/lib/provisioning.js
+@@ -21,7 +21,7 @@ import { config } from '../config.js';
+  * somebody else's firmware.
+  */
+ 
+-export const PROFILE_KINDS = ['telno', 'terminal', 'compat'];
++export const PROFILE_KINDS = ['telno', 'terminal', 'compat', 'yealink', 'grandstream'];
+ 
+ /**
+  * `compat` is the one deliberate exception to "no vendor schemas".
+@@ -237,8 +237,55 @@ function compatProfile({ device, extension, token }) {
+   };
+ }
+ 
++/**
++ * A Yealink `.cfg`, which is the schema those phones parse at boot.
++ *
++ * Like `compat`, this exists only because a stock handset reads nothing else:
++ * the Telno profile is the JSON one. `device.checkin.*` is our own namespace, so
++ * the phone's provisioning script can post it back as a heartbeat — the same
++ * token the JSON and Grandstream files carry.
++ */
++function yealinkProfile({ device, extension, token }) {
++  const line = identityBlock({ device, extension });
++  const server = sipRegisterAddress().split(':')[0];
++  const port = String(config.provisioning.sipPort);
++  const account = line
++    ? [
++        'account.1.enable = 1',
++        `account.1.label = ${line.extension}`,
++        `account.1.display_name = ${device?.name || line.extension}`,
++        `account.1.user_name = ${line.extension}`,
++        `account.1.auth_name = ${line.extension}`,
++        `account.1.password = ${line.secret}`,
++        `account.1.sip_server.1.address = ${server}`,
++        `account.1.sip_server.1.port = ${port}`,
++        'account.1.sip_server.1.transport_type = 0',
++        'account.1.outbound_proxy_enabled = 0'
++      ]
++    : ['account.1.enable = 0'];
++
++  return {
++    fileName: `${slug(device?.name)}.cfg`,
++    contentType: 'text/plain',
++    body: [
++      '#!version:1.0.0.1',
++      '# Telno provisioning profile for a Yealink terminal.',
++      '# The JSON profile (telno-device/1) is the Telno one; this is the vendor',
++      '# schema a stock phone parses before it has an edge in front of it.',
++      '',
++      ...account,
++      '',
++      `device.checkin.url = ${checkInUrl()}`,
++      `device.checkin.token = ${token}`,
++      `device.checkin.interval = ${config.devices.checkInSec}`,
++      ''
++    ].join('\n')
++  };
++}
++
+ export function buildProfile(kind, payload) {
+-  if (kind === 'compat') return compatProfile(payload);
++  if (kind === 'compat' || kind === 'grandstream') return compatProfile(payload);
++  if (kind === 'yealink') return yealinkProfile(payload);
+   return kind === 'terminal' ? terminalProfile(payload) : telnoProfile(payload);
+ }
+ 
+diff --git a/src/routes/provisioning.js b/src/routes/provisioning.js
+index bdbdd0b..9a641d3 100644
+--- a/src/routes/provisioning.js
++++ b/src/routes/provisioning.js
+@@ -18,11 +18,13 @@ import { logEvent } from '../lib/audit.js';
+  * whether it came from this file or was typed in by hand.
+  */
+ 
+-const KIND_BY_EXT = { json: 'telno', xml: 'terminal' };
++const KIND_BY_EXT = { json: 'telno', xml: 'terminal', cfg: 'yealink' };
+ 
+ function resolveKind(kind, file) {
+   const clean = String(kind || '').toLowerCase();
+-  if (['telno', 'terminal', 'compat'].includes(clean)) return clean;
++  // The vendor names are what a phone puts in its provisioning URL as often as
++  // the format name, so they are accepted and mapped to the serializer.
++  if (['telno', 'terminal', 'compat', 'yealink', 'grandstream'].includes(clean)) return clean;
+   const ext = String(file || '').toLowerCase().split('.').pop();
+   return KIND_BY_EXT[ext] || 'telno';
+ }

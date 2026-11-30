@@ -1,0 +1,72 @@
+diff --git a/native/README.md b/native/README.md
+index c3ecd89..03ffc10 100644
+--- a/native/README.md
++++ b/native/README.md
+@@ -91,6 +91,7 @@ step that only exists in someone's memory is a step that gets missed:
+ |---|---|
+ | the four Swift plugins, into the App target's sources | `scripts/ios-prep.mjs`, `scripts/ios-project.rb` |
+ | `UIBackgroundModes` (`voip`, `audio`, `remote-notification`), the camera/microphone/speech/Face ID usage strings, ATS | `scripts/ios-prep.mjs`, from [Info.additions.plist](scif/Info.additions.plist) |
++| `WKAppBoundDomains` for the app origin | `scripts/set-origin.mjs`, which rewrites it in [Info.additions.plist](scif/Info.additions.plist) whenever it changes `capacitor.config.json`. `limitsNavigationsToAppBoundDomains` is on, so a host missing from this list has every request refused even though the site itself loads — the app reports it as "Cannot reach the platform". |
+ | the push entitlement (`aps-environment`) | `scripts/ios-prep.mjs`, from [App.entitlements](scif/App.entitlements) |
+ | `ScifCallManager.shared.start()` in `didFinishLaunchingWithOptions` | `scripts/ios-prep.mjs` — a VoIP push that arrives before it runs is dropped |
+ | team, bundle id, version and build number, automatic signing | `scripts/ios-project.rb` |
+diff --git a/native/scif/Info.additions.plist b/native/scif/Info.additions.plist
+index 2aec59e..7f7e118 100644
+--- a/native/scif/Info.additions.plist
++++ b/native/scif/Info.additions.plist
+@@ -32,6 +32,18 @@
+ 	<key>NSFaceIDUsageDescription</key>
+ 	<string>SCIF uses Face ID to unlock your line before it registers.</string>
+ 
++	<!-- capacitor.config.json sets limitsNavigationsToAppBoundDomains, and that
++	     flag is not advisory: without this list WKWebView refuses every request
++	     the page makes, including /api, and api.js reports it as "Cannot reach
++	     the platform". `npm run origin` keeps this list in step with
++	     server.allowNavigation, so change the deployment with that script rather
++	     than by editing the URL. One exact host per entry: wildcards are not
++	     supported by WebKit. -->
++	<key>WKAppBoundDomains</key>
++	<array>
++		<string>telno.services</string>
++	</array>
++
+ 	<!-- The app talks to one HTTPS origin and to the switch over WSS. Nothing here
+ 	     permits plain HTTP: a SIP credential over cleartext is the thing SCIF is
+ 	     supposed to prevent. -->
+diff --git a/native/scripts/set-origin.mjs b/native/scripts/set-origin.mjs
+index ff550b4..068ddb5 100644
+--- a/native/scripts/set-origin.mjs
++++ b/native/scripts/set-origin.mjs
+@@ -11,7 +11,7 @@
+  * to reason about: the app is the window onto it, and the platform remains the
+  * thing that enforces encryption, caller ID and recording.
+  */
+-import { readFileSync, writeFileSync } from 'node:fs';
++import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+ import { resolve } from 'node:path';
+ 
+ const arg = process.argv[2];
+@@ -41,3 +41,23 @@ config.server.cleartext = url.protocol === 'http:';
+ config.server.allowNavigation = [url.hostname, `*.${url.hostname}`];
+ writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+ console.log(`SCIF app will open ${config.server.url}`);
++
++// WKAppBoundDomains is what makes limitsNavigationsToAppBoundDomains mean
++// anything. A host listed for navigation but missing here still has every
++// request from the page refused — which surfaces as "Cannot reach the platform"
++// with the site itself looking fine, so the two lists must move together.
++const plistFile = resolve(process.cwd(), 'scif/Info.additions.plist');
++const block = `\t<key>WKAppBoundDomains</key>\n\t<array>\n\t\t<string>${url.hostname}</string>\n\t</array>`;
++if (existsSync(plistFile)) {
++  const plist = readFileSync(plistFile, 'utf8');
++  // Consume the existing block's own indentation, or the replacement stacks
++  // new tabs on top of it every time the origin is changed.
++  const pattern = /[ \t]*<key>WKAppBoundDomains<\/key>\s*<array>[\s\S]*?<\/array>/;
++  const updated = pattern.test(plist)
++    ? plist.replace(pattern, block)
++    : plist.replace(/\n<\/dict>/, `\n${block}\n</dict>`);
++  writeFileSync(plistFile, updated);
++  console.log(`WKAppBoundDomains set to ${url.hostname}`);
++} else {
++  console.error('scif/Info.additions.plist is missing: add WKAppBoundDomains yourself, or the app will not reach the platform.');
++}

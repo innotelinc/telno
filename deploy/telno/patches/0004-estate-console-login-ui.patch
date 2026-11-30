@@ -1,0 +1,125 @@
+diff --git a/web/src/pages/Estate.jsx b/web/src/pages/Estate.jsx
+index 3c19abe..66214b1 100644
+--- a/web/src/pages/Estate.jsx
++++ b/web/src/pages/Estate.jsx
+@@ -45,6 +45,9 @@ export default function Estate() {
+   const [busy, setBusy] = useState('');
+   const [form, setForm] = useState(BLANK_SITE);
+   const [deviceForm, setDeviceForm] = useState(BLANK_DEVICE);
++  // The device's own web-console login, kept on its record rather than in notes.
++  const [loginFor, setLoginFor] = useState(null);
++  const [loginForm, setLoginForm] = useState({ user: '', pass: '' });
+ 
+   const load = async () => {
+     try {
+@@ -169,6 +172,31 @@ export default function Estate() {
+     }
+   };
+ 
++  const openLogin = (device) => {
++    setLoginFor(device);
++    // The password is never sent back, so the field starts empty and only
++    // overwrites the stored one when something is typed.
++    setLoginForm({ user: device.consoleUser || '', pass: '' });
++  };
++
++  const saveLogin = async () => {
++    if (!loginFor) return;
++    setBusy(`login:${loginFor.id}`);
++    try {
++      await api.patch(`/estate/devices/${loginFor.id}`, {
++        consoleUser: loginForm.user,
++        consolePass: loginForm.pass,
++      });
++      toast.success('Console login saved');
++      setLoginFor(null);
++      await load();
++    } catch (err) {
++      toast.error('Could not save the console login', err.message);
++    } finally {
++      setBusy('');
++    }
++  };
++
+   const provisionDevice = async (device, format = 'telno') => {
+     setBusy(device.id);
+     try {
+@@ -340,7 +368,12 @@ export default function Estate() {
+                     <td>
+                       <div className="stack" style={{ gap: 0 }}>
+                         <span className="tiny">{device.name}</span>
+-                        <span className="tiny dim">{device.model || 'Unmodeled'}</span>
++                        <span className="tiny dim">
++                          {device.model || 'Unmodeled'}
++                          {device.consoleUser
++                            ? ` · ${device.consoleUser}${device.hasConsolePass ? ' (login saved)' : ''}`
++                            : ''}
++                        </span>
+                       </div>
+                     </td>
+                     <td className="tiny">{device.site || 'Unassigned'}</td>
+@@ -371,6 +404,14 @@ export default function Estate() {
+                       </Select>
+                     </td>
+                     <td className="align-right">
++                      <Button
++                        size="sm"
++                        variant="ghost"
++                        icon="lock"
++                        onClick={() => openLogin(device)}
++                        title={device.hasConsolePass ? 'Edit the console login' : 'Add the console login'}
++                        aria-label={`Console login for ${device.name}`}
++                      />
+                       <Button
+                         size="sm"
+                         variant="ghost"
+@@ -650,6 +691,49 @@ export default function Estate() {
+           </div>
+         </Modal>
+       ) : null}
++
++      {loginFor ? (
++        <Modal
++          title="Console login"
++          subtitle={`${loginFor.name}${loginFor.site ? ` · ${loginFor.site}` : ''}`}
++          onClose={() => setLoginFor(null)}
++          footer={
++            <>
++              <Button variant="ghost" onClick={() => setLoginFor(null)}>Cancel</Button>
++              <Button
++                variant="primary"
++                loading={busy === `login:${loginFor.id}`}
++                disabled={!loginForm.user.trim()}
++                onClick={saveLogin}
++              >
++                Save login
++              </Button>
++            </>
++          }
++        >
++          <div className="stack">
++            <Input
++              label="Username"
++              value={loginForm.user}
++              onChange={(e) => setLoginForm({ ...loginForm, user: e.target.value })}
++              placeholder="admin"
++              hint="What a technician types at the device's own web console."
++            />
++            <Input
++              label="Password"
++              type="password"
++              value={loginForm.pass}
++              onChange={(e) => setLoginForm({ ...loginForm, pass: e.target.value })}
++              placeholder={loginFor.hasConsolePass ? 'Leave blank to keep the saved one' : ''}
++              hint="Stored with the record and never returned by the API — only whether one is set."
++            />
++            <p className="tiny dim">
++              This is the device's console login, not its SIP line credentials; those come from the
++              provisioned profile.
++            </p>
++          </div>
++        </Modal>
++      ) : null}
+     </>
+   );
+ }
