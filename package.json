@@ -1,0 +1,29 @@
+{
+  "name": "scif-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "server": "node server/index.mjs",
+    "build": "tsc --noEmit && vite build",
+    "deploy": "bash deploy.sh",
+    "e2e": "node scripts/e2e-messaging.mjs",
+    "check": "tsc --noEmit",
+    "cap:sync": "cap sync",
+    "cap:ios": "cap open ios",
+    "cap:android": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/core": "^7.4.0",
+    "@capacitor/push-notifications": "^7.0.2",
+    "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.4.0",
+    "@capacitor/ios": "^7.4.0",
+    "@capacitor/android": "^7.4.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
