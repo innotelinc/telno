@@ -150,9 +150,22 @@ jobs:
         working-directory: native
         run: npm install --no-audit --no-fund
 
-      - name: Point the shell at the deployment
+      # The app is the softphone itself: the console's web build is compiled into
+      # it and calls the deployment's API. Building it here is what keeps the .ipa
+      # reproducible, and what stops the app from being a remote page in a frame.
+      - name: Build the web app
+        env:
+          VITE_PLATFORM_ORIGIN: ${{ env.DEPLOYMENT }}
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          test -f web/dist/index.html || { echo "the web build produced no web/dist/index.html"; exit 1; }
+          echo "console bundled against $VITE_PLATFORM_ORIGIN"
+
+      - name: Copy the build into the shell
         working-directory: native
-        run: npm run origin -- "$DEPLOYMENT"
+        run: npm run www
 
       - name: Generate the iOS project
         working-directory: native

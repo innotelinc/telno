@@ -15,6 +15,37 @@ export const cookieOptions = {
   maxAge: config.sessionDays * 86400,
 };
 
+/**
+ * Origins allowed to call this API from another origin with the session
+ * cookie. The iOS app bundles the web build and runs from
+ * capacitor://localhost, so it can neither present a same-site cookie nor read
+ * one. Comma separated and empty by default: the console on telno.services is
+ * same-origin and unaffected.
+ */
+export const APP_ORIGINS = String(process.env.APP_ORIGINS || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+export function crossSiteOrigin(request) {
+  const origin = request?.headers?.origin;
+  return origin && APP_ORIGINS.includes(origin) ? origin : '';
+}
+
+/**
+ * Cookie attributes for this request. A named app origin needs
+ * `SameSite=None; Secure` or the browser drops the cookie on the way back;
+ * everything else keeps `Lax`, which is stricter.
+ */
+export function cookieOptionsFor(request) {
+  const crossSite = Boolean(crossSiteOrigin(request));
+  return {
+    ...cookieOptions,
+    sameSite: crossSite ? 'none' : 'lax',
+    secure: config.isProd || crossSite,
+  };
+}
+
 function readToken(request) {
   const header = request.headers.authorization;
   if (header && /^bearer\s+/i.test(header)) return header.replace(/^bearer\s+/i, '').trim();

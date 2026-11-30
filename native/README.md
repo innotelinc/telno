@@ -73,7 +73,8 @@ this to anyone.
 ```bash
 cd native
 npm install
-npm run origin -- https://telno.services     # or your host; ?window=1&scif=1 is added
+(cd ../web && VITE_PLATFORM_ORIGIN=https://telno.services npm run build)  # the console, against your host
+npm run www                                  # copies web/dist into www, opens /softphone
 npx cap add ios                              # generates ios/ (gitignored)
 npx cap sync ios
 npm run prep                                 # copies the wrapper in, merges plists, patches AppDelegate
@@ -148,9 +149,11 @@ and the export reads the key back out of the `.ipa`, because a build that has
 not answered the question waits in App Store Connect as *Missing Compliance* and
 cannot be tested.
 
-The app opens the deployed softphone (`server.url`), so a change to the web app
-needs no rebuild. `npm run origin -- <url>` rewrites that address, including the
-`allowNavigation` list.
+The app ships the console build: `www` is the output of `web/`, and the
+softphone window is the route it opens. A change to the web app therefore needs
+a rebuild and a new TestFlight build. The server has to name the app's origin in
+`APP_ORIGINS` (`capacitor://localhost`), or every API call in the app is refused
+with *Origin not allowed*.
 
 ## Server side
 
@@ -219,21 +222,22 @@ dial.
 - **App Store**: CallKit has explicit rules — the app must be a real calling app,
   not a wrapper with a call button. A remote-web-view shell plus CallKit is
   likely to be rejected under 4.2 (minimum functionality) and the CallKit
-  guidelines. If the store matters, bundle the softphone into the app instead of
-  loading it from `server.url`, and ship a native media stack so calls are
+  guidelines. The softphone is bundled into the app now, which answers the
+  wrapper charge; what is still missing is a native media stack, so calls are
   handled in-app.
 
 ## Files
 
 | File | What it is |
 |---|---|
-| [capacitor.config.json](capacitor.config.json) | app id, the deployment it opens, navigation allowlist |
+| [capacitor.config.json](capacitor.config.json) | app id, and the bundled build it runs (`webDir: www`) |
 | [scif/ScifCallManager.swift](scif/ScifCallManager.swift) | PushKit + CallKit, one owner of each |
 | [scif/ScifCallPlugin.swift](scif/ScifCallPlugin.swift) | the `ScifCall` bridge: token, test ring, answer/end events |
 | [scif/ScifSpeechPlugin.swift](scif/ScifSpeechPlugin.swift) | SFSpeechRecognizer for a WKWebView |
 | [scif/ScifBiometricsPlugin.swift](scif/ScifBiometricsPlugin.swift) | Face ID / Touch ID unlock through LocalAuthentication |
 | [scif/App.entitlements](scif/App.entitlements) | `aps-environment`, set to production for a TestFlight build |
 | [scif/Info.additions.plist](scif/Info.additions.plist) | background modes, usage strings, ATS and export compliance, merged into the generated Info.plist |
+| [scripts/build-www.mjs](scripts/build-www.mjs) | puts the console build in `www` and points the app at `/softphone` |
 | [scripts/ios-prep.mjs](scripts/ios-prep.mjs) | applies the wrapper to a generated project |
 | [scripts/ios-project.rb](scripts/ios-project.rb) | sources, entitlements, signing and versions, in the Xcode project |
 | [../web/src/native.js](../web/src/native.js) | the page's half: register, react, prefer Apple's recognizer |
