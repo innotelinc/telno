@@ -1,0 +1,54 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# subtree-drift.yml — an imported tree may not fall silently behind upstream.
+#
+# apps/imports/asterisk-console is a `git subtree --squash` snapshot of
+# innotelinc/asterisk-console. Nothing about a snapshot changes when upstream
+# does, so a fix can ship, deploy, and never reach this copy — which is what
+# happened to the stdin/file password reset: three commits were pushed upstream
+# while this tree still carried the argv version.
+#
+# scripts/check-subtree-drift.mjs compares the prefix's `git-subtree-split`
+# trailer with upstream's head and fails on any difference, including "could not
+# ask upstream". Runs on a path-filtered push, on pull requests touching the
+# tree, and daily, because upstream moves without a push here.
+# ═══════════════════════════════════════════════════════════════════════════
+
+name: Subtree drift
+
+on:
+  push:
+    paths:
+      - "apps/imports/**"
+      - "scripts/check-subtree-drift.mjs"
+      - ".github/workflows/subtree-drift.yml"
+  pull_request:
+    paths:
+      - "apps/imports/**"
+      - "scripts/check-subtree-drift.mjs"
+      - ".github/workflows/subtree-drift.yml"
+  workflow_dispatch:
+  schedule:
+    # Daily, so an upstream that moved overnight is reported without anyone
+    # remembering to look.
+    - cron: "43 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    name: Check the imported tree against upstream
+    runs-on: ubuntu-latest
+    steps:
+      # The trailer lives on the squash commit behind the merge, so the whole
+      # history has to be present for the comparison to find it.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: apps/imports/asterisk-console matches innotelinc/asterisk-console main
+        run: node scripts/check-subtree-drift.mjs
