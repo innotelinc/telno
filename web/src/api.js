@@ -7,12 +7,25 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The platform origin. Empty means whatever served the page, which is how the
+ * web console runs. The iOS app bundles this build and runs from
+ * capacitor://localhost, so it is compiled with VITE_PLATFORM_ORIGIN set to the
+ * deployment and every call becomes absolute — and has to carry the cookie
+ * across origins, which is why APP_ORIGINS must name the app on the server.
+ */
+// `import.meta.env` is undefined when this module is imported by a Node test;
+// Vite still replaces the member expression itself with the compiled value.
+export const PLATFORM_ORIGIN = String((import.meta.env && import.meta.env.VITE_PLATFORM_ORIGIN) || '').replace(/\/+$/, '');
+
+export const apiUrl = (path) => (/^[a-z]+:\/\//i.test(path) ? path : `${PLATFORM_ORIGIN}${path}`);
+
 async function request(path, { method = 'GET', body, signal } = {}) {
   let res;
   try {
-    res = await fetch(`/api${path}`, {
+    res = await fetch(apiUrl(`/api${path}`), {
       method,
-      credentials: 'same-origin',
+      credentials: 'include',
       headers: body === undefined ? {} : { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
@@ -47,9 +60,9 @@ export const api = {
   del: (path, opts) => request(path, { ...opts, method: 'DELETE' }),
   /** Raw body upload (audio, PDF, images). The file's own type is the header. */
   async putFile(path, file) {
-    const res = await fetch(`/api${path}`, {
+    const res = await fetch(apiUrl(`/api${path}`), {
       method: 'PUT',
-      credentials: 'same-origin',
+      credentials: 'include',
       headers: { 'content-type': file.type || 'application/octet-stream', 'x-file-name': file.name || '' },
       body: file,
     });

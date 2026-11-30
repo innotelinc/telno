@@ -3,7 +3,7 @@ import { hashPassword, verifyPassword, signSession } from '../lib/security.js';
 import { unauthorized, badRequest, paymentRequired } from '../lib/errors.js';
 import { loginSuspension } from '../lib/escalation.js';
 import { money } from '../lib/mail.js';
-import { cookieOptions, SESSION_COOKIE } from '../plugins/auth.js';
+import { cookieOptionsFor, SESSION_COOKIE } from '../plugins/auth.js';
 import * as v from '../lib/validate.js';
 import { logEvent } from '../lib/audit.js';
 import { clearFirstRunPassword, firstRunPasswordFile, firstRunPasswordPending } from '../lib/firstRun.js';
@@ -51,7 +51,7 @@ export default async function authRoutes(app) {
       }
       db_.run('UPDATE accounts SET last_login_at = ? WHERE id = ?', [now(), account.id]);
       const token = signSession({ sub: account.id, role: account.role, tv: account.token_version });
-      reply.setCookie(SESSION_COOKIE, token, cookieOptions);
+      reply.setCookie(SESSION_COOKIE, token, cookieOptionsFor(request));
       logEvent({ actor: account.email, action: 'auth.login', subject: account.id, ip: request.ip });
       return { token, user: view(account) };
     }
@@ -97,7 +97,7 @@ export default async function authRoutes(app) {
     ]);
     const fresh = db_.get('SELECT * FROM accounts WHERE id = ?', [request.account.id]);
     const token = signSession({ sub: fresh.id, role: fresh.role, tv: fresh.token_version });
-    reply.setCookie(SESSION_COOKIE, token, cookieOptions);
+    reply.setCookie(SESSION_COOKIE, token, cookieOptionsFor(request));
     logEvent({ actor: fresh.email, action: 'auth.password_changed', ip: request.ip });
     // The generated first-run password is dead from here, so the file holding
     // it is not left lying on the volume.

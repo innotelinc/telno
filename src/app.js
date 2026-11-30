@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { installAuth } from './plugins/auth.js';
+import { registerCors } from './plugins/cors.js';
 import { errorHandler, forbidden, paymentRequired } from './lib/errors.js';
 import { registerRoutes } from './routes/index.js';
 import { registerWssRelay } from './telephony/wssRelay.js';
@@ -73,6 +74,10 @@ export async function buildApp(opts = {}) {
   // window is set on the server itself: headers have to be able to arrive for
   // as long as a keep-alive connection may live.
   app.server.headersTimeout = 96_000;
+
+  // Credentialed CORS for the app origin, and the cross-site guard that
+  // SameSite=None needs. See plugins/cors.js.
+  registerCors(app);
 
   await app.register(cookie, { secret: config.sessionSecret });
   // Softphone presence/intent channel. Registered at the root because the

@@ -56,7 +56,7 @@ target.build_configurations.each do |config|
   # the floor on every deployment-target key the template set, including the
   # conditional [sdk=iphoneos*] variants.
   floor = ENV['APP_MIN_IOS'].to_s
-  floor = '15.0' if floor.empty?
+  floor = '26.0' if floor.empty?
   floor_parts = floor.split('.').map(&:to_i)
   settings.keys.each do |key|
     next unless key =~ /\AIPHONEOS_DEPLOYMENT_TARGET(\[.*\])?\z/

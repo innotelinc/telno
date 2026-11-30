@@ -4,6 +4,7 @@
   "private": true,
   "description": "SCIF — the native shell that lets a Telno line ring on a locked iPhone",
   "scripts": {
+    "www": "node scripts/build-www.mjs",
     "origin": "node scripts/set-origin.mjs",
     "add": "cap add ios",
     "sync": "cap sync ios",

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, prettyNumber } from '../api.js';
+import { api, PLATFORM_ORIGIN, prettyNumber } from '../api.js';
 import { callTimeline } from '../lib/callTimeline.js';
 import { Badge, Button, Card, Empty, Icon, Input, Loading, PageHeader, Select, Stat, Switch, useToast } from '../ui.jsx';
 import { isSoftphoneWindow, openSoftphoneWindow } from '../softphoneWindow.js';
@@ -376,8 +376,12 @@ export default function Softphone() {
   const openSocket = useCallback(
     (ticket) => {
       if (!status?.webSocket) return;
-      const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const ws = new WebSocket(`${scheme}://${window.location.host}/api/softphone/ws?ticket=${encodeURIComponent(ticket)}`);
+      // The signalling socket follows the platform, not the page: in the app the
+      // page is a bundled file on capacitor://localhost and window.location.host
+      // is the phone, not the switch.
+      const platform = new URL(PLATFORM_ORIGIN || window.location.origin);
+      const scheme = platform.protocol === 'https:' ? 'wss' : 'ws';
+      const ws = new WebSocket(`${scheme}://${platform.host}/api/softphone/ws?ticket=${encodeURIComponent(ticket)}`);
       wsRef.current = ws;
       ws.onmessage = (event) => {
         let message;
