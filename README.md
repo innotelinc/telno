@@ -50,6 +50,10 @@ git subtree pull --squash --prefix apps/imports/asterisk-console https://github.
 git subtree pull --squash --prefix apps/imports/scif            https://github.com/innotelinc/scif.git main
 ```
 
+A daily workflow runs `scripts/check-subtree-drift.mjs` for both trees: it compares
+each tree's `git-subtree-split` trailer with its upstream head and fails when a copy
+is behind, so an import cannot drift silently.
+
 ## Quick start
 
 ```bash
