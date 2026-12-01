@@ -250,13 +250,24 @@ export class AmiClient extends EventEmitter {
 
 function parseBlock(block) {
   const out = {};
+  const loose = [];
   for (const line of block.split('\r\n')) {
     const index = line.indexOf(':');
-    if (index === -1) continue;
+    if (index === -1) {
+      // A `Command` action answers with `Response: Follows` and then the
+      // command's own text as bare lines, closed by `--END COMMAND--`. Those
+      // lines are not `key: value`, so dropping them left every caller reading
+      // `answer.Output` with nothing — which is why the Fax screen reported a
+      // switch whose res_fax is loaded as having no fax modules at all.
+      const text = line.replace(/\s+$/, '');
+      if (text.trim() && text.trim() !== '--END COMMAND--') loose.push(text);
+      continue;
+    }
     const key = line.slice(0, index).trim();
     const value = line.slice(index + 1).trim();
     if (key) out[key] = value;
   }
+  if (loose.length && !out.Output) out.Output = loose.join('\n');
   return out;
 }
 
