@@ -531,6 +531,18 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     );
   }
 
+  // A desk phone dials what a person types, and what a person types is often not
+  // one of our extensions. Until this existed a bare number that was not a line
+  // matched nothing in `internal`, and Asterisk answered "no route" — the handset
+  // was fine, the trunk was fine, the dial plan had nowhere to send it. Exact
+  // extensions, `_1XX` and the parking pattern above are all more specific than
+  // `_X.`, so they still win; only a number that names nothing here reaches this.
+  out.push(
+    '; a number this switch does not own: offer it to the carrier',
+    'exten => _X.,1,Goto(telno-outbound-number,${EXTEN},1)',
+    ''
+  );
+
   // IVR entry points live in `internal`; their menus live in their own context
   // so pressing "1" means something different in each flow.
   for (const flow of flows) {
@@ -582,6 +594,23 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     '[from-internal]',
     'exten => _X.,1,Goto(internal,${EXTEN},1)',
     'exten => _+X.,1,Goto(outbound,${EXTEN},1)',
+    ''
+  );
+
+  // What a person typed, in the form the carrier expects. Ten digits is a North
+  // American number without its country code; eleven starting with `1` is the
+  // same number with it; a leading `+` is already E.164, and the carrier takes it
+  // as it is. Anything else cannot be dialled on this trunk, so the caller hears
+  // "no service" rather than a "no route" that names nothing.
+  out.push(
+    '[telno-outbound-number]',
+    'exten => _X.,1,NoOp(Dialed ${EXTEN})',
+    ' same => n,Set(TELNO_DIALED=${EXTEN})',
+    ' same => n,ExecIf($["${LEN(${TELNO_DIALED})}" = "10"]?Set(TELNO_DIALED=+1${TELNO_DIALED}))',
+    ' same => n,ExecIf($["${LEN(${TELNO_DIALED})}" = "11" & "${TELNO_DIALED:0:1}" = "1"]?Set(TELNO_DIALED=+${TELNO_DIALED}))',
+    ' same => n,GotoIf($["${TELNO_DIALED:0:1}" = "+"]?outbound,${TELNO_DIALED},1)',
+    ' same => n,Playback(ss-noservice)',
+    ' same => n,Hangup()',
     ''
   );
 
