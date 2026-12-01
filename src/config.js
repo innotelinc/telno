@@ -58,6 +58,9 @@ export const config = {
   apiKeyPepper: env.API_KEY_PEPPER || '',
   // The Cantus gateway reads the routing document with this, on both sides.
   routingToken: env.ROUTING_TOKEN || '',
+  // The n8n Interview Grader has no account here; this is its credential for
+  // POST /api/public/interviews/reports. Unset means the endpoint refuses.
+  interviewIngestKey: env.INTERVIEW_INGEST_KEY || '',
 
   // Call recordings, voicemail audio and fax attachments live on the data
   // volume, next to the database, so a container restart keeps them.

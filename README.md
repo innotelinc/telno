@@ -133,6 +133,28 @@ Optional demo data (27 listings across 19 countries, 5 extensions, 180 calls, a 
 docker compose exec telno node src/seed.js
 ```
 
+### One image, three roles: `TELNO_ROLE`
+
+The image contains both halves — the platform (API + UI) and the switch (Asterisk + AMI).
+`TELNO_ROLE` decides which of them this container starts:
+
+| `TELNO_ROLE` | Starts | Use it for |
+|---|---|---|
+| `all` (default) | API **and** Asterisk, in one container | a laptop, a single box, `docker compose up` |
+| `app` | API only; no Asterisk, no AMI server | the platform half of a split deployment |
+| `engine` | Asterisk only; waits up to 180 s for `/etc/asterisk/asterisk.conf`, then gives up loudly | the switch half, restarted on its own |
+
+The split exists because the engine is the half that has to restart: reloading a module, a
+new dialplan or a crashed channel driver should not restart the API and drop every signed-in
+session. With the two roles in separate containers, `docker compose restart telno-engine`
+leaves the platform serving (its health endpoint never misses a beat) and the API reconnects
+to AMI by itself when the switch comes back — no restart, no manual retry.
+
+`docker-compose.yml` ships that pairing: `telno` runs `TELNO_ROLE=app` and `telno-engine` runs
+`TELNO_ROLE=engine`, with the engine's Asterisk listening on the app's network namespace
+alias so AMI stays on `127.0.0.1:5038`. A single-box install can set `TELNO_ROLE=all` on the
+only service and skip the second one entirely.
+
 ### Without Docker
 
 Node 24 is required, and nothing will let you find that out the hard way: `npm install` refuses to

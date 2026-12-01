@@ -379,8 +379,11 @@ Client → server: `state` (`idle`, `ringing`, `dialing`, `incall`, `away` + `pe
 
 ## Connected systems
 
-The external consoles this platform fronts (Capstone dashboard, Capstone workflow, FreePBX,
-AvantFAX, Zeus). Each row is a host plus a landing path and a module catalog, with a live probe.
+The external consoles this platform fronts — System Control (the switch console) and SCIF.
+Each row is a host plus a landing path and a module catalog, with a live probe. A console earns
+a row only if it is a separate product with its own admin surface; a module this platform
+serves itself (interviews, operations, voice agents, workflows, fax, health) is a page, not a
+link, and FreePBX/AvantFAX are not listed because this platform is their replacement.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -393,6 +396,24 @@ Probes are `GET`, do not follow redirects, time out after 4 s and refuse private
 A console that answers with a sign-in redirect — `302` to Authentik, `307` to `/login` — is reported
 as `auth`, not as down; only a transport failure or a `5xx` counts as `down`. The summary object
 always carries `total`, `up`, `auth` and `down`.
+
+## Interviews
+
+Graded mock interviews, absorbed from the Capstone dashboard. One row per graded call: track,
+prospect, phone, score, verdict, per-dimension evidence, strengths, improvements and transcript.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/interviews?track=&verdict=&q=` | session or key | reports plus `summary` (total, deleted, hireReady, median, tracks, lastGradedAt) and `ingestConfigured` |
+| DELETE | `/interviews/:id` | operator | soft delete — the row is kept and restorable |
+| POST | `/interviews/:id/restore` | operator | clear the soft delete |
+| POST | `/public/interviews/reports` | `x-interview-key` or staff session | the Interview Grader's ingest: one report, `201` for a new row and `200` when `runId` replaces its own |
+
+The ingest body is the grader's own shape — `track`, `prospect`, `phone`, `score`, `verdict`,
+`summary`, `strengths[]`, `improvements[]` (or `concerns[]`), `dimensions[{name, score, evidence}]`,
+`transcript`, `runId`, `gradedAt`. Verdicts are normalised to `strong_hire`, `hire`, `maybe`,
+`no_hire` or `unknown`. The key comes from `INTERVIEW_INGEST_KEY`; with it unset the endpoint
+answers `503` rather than accepting anonymous writes of a candidate's transcript.
 
 ## System
 

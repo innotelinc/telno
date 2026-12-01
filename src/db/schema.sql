@@ -948,3 +948,33 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS idx_payments_account ON payments (account_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments (invoice_id);
+
+-- ------------------------------------------------------------ interviews --
+-- Graded mock interviews, absorbed from the Capstone dashboard. The n8n
+-- Interview Grader used to POST each graded call to Grist and a second console
+-- read it back; the report keeps that shape and this platform now owns the row,
+-- so one console answers "how did the interview go?". `deleted` is a soft
+-- delete (a bad grade thrown away is restorable) and `run_id` names the grading
+-- run, so a re-grade replaces its own row instead of duplicating it.
+CREATE TABLE IF NOT EXISTS interviews (
+  id           TEXT PRIMARY KEY,
+  track        TEXT NOT NULL DEFAULT 'general',
+  prospect     TEXT NOT NULL DEFAULT '',
+  phone        TEXT NOT NULL DEFAULT '',
+  score        INTEGER,
+  verdict      TEXT NOT NULL DEFAULT 'unknown'
+               CHECK (verdict IN ('strong_hire', 'hire', 'maybe', 'no_hire', 'unknown')),
+  summary      TEXT NOT NULL DEFAULT '',
+  strengths    TEXT NOT NULL DEFAULT '[]',
+  improvements TEXT NOT NULL DEFAULT '[]',
+  dimensions   TEXT NOT NULL DEFAULT '[]',
+  transcript   TEXT NOT NULL DEFAULT '',
+  run_id       TEXT NOT NULL DEFAULT '',
+  graded_at    TEXT,
+  deleted      INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_interviews_recent ON interviews (deleted, graded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_interviews_track ON interviews (track, deleted);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_interviews_run ON interviews (run_id) WHERE run_id <> '';

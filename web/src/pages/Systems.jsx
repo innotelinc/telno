@@ -7,6 +7,19 @@ const STATE_LABEL = { up: 'Reachable', auth: 'SSO sign-in', down: 'Unreachable' 
 const STATE_DOT = { up: 'live', auth: 'warn', down: 'down' };
 
 /**
+ * The consoles that were folded into this platform rather than linked out.
+ * They need no probe and no second sign-in: the page is the product.
+ */
+const PLATFORM_SURFACES = [
+  ['Interviews', '/interviews'],
+  ['Operations', '/operations'],
+  ['Voice agents', '/voice'],
+  ['Workflows', '/workflows'],
+  ['Fax', '/fax'],
+  ['Health', '/health'],
+];
+
+/**
  * Redirect targets can be relative (`/auth/login`), so never derive a host by
  * resolving them — relative means "the same host as that system".
  */
@@ -136,7 +149,7 @@ export default function Systems() {
     <>
       <PageHeader
         title="Connected systems"
-        subtitle="One front door for the consoles that keep their own admin surface"
+        subtitle="The consoles this platform fronts, and whether they are answering"
         actions={
           <div className="row" style={{ gap: 8 }}>
             <Button icon="refresh" loading={refreshing} onClick={() => load({ refresh: true })}>
@@ -188,6 +201,25 @@ export default function Systems() {
           </span>
         ) : null}
       </div>
+
+      <Card
+        title="In this platform"
+        subtitle="Absorbed, not linked: these were separate consoles and are pages here now"
+      >
+        <div className="row wrap" style={{ gap: 6 }}>
+          {PLATFORM_SURFACES.map(([label, path]) => (
+            <a key={path} className="badge" style={{ textDecoration: 'none' }} href={path}>
+              {label}
+            </a>
+          ))}
+        </div>
+        <p className="tiny dim" style={{ margin: '8px 0 0' }}>
+          Interview reports came from the Capstone dashboard; operations, voice agents, workflows,
+          fax and health are this platform's own. Asterisk and Cantus are the switch and the voice
+          plane, so they are not duplicated here. Only a product with its own admin surface and a
+          host that answers keeps a row below.
+        </p>
+      </Card>
 
       {loading ? (
         <Card><Loading rows={4} /></Card>

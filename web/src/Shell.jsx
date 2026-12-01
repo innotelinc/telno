@@ -59,6 +59,7 @@ const GROUPS = [
     items: [
       { path: '/health', label: 'Health', icon: 'pulse' },
       { path: '/operations', label: 'Operations', icon: 'terminal' },
+      { path: '/interviews', label: 'Interviews', icon: 'mic' },
       { path: '/systems', label: 'Connected systems', icon: 'globe' },
       { path: '/settings', label: 'Settings', icon: 'settings' },
       // Where the password a fresh install generated can be retired. Kept out of

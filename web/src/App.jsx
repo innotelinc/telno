@@ -19,6 +19,7 @@ import Billing from './pages/Billing.jsx';
 import Estate from './pages/Estate.jsx';
 import Health from './pages/Health.jsx';
 import Operations from './pages/Operations.jsx';
+import Interviews from './pages/Interviews.jsx';
 import Settings from './pages/Settings.jsx';
 import Account from './pages/Account.jsx';
 import Systems from './pages/Systems.jsx';
@@ -55,6 +56,7 @@ const PAGES = [
   { path: '/estate', title: 'Estate', subtitle: 'Sites and the equipment installed at them', Component: Estate },
   { path: '/health', title: 'Health', subtitle: 'Live probes across the container', Component: Health },
   { path: '/operations', title: 'Operations', subtitle: 'Incidents, changes and provisioning', Component: Operations },
+  { path: '/interviews', title: 'Interviews', subtitle: 'Graded mock interviews, with score, evidence and transcript', Component: Interviews },
   { path: '/systems', title: 'Connected systems', subtitle: 'The consoles this platform sits beside', Component: Systems },
   { path: '/settings', title: 'Settings', subtitle: 'Domains, API keys and telephony', Component: Settings },
   { path: '/account', title: 'Account', subtitle: 'Your password and the credential this install started with', Component: Account },
