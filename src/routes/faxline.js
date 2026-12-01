@@ -95,15 +95,9 @@ export async function registerFaxlineProxy(app, { transmit = sendFax } = {}) {
     const body = request.body && typeof request.body === 'object' ? request.body : {};
 
     // The workspace names its fax (`ref`), so a retry — after a restart, or
-    // after a reply it never saw — is a retry: the row the first attempt made
-    // is handed back and nothing is dialled again.
+    // after a reply it never saw — is a retry. The unique index on
+    // `client_ref` is what settles which attempt owns the row; see the insert.
     const ref = String(body.ref ?? body.clientRef ?? '').trim().slice(0, 120);
-    if (ref) {
-      const already = db_.get('SELECT * FROM faxes WHERE client_ref = ?', [ref]);
-      if (already) {
-        return { fax: outboundView(already), sent: already.status !== 'queued', existing: true };
-      }
-    }
 
     const to = resolveNumber(String(body.to ?? '').trim(), { source: 'platform' });
     const from = body.from ? resolveNumber(String(body.from).trim(), { source: 'platform' }) : null;
@@ -116,11 +110,22 @@ export async function registerFaxlineProxy(app, { transmit = sendFax } = {}) {
     }
 
     const id = newId('fax_');
-    db_.run(
-      `INSERT INTO faxes (id, direction, number_id, from_e164, to_e164, pages, status, subject, body, document, client_ref)
-       VALUES (?, 'outbound', ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
-      [id, to.id, from ? from.e164 : '', to.e164, pages, subject, message, document ? String(document.name || '').slice(0, 120) : '', ref]
-    );
+    try {
+      db_.run(
+        `INSERT INTO faxes (id, direction, number_id, from_e164, to_e164, pages, status, subject, body, document, client_ref)
+         VALUES (?, 'outbound', ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
+        [id, to.id, from ? from.e164 : '', to.e164, pages, subject, message, document ? String(document.name || '').slice(0, 120) : '', ref]
+      );
+    } catch (error) {
+      // Two retries arriving together both reach this insert. One of them wins
+      // the row; the other is answered with it and never touches the trunk.
+      if (!ref || !String(error?.message || '').includes('UNIQUE constraint failed: faxes.client_ref')) {
+        throw error;
+      }
+      const already = db_.get('SELECT * FROM faxes WHERE client_ref = ?', [ref]);
+      if (!already) throw error;
+      return { fax: outboundView(already), sent: already.status !== 'queued', existing: true };
+    }
 
     if (document) {
       const buffer = Buffer.from(String(document.base64 || ''), 'base64');

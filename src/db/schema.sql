@@ -440,6 +440,11 @@ CREATE TABLE IF NOT EXISTS faxes (
   at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS idx_faxes_at ON faxes (at DESC);
+-- One row per fax the workspace handed over: a retry and a simultaneous retry
+-- both land on the same row, and the database — not a lookup — is what refuses
+-- the second one. Blank refs are all different faxes, so they are exempt.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_faxes_client_ref
+  ON faxes (client_ref) WHERE client_ref <> '';
 
 CREATE TABLE IF NOT EXISTS messages (
   id         TEXT PRIMARY KEY,

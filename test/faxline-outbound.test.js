@@ -162,3 +162,47 @@ test('a resubmission is the same fax, not a second call', async (t) => {
   assert.deepEqual(wire.dials, [id], 'the trunk saw one call for two submissions');
   assert.equal(count("client_ref = ?", ['test_retry']), 1, 'and there is one row to follow');
 });
+
+test('the database itself refuses a second row for one ref', async () => {
+  const index = db_.get("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_faxes_client_ref'");
+  assert.ok(index, 'the partial unique index must exist, not only the lookup that uses it');
+  assert.match(index.sql, /UNIQUE/i);
+  assert.match(index.sql, /WHERE client_ref <> ''/i, 'blank refs are every ordinary fax, so they are exempt');
+
+  db_.run("INSERT INTO faxes (id, direction, status, client_ref) VALUES ('fax_dup_1', 'outbound', 'queued', 'test_dup')");
+  assert.throws(
+    () => db_.run("INSERT INTO faxes (id, direction, status, client_ref) VALUES ('fax_dup_2', 'outbound', 'queued', 'test_dup')"),
+    /UNIQUE constraint failed: faxes\.client_ref/,
+    'the index, not the route, is the thing that makes a duplicate impossible',
+  );
+
+  // Two faxes with no ref at all are ordinary and must both be storable.
+  db_.run("INSERT INTO faxes (id, direction, status) VALUES ('fax_blank_1', 'outbound', 'queued')");
+  db_.run("INSERT INTO faxes (id, direction, status) VALUES ('fax_blank_2', 'outbound', 'queued')");
+});
+
+test('two retries arriving together dial once', async (t) => {
+  const wire = dialer();
+  const server = await app(t, { transmit: wire.transmit });
+  const payload = { ref: 'test_race', to: '+14155550127', subject: 'Race', body: 'One page, twice submitted.' };
+
+  // Neither request can see the other's row when it starts, which is the case a
+  // lookup above the insert cannot settle: both reach the insert, and the index
+  // decides.
+  const [first, second] = await Promise.all(
+    [1, 2].map(() =>
+      server.inject({ method: 'POST', url: '/api/faxline/outbound', headers: KEY, payload }),
+    ),
+  );
+
+  const codes = [first.statusCode, second.statusCode].sort((a, b) => a - b);
+  assert.deepEqual(codes, [200, 201], 'one submission creates the fax, the other is answered with it');
+
+  const winner = first.statusCode === 201 ? first : second;
+  const loser = winner === first ? second : first;
+  assert.equal(loser.json().existing, true);
+  assert.equal(loser.json().fax.id, winner.json().fax.id);
+
+  assert.equal(wire.dials.length, 1, 'the trunk saw one call for two simultaneous submissions');
+  assert.equal(count("client_ref = ?", ['test_race']), 1);
+});

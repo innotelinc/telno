@@ -168,6 +168,18 @@ function migrate(db) {
     }
   }
 
+  // Two retries of the same Faxline submission must not both dial. A lookup in
+  // the route cannot promise that; the index can. Rows written before it
+  // existed may carry a duplicate ref, so the earliest one keeps it.
+  db.exec(
+    `UPDATE faxes SET client_ref = ''
+      WHERE client_ref <> ''
+        AND rowid NOT IN (SELECT MIN(rowid) FROM faxes WHERE client_ref <> '' GROUP BY client_ref)`
+  );
+  db.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_faxes_client_ref ON faxes (client_ref) WHERE client_ref <> ''"
+  );
+
   // A plan sold before flat-rate plans existed has no audience and no unlimited
   // flag of its own: give it both once, so an upgrade keeps selling the same
   // three plans under the new pricing instead of leaving them metered.
