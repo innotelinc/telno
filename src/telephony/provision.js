@@ -503,6 +503,21 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     ''
   );
 
+  // `*97` is the code every desk phone expects for "my voicemail". The mailboxes
+  // are generated into voicemail.conf (one per extension above), so the handler
+  // resolves the caller's own number at dial time: pressing it on 101 opens
+  // 101's box without typing a mailbox, and a caller whose number is not one of
+  // ours gets the mailbox prompt instead of silence.
+  out.push(
+    'exten => *97,1,NoOp(Voicemail for ${CALLERID(num)})',
+    ' same => n,GotoIf($["${CALLERID(num)}" = ""]?prompt)',
+    ' same => n,VoiceMailMain(${CALLERID(num)}@default)',
+    ' same => n,Hangup()',
+    ' same => n(prompt),VoiceMailMain()',
+    ' same => n,Hangup()',
+    ''
+  );
+
   // Retrieving a parked call. The phone that answered CallKit comes forward,
   // registers its WebRTC endpoint like any other session, and dials the slot the
   // push named — that dial is what bridges it to the waiting caller.
