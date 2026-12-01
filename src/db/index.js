@@ -152,6 +152,10 @@ function migrate(db) {
     // The switch's own file for a fax: the TIFF staged for a send, or the
     // document a receive produced, so the row points at the artefact.
     ['faxes', 'station_id', "TEXT NOT NULL DEFAULT ''"],
+    // The Faxline workspace names its own fax when it hands one over, so a
+    // retry after a restart finds the row the first attempt made instead of
+    // dialling the recipient a second time.
+    ['faxes', 'client_ref', "TEXT NOT NULL DEFAULT ''"],
     // Registering is a property of the trunk, not of its usefulness: a carrier
     // account that another endpoint holds the binding for can still place calls
     // from here, and the routing document still allows outbound because the

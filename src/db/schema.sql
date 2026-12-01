@@ -434,6 +434,9 @@ CREATE TABLE IF NOT EXISTS faxes (
   body        TEXT NOT NULL DEFAULT '',
   attachment  TEXT NOT NULL DEFAULT '',
   attachment_name TEXT NOT NULL DEFAULT '',
+  -- The workspace's id for a fax it handed over (`ref`). It is what makes a
+  -- resubmission a retry instead of a second transmission.
+  client_ref  TEXT NOT NULL DEFAULT '',
   at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS idx_faxes_at ON faxes (at DESC);

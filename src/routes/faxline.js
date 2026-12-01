@@ -45,7 +45,7 @@ const outboundView = (row) => ({
   at: row.at || '',
 });
 
-export async function registerFaxlineProxy(app) {
+export async function registerFaxlineProxy(app, { transmit = sendFax } = {}) {
   const token = (process.env.FAXLINE_TOKEN || '').trim();
   const upstream = new URL(process.env.FAXLINE_URL || 'http://127.0.0.1:4322');
 
@@ -93,6 +93,18 @@ export async function registerFaxlineProxy(app) {
   app.post('/api/faxline/outbound', async (request, reply) => {
     requireToken(request, 'send a fax');
     const body = request.body && typeof request.body === 'object' ? request.body : {};
+
+    // The workspace names its fax (`ref`), so a retry — after a restart, or
+    // after a reply it never saw — is a retry: the row the first attempt made
+    // is handed back and nothing is dialled again.
+    const ref = String(body.ref ?? body.clientRef ?? '').trim().slice(0, 120);
+    if (ref) {
+      const already = db_.get('SELECT * FROM faxes WHERE client_ref = ?', [ref]);
+      if (already) {
+        return { fax: outboundView(already), sent: already.status !== 'queued', existing: true };
+      }
+    }
+
     const to = resolveNumber(String(body.to ?? '').trim(), { source: 'platform' });
     const from = body.from ? resolveNumber(String(body.from).trim(), { source: 'platform' }) : null;
     const subject = String(body.subject ?? '').trim().slice(0, 120);
@@ -105,9 +117,9 @@ export async function registerFaxlineProxy(app) {
 
     const id = newId('fax_');
     db_.run(
-      `INSERT INTO faxes (id, direction, number_id, from_e164, to_e164, pages, status, subject, body, document)
-       VALUES (?, 'outbound', ?, ?, ?, ?, 'queued', ?, ?, ?)`,
-      [id, to.id, from ? from.e164 : '', to.e164, pages, subject, message, document ? String(document.name || '').slice(0, 120) : '']
+      `INSERT INTO faxes (id, direction, number_id, from_e164, to_e164, pages, status, subject, body, document, client_ref)
+       VALUES (?, 'outbound', ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
+      [id, to.id, from ? from.e164 : '', to.e164, pages, subject, message, document ? String(document.name || '').slice(0, 120) : '', ref]
     );
 
     if (document) {
@@ -131,7 +143,7 @@ export async function registerFaxlineProxy(app) {
 
     // A refusal does not delete the row: it stays queued with the reason on it,
     // exactly as the console's own Send now button leaves one.
-    const sent = await sendFax(id, 'faxline');
+    const sent = await transmit(id, 'faxline');
     reply.status(201);
     return { fax: outboundView(db_.get('SELECT * FROM faxes WHERE id = ?', [id])), sent: !!sent.ok };
   });

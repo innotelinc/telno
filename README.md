@@ -841,7 +841,9 @@ The console proxies it at `/faxline/` behind its own session, so there is one si
 and the workspace reads its DIDs from this platform's registry instead of keeping a second inventory.
 Its outbox is not a pipeline of its own either: a fax composed there is handed to this platform with
 `POST /api/faxline/outbound`, transmitted by the switch with `res_fax` on the same trunk, and shown in
-this console's history — the workspace follows the result of that row rather than simulating one.
+this console's history — the workspace follows the result of that row rather than simulating one, and
+the `ref` it sends means a retry after a restart is answered with the row already made, not a second
+dial.
 Set `FAXLINE_URL` and `FAXLINE_TOKEN` in the deployment's `.env`: both sides compare the same token,
 and the workspace refuses anything that did not arrive through the proxy.
 
