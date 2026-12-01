@@ -260,6 +260,8 @@ for a live device — only a real check-in moves them.
 | POST | `/faxes/:id/send` | **transmit it**: the switch dials the trunk and runs `SendFax` (res_fax; T.38 when the carrier negotiates it, G.711 passthrough when it does not). No carrier fax API and no per-page fee. A PDF or image is rasterised to TIFF with ghostscript (a typed body is typeset first); a refusal is written to the row's `error` |
 | GET | `/fax/engine` | what this install can actually do: `modules.resFax`, `modules.spandsp`, `ghostscript`, `transport`, `stationId`, and a sentence saying what is missing |
 | GET/PUT/DELETE | `/faxes/:id/attachment` | download, upload (PDF/PNG/JPEG/TIFF) or clear the document |
+| POST | `/faxline/outbound` | the Faxline workspace's outbox, authenticated with `x-faxline-token` instead of a session: creates the row here, saves an optional base64 document, and transmits it with res_fax — so a fax composed in the workspace takes the same path as one composed in the console and appears in both histories. A refusal leaves the row `queued` with the reason in `error`, exactly as **Send now** does |
+| GET | `/faxline/outbound/:id` | the same token: the workspace follows the switch's own result (`queued`/`sending`/`delivered`/`failed`) instead of settling the transmission itself |
 | — | inbound fax | a number set to `faxMode: "fax"` answers as a machine; `"auto"` rings the line first and treats an unanswered call as a fax. `ReceiveFax` writes to the data volume, the switch's fax status event names the file and the page count, and a sweep claims any document an event could not report — including one that arrived while the API was down |
 | GET | `/messages?channel=` | SMS/MMS/web threads — carrier messages, which are metered |
 | GET/POST | `/secure-messages` | **internal** messages between people on this platform: no carrier, no per-message cost, body sealed with AES-256-GCM before it is stored. `GET /secure-messages/recipients` lists who is addressable; `POST /secure-messages/:id/read` marks one read. Each end sees only its own copy |
@@ -417,7 +419,9 @@ The ingest body is the grader's own shape — `track`, `prospect`, `phone`, `sco
 `summary`, `strengths[]`, `improvements[]` (or `concerns[]`), `dimensions[{name, score, evidence}]`,
 `transcript`, `runId`, `gradedAt`. Verdicts are normalised to `strong_hire`, `hire`, `maybe`,
 `no_hire` or `unknown`. The key comes from `INTERVIEW_INGEST_KEY`; with it unset the endpoint
-answers `503` rather than accepting anonymous writes of a candidate's transcript.
+answers `503` rather than accepting anonymous writes of a candidate's transcript. A report with
+neither `prospect` nor `runId` is refused with `422 blank_report` — an empty body is not a graded
+interview, and writing one would leave a row nobody can attribute or re-grade.
 
 ## System
 

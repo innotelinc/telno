@@ -839,6 +839,9 @@ The **Faxline workspace** (`innotelinc/telno-faxline`) runs as its own process b
 cover page and attachments, scheduling, the outbox timeline, the inbox, send analytics and API keys.
 The console proxies it at `/faxline/` behind its own session, so there is one sign-in and one product,
 and the workspace reads its DIDs from this platform's registry instead of keeping a second inventory.
+Its outbox is not a pipeline of its own either: a fax composed there is handed to this platform with
+`POST /api/faxline/outbound`, transmitted by the switch with `res_fax` on the same trunk, and shown in
+this console's history — the workspace follows the result of that row rather than simulating one.
 Set `FAXLINE_URL` and `FAXLINE_TOKEN` in the deployment's `.env`: both sides compare the same token,
 and the workspace refuses anything that did not arrive through the proxy.
 

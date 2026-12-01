@@ -226,6 +226,14 @@ export default async function interviewsRoutes(app) {
         gradedAt: String(body.gradedAt ?? body.graded_at ?? now()).slice(0, 40),
       };
 
+      // A report with no prospect and no run id is not a graded interview: it is
+      // an empty body that would become an anonymous row nobody can attribute or
+      // re-grade. Refusing it keeps the page honest and stops a misconfigured
+      // grader from filling it with blank records.
+      if (!record.prospect && !runId) {
+        throw new HttpError(422, 'blank_report', 'A report needs a prospect or a runId — a blank row is not a graded interview');
+      }
+
       const existing = runId ? db_.get('SELECT id FROM interviews WHERE run_id = ?', [runId]) : null;
       const id = existing ? existing.id : newId('int_');
       const stamp = now();
