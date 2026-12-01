@@ -507,7 +507,7 @@ export default function Estate() {
               <Button
                 variant="primary"
                 loading={busy === 'device'}
-                disabled={!deviceForm.name.trim() || !deviceForm.siteId}
+                disabled={!deviceForm.name.trim() || (!editingDevice && !deviceForm.siteId)}
                 onClick={saveDevice}
               >
                 {editingDevice ? 'Save device' : 'Add device'}
