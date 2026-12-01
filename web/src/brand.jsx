@@ -12,7 +12,7 @@ import { api } from './api.js';
  */
 
 const FALLBACK = {
-  name: 'Telno',
+  name: 'Platform Control',
   vendor: 'Innotel Labs',
   tagline: 'Business phones that answer, dial and grade themselves.',
   description:
