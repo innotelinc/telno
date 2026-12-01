@@ -388,24 +388,37 @@ to the call row, so the recording is playable from call history.
 
 ## Connected systems
 
-FreePBX, AvantFAX, Zeus and the two Capstone consoles keep their own admin surfaces, so instead of
-two front doors there is one: **Connected systems** registers each of them with its landing path and
-its full module catalog, and probes them server-side every minute.
+A console earns a row on this screen only when it is a separate product with its own admin surface
+and a host that answers. A module this platform serves is a page here, not a link out. Two qualify:
 
 ```
-dashboard.pbx.it.com/interviews   ops console: interviews, agents, softphone, SMS, ports, secrets, config (26 modules)
-pbx.it.com/workflow              Capstone voice platform
-workflow.pbx.it.com              the same workflow product behind the Authentik gateway
-pbx.pbx.it.com/admin/config.php  FreePBX administration
-pbx.pbx.it.com/fax/inbox.php     AvantFAX inbox
-app.pbx.services/dashboard/operations  Zeus
+pbx.innotel.site    System Control — the switch console: extensions, trunks, call records, adapters
+scif.innotel.tech   SCIF — encrypted conversations and contact lookup between people
 ```
 
-The landing page carries the same list as a status band, and every module is one search away on the
-systems screen. A console that answers with a sign-in redirect is reported as **SSO sign-in** — that
-is health, not failure — while only transport errors and `5xx` count as down. Nothing is proxied or
-cached: the platform is the front door and the index, and the consoles stay the system of record for
-their own data. Register or re-point a system from the screen, or with the API:
+**Connected systems** registers each one with its landing path and its module catalog, and probes it
+server-side every minute. The landing page carries the same list as a status band, and every module
+is one search away on the systems screen. A console that answers with a sign-in redirect is reported
+as **SSO sign-in** — that is health, not failure — while only transport errors and `5xx` count as
+down. Nothing is proxied or cached: the platform is the front door and the index, and the consoles
+stay the system of record for their own data.
+
+FreePBX administration, AvantFAX, Zeus and the two Capstone consoles are not listed: their hosts
+stopped resolving, and what was unique in them — the Capstone interview reports — is a page here now
+(`/interviews`). Fax is a page here as well, and the Faxline workspace runs as its own process,
+proxied under this session at `/faxline/`.
+
+Rows are defaults, not policy. Boot inserts a missing default and never deletes: a catalog change
+must be visible, not something that depends on when the container restarted. A default that has left
+the list is retired from the screen, or by one explicit run:
+
+```bash
+npm run systems:retire -- --dry-run   # list what would go
+npm run systems:retire                # remove the untouched rows
+```
+
+That script skips any row somebody has edited — a renamed, re-pointed or disabled row is a decision,
+not a stale default. Register or re-point a system from the screen, or with the API:
 
 ```bash
 curl -X POST http://localhost:8080/api/systems -b cookie.txt -H 'content-type: application/json' \

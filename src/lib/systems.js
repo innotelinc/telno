@@ -15,8 +15,11 @@ import { logEvent } from './audit.js';
  * at all, so a row for each was a link to a timeout. What is left is what an
  * operator can actually open.
  *
- * Rows are defaults, not policy: each is inserted only when missing, and a
- * retired default is removed only while it is still untouched.
+ * Rows are defaults, not policy: each is inserted only when missing. Boot
+ * never deletes: a row that left this list is removed by an explicit run of
+ * `npm run systems:retire` (which skips rows somebody has edited) or by hand
+ * from the screen. A boot that silently drops rows is a boot whose result
+ * depends on when it ran, and that is not something an operator can audit.
  */
 export const CONNECTED_SYSTEMS = [
   {
@@ -48,11 +51,13 @@ export const CONNECTED_SYSTEMS = [
 /**
  * Defaults that left the catalog, by id.
  *
- * Deleting by id is safe only while the row is untouched (`updated_at` equals
- * `created_at`). A row somebody renamed, re-pointed or disabled carries an
- * edit, so it is theirs and stays exactly as they left it.
+ * Nothing below runs at boot. These are the rows `npm run systems:retire`
+ * removes, and it deletes only while the row is untouched (`updated_at` equals
+ * `created_at`): a row somebody renamed, re-pointed or disabled carries an
+ * edit, so it is theirs and stays exactly as they left it. Removing one from
+ * the screen does the same job without the list.
  */
-const RETIRED_SYSTEMS = [
+export const RETIRED_SYSTEMS = [
   'sys_interviews',
   'sys_capstone',
   'sys_workflow',
@@ -82,14 +87,6 @@ export function ensureConnectedSystems() {
     added += 1;
   }
 
-  // A retired front door nobody edited is a stale default, not a decision:
-  // remove it. The next boot has nothing left to do, so this runs once.
-  let retired = 0;
-  for (const id of RETIRED_SYSTEMS) {
-    const result = db_.run('DELETE FROM systems WHERE id = ? AND updated_at = created_at', [id]);
-    retired += result.changes ?? 0;
-  }
-
   // Never-edited rows disabled by an older default are linked now. Stamping
   // updated_at is what makes this run once: an operator who switches a system
   // off afterwards has an edit on the row, so the next boot leaves it alone.
@@ -98,13 +95,46 @@ export function ensureConnectedSystems() {
     [now()]
   );
 
-  if (added || retired) {
+  if (added) {
     logEvent({
       actor: 'system',
       action: 'systems.linked',
       subject: 'connected systems',
-      detail: `${added} added, ${retired} retired`,
+      detail: `${added} added`,
     });
   }
-  return { added, retired, enabled: enabled.changes ?? 0 };
+  return { added, enabled: enabled.changes ?? 0 };
+}
+
+/**
+ * The one-time removal of the retired defaults, run on purpose.
+ *
+ * `dryRun` reports what would go without touching the table, so the step can be
+ * inspected before it is taken. A row with an edit is `kept` and the caller is
+ * told so: it is no longer a default, and it is not this script's to delete.
+ */
+export function retireConnectedSystems({ dryRun = false } = {}) {
+  const removed = [];
+  const kept = [];
+  for (const id of RETIRED_SYSTEMS) {
+    const row = db_.get('SELECT id, name FROM systems WHERE id = ?', [id]);
+    if (!row) continue;
+    const untouched = db_.get('SELECT id FROM systems WHERE id = ? AND updated_at = created_at', [id]);
+    if (!untouched) {
+      kept.push({ id: row.id, name: row.name });
+      continue;
+    }
+    if (!dryRun) db_.run('DELETE FROM systems WHERE id = ?', [id]);
+    removed.push({ id: row.id, name: row.name });
+  }
+
+  if (removed.length && !dryRun) {
+    logEvent({
+      actor: 'system',
+      action: 'systems.retired',
+      subject: 'connected systems',
+      detail: `${removed.length} retired: ${removed.map((row) => row.id).join(', ')}`,
+    });
+  }
+  return { removed, kept, dryRun };
 }

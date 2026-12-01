@@ -392,6 +392,10 @@ link, and FreePBX/AvantFAX are not listed because this platform is their replace
 | PATCH | `/systems/:id` | operator | rename, re-point, regroup or disable |
 | DELETE | `/systems/:id` | operator | remove from the front door (nothing is deleted at the far end) |
 
+Boot inserts any default that is missing and deletes nothing; `npm run systems:retire` is the
+one-time step that removes the untouched retired defaults, and `DELETE /systems/:id` from the screen
+does the same for one row. A row with an edit is never removed by either.
+
 Probes are `GET`, do not follow redirects, time out after 4 s and refuse private or loopback hosts.
 A console that answers with a sign-in redirect — `302` to Authentik, `307` to `/login` — is reported
 as `auth`, not as down; only a transport failure or a `5xx` counts as `down`. The summary object
