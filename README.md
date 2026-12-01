@@ -835,6 +835,13 @@ Still outstanding, in the order it matters:
 **Fax is a call, not an API.** `res_fax` (with spandsp) runs on the switch and uses the SIP trunk voice
 already uses. Nothing is billed per page, because no carrier fax service is involved.
 
+The **Faxline workspace** (`innotelinc/telno-faxline`) runs as its own process beside the console —
+cover page and attachments, scheduling, the outbox timeline, the inbox, send analytics and API keys.
+The console proxies it at `/faxline/` behind its own session, so there is one sign-in and one product,
+and the workspace reads its DIDs from this platform's registry instead of keeping a second inventory.
+Set `FAXLINE_URL` and `FAXLINE_TOKEN` in the deployment's `.env`: both sides compare the same token,
+and the workspace refuses anything that did not arrive through the proxy.
+
 The media is negotiated in one of two ways, and which one works is the carrier's decision:
 
 - `FAX_T38=true` offers T.38, which is the cheapest on a clean link. A carrier that answers the mid-call
