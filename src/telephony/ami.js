@@ -248,26 +248,26 @@ export class AmiClient extends EventEmitter {
   }
 }
 
-function parseBlock(block) {
+/**
+ * One AMI block as an object.
+ *
+ * A `Command` action answers with one `Output:` field per line of the command's
+ * own text — `module show like res_fax` sends the header, each module and the
+ * count that way. Overwriting on a repeated key kept only the last line ("2
+ * modules loaded"), so nothing downstream ever saw `res_fax.so` and the Fax
+ * screen reported a switch with the fax modules loaded as having none.
+ */
+export function parseBlock(block) {
   const out = {};
-  const loose = [];
   for (const line of block.split('\r\n')) {
     const index = line.indexOf(':');
-    if (index === -1) {
-      // A `Command` action answers with `Response: Follows` and then the
-      // command's own text as bare lines, closed by `--END COMMAND--`. Those
-      // lines are not `key: value`, so dropping them left every caller reading
-      // `answer.Output` with nothing — which is why the Fax screen reported a
-      // switch whose res_fax is loaded as having no fax modules at all.
-      const text = line.replace(/\s+$/, '');
-      if (text.trim() && text.trim() !== '--END COMMAND--') loose.push(text);
-      continue;
-    }
+    if (index === -1) continue;
     const key = line.slice(0, index).trim();
     const value = line.slice(index + 1).trim();
-    if (key) out[key] = value;
+    if (!key) continue;
+    if (key === 'Output' && out.Output) out.Output += `\n${value}`;
+    else out[key] = value;
   }
-  if (loose.length && !out.Output) out.Output = loose.join('\n');
   return out;
 }
 
