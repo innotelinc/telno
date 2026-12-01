@@ -13,17 +13,23 @@ const POINTS = [
 export default function Login() {
   const { login } = useAuth();
   const brand = useBrand();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   const submit = async (event) => {
     event.preventDefault();
+    // Read the form itself, not React state. A password manager, or the
+    // browser's own autofill, fills the fields without firing the input events
+    // a controlled input listens for; the state would still be empty, and the
+    // next render would blank the filled fields and post an empty login. The
+    // form is the source of truth for what is on screen.
+    const form = event.currentTarget;
+    const email = String(form.elements.email?.value || '').trim();
+    const password = String(form.elements.password?.value || '');
     setError('');
     setBusy(true);
     try {
-      await login(email.trim(), password);
+      await login(email, password);
       navigate('/');
     } catch (err) {
       // A suspended account gets the real reason and the amount, not the
@@ -72,23 +78,25 @@ export default function Login() {
             </p>
           </div>
 
+          {/* Uncontrolled on purpose: see submit() above. defaultValue keeps
+              the field whatever the browser or a password manager put there. */}
           <Input
             label="Email"
+            name="email"
             type="email"
             autoComplete="username"
             inputMode="email"
             required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
+            defaultValue=""
             placeholder="you@example.com"
           />
           <Input
             label="Password"
+            name="password"
             type="password"
             autoComplete="current-password"
             required
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
+            defaultValue=""
             placeholder="••••••••••"
             error={error || undefined}
           />
