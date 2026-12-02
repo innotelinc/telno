@@ -94,15 +94,24 @@ test('a row written from a call matches the number the console holds', () => {
 test('a call from the gateway enters the dialplan the way a carrier call does', () => {
   const conf = generateConfigs()['extensions.conf'];
 
+  // One context, not everything up to some later heading: other contexts sit
+  // between these two now (`[telno-callid]` sets a PJSIP header on purpose), and
+  // slicing to `[registry]` read their lines as if `[from-internal]` had them.
+  const context = (name) => {
+    const start = conf.indexOf(`[${name}]`);
+    const next = conf.indexOf('\n[', start + name.length + 2);
+    return conf.slice(start, next === -1 ? undefined : next);
+  };
+
   // The number travels in the request-URI, so nothing is read out of a header on
   // the way in and no CDR field is written by hand.
-  const from = conf.slice(conf.indexOf('[from-internal]'), conf.indexOf('[registry]'));
+  const from = context('from-internal');
   assert.equal(/PJSIP_HEADER|CDR\(userfield\)/.test(from), false);
   assert.match(from, /Goto\(internal,\$\{EXTEN\},1\)/);
 
   // A carrier-shaped call is handed to `[registry]`, which owns the DID table and
   // the per-DID recording, fax and routing decisions. The gateway enters there
   // too (see the edge context in `pjsip.conf`, asserted with the routing target).
-  const trunk = conf.slice(conf.indexOf('[from-trunk]'), conf.indexOf('[from-internal]'));
+  const trunk = context('from-trunk');
   assert.match(trunk, /Goto\(registry,\$\{EXTEN\},1\)/);
 });

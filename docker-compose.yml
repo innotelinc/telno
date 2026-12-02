@@ -44,6 +44,9 @@ services:
     # WebSocket), media 10000-10100/udp and AMI 5038 are all on the host now.
 
     environment:
+      # The console only; telno-engine below is the switch. TELNO_ROLE=all
+      # collapses both back into this container.
+      TELNO_ROLE: ${TELNO_ROLE:-app}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
       # SIP domain used in From/To headers. Defaults to the PUBLIC_URL host.
       SIP_DOMAIN: ${SIP_DOMAIN:-}
@@ -176,6 +179,38 @@ services:
     # network_mode with published ports — Docker rejects that combination.
     # Switch modes by editing the service above, not by layering another file.
 
+
+  # The voice engine, apart from the control plane.
+  #
+  # Same image, TELNO_ROLE=engine: Asterisk and nothing else, reading the
+  # configuration the console writes and sharing the spool. It is a separate
+  # container so the engine can be stopped, restarted or replaced — Asterisk
+  # today, Cantus instead — without taking the web console, the directory or the
+  # API down with it. Host networking is the same reason the console uses it:
+  # AMI on 5038, SIP on 5060/udp and RTP on 10000-10100 are the host's own.
+  telno-engine:
+    image: telno:latest
+    container_name: telno-engine
+    restart: unless-stopped
+    hostname: ${TELNO_ENGINE_HOSTNAME:-telno-engine}
+    network_mode: host
+    depends_on:
+      - telno
+    environment:
+      TELNO_ROLE: engine
+      ASTERISK_CONFIG_DIR: /etc/asterisk
+      TZ: ${TZ:-UTC}
+    volumes:
+      - telno-asterisk:/etc/asterisk
+      - telno-spool:/var/spool/asterisk
+    healthcheck:
+      # The switch answers its own CLI once it is up; nothing about the web
+      # console is checked here, because this container has none.
+      test: ["CMD", "asterisk", "-rx", "core show uptime"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   # TURN relay for clients behind symmetric NAT.
   #

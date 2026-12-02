@@ -20,6 +20,7 @@ export default function Extensions() {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [secret, setSecret] = useState(null);
+  const [numberFor, setNumberFor] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -107,7 +108,21 @@ export default function Extensions() {
                       {row.email ? <div className="tiny dim truncate">{row.email}</div> : null}
                     </td>
                     <td className="num tiny nowrap">
-                      {row.number || <span className="dim">—</span>}
+                      <div className="row" style={{ gap: 4, justifyContent: 'flex-start' }}>
+                        {row.number || <span className="dim">—</span>}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon="edit"
+                          onClick={() => setNumberFor(row)}
+                          aria-label={
+                            row.number
+                              ? `Change the direct number of extension ${row.extension}`
+                              : `Add a direct number to extension ${row.extension}`
+                          }
+                          title={row.number ? 'Change direct number' : 'Add a direct number'}
+                        />
+                      </div>
                     </td>
                     <td>
                       <Switch checked={row.voicemail} onChange={(value) => toggle(row, 'voicemail', value)} label="" />
@@ -162,6 +177,17 @@ export default function Extensions() {
           onSaved={(result) => {
             load();
             setSecret({ extension: result.extension.extension, secret: result.secret });
+          }}
+        />
+      ) : null}
+
+      {numberFor ? (
+        <DirectNumber
+          row={numberFor}
+          onClose={() => setNumberFor(null)}
+          onSaved={() => {
+            setNumberFor(null);
+            load();
           }}
         />
       ) : null}
@@ -270,6 +296,72 @@ function CreateExtension({ onClose, onSaved }) {
         checked={form.voicemail}
         onChange={(value) => setForm({ ...form, voicemail: value })}
         label="Create a voicemail box"
+      />
+      {error ? <p className="tiny" style={{ color: 'var(--danger)' }}>{error}</p> : null}
+    </Modal>
+  );
+}
+
+/**
+ * Link, move or unlink the number that rings this extension.
+ *
+ * A direct number is the registry row the extension answers, so changing it is
+ * one PATCH and the switch is rebuilt from the row; "Remove number" clears the
+ * link and leaves the number itself in the registry, where it can be given to
+ * another line or pointed somewhere else.
+ */
+function DirectNumber({ row, onClose, onSaved }) {
+  const toast = useToast();
+  const [value, setValue] = useState(row.number || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const save = async (next) => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.patch(`/extensions/${row.id}`, { number: next });
+      toast.success(
+        next ? `Extension ${row.extension} answers its direct number` : 'Direct number removed',
+        next ? 'A call to that number now rings this extension' : 'The number stays in the registry, unassigned'
+      );
+      onSaved();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={row.number ? `Direct number for ${row.extension}` : `Add a direct number to ${row.extension}`}
+      subtitle="A call to this number rings the extension itself"
+      onClose={onClose}
+      footer={
+        <>
+          {row.number ? (
+            <Button variant="ghost" onClick={() => save('')} loading={busy}>
+              Remove number
+            </Button>
+          ) : null}
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={() => save(value.trim())} loading={busy} disabled={!value.trim()}>
+            {row.number ? 'Save number' : 'Add number'}
+          </Button>
+        </>
+      }
+    >
+      <Input
+        label="Number"
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        placeholder="+1 415 555 0123"
+        className="mono"
+        hint="Any format, for example 413 555 0123 or +1 413 555 0123. A number the registry does not know yet is added to it."
+        autoFocus
       />
       {error ? <p className="tiny" style={{ color: 'var(--danger)' }}>{error}</p> : null}
     </Modal>

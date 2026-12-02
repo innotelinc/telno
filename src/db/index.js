@@ -152,6 +152,10 @@ function migrate(db) {
     // The switch's own file for a fax: the TIFF staged for a send, or the
     // document a receive produced, so the row points at the artefact.
     ['faxes', 'station_id', "TEXT NOT NULL DEFAULT ''"],
+    // The Faxline workspace names its own fax when it hands one over, so a
+    // retry after a restart finds the row the first attempt made instead of
+    // dialling the recipient a second time.
+    ['faxes', 'client_ref', "TEXT NOT NULL DEFAULT ''"],
     // Registering is a property of the trunk, not of its usefulness: a carrier
     // account that another endpoint holds the binding for can still place calls
     // from here, and the routing document still allows outbound because the
@@ -163,6 +167,18 @@ function migrate(db) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
+
+  // Two retries of the same Faxline submission must not both dial. A lookup in
+  // the route cannot promise that; the index can. Rows written before it
+  // existed may carry a duplicate ref, so the earliest one keeps it.
+  db.exec(
+    `UPDATE faxes SET client_ref = ''
+      WHERE client_ref <> ''
+        AND rowid NOT IN (SELECT MIN(rowid) FROM faxes WHERE client_ref <> '' GROUP BY client_ref)`
+  );
+  db.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_faxes_client_ref ON faxes (client_ref) WHERE client_ref <> ''"
+  );
 
   // A plan sold before flat-rate plans existed has no audience and no unlimited
   // flag of its own: give it both once, so an upgrade keeps selling the same

@@ -36,8 +36,20 @@ const hostOf = (value) => String(value || '').split(',')[0].split(':')[0].trim()
 export const relayTarget = () =>
   config.softphone.wssInternal || `wss://127.0.0.1:${config.softphone.wssPort}/ws`;
 
+/**
+ * The paths this relay answers on.
+ *
+ * `/sip-ws` is the advertised one. `/ws` is kept for older clients, but it is no
+ * longer the place the browser is sent: an edge that still carries a location for
+ * `/ws` pointing at the switch's own TLS port (8089) answers the upgrade with a
+ * plain-HTTP request to a TLS listener, which fails the handshake in the browser
+ * and in the switch log as "wrong version number". A path nothing else claims
+ * reaches this app instead, over the certificate the page already trusts.
+ */
+export const RELAY_PATHS = ['/sip-ws', '/ws'];
+
 /** The URL the browser should use, given the host it reached us on. */
-export const relayUrlFor = (host) => `wss://${host}/ws`;
+export const relayUrlFor = (host) => `wss://${host}${config.softphone.wssPath || '/sip-ws'}`;
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -64,7 +76,7 @@ export const relaySourceFor = (target) => {
 export function registerWssRelay(app) {
   if (!config.softphone.relay) return;
 
-  app.get('/ws', { websocket: true }, (socket, request) => {
+  const relay = (socket, request) => {
     const origin = request.headers.origin;
     if (origin) {
       let originHost = '';
@@ -159,5 +171,8 @@ export function registerWssRelay(app) {
 
     socket.on('close', closeUpstream);
     socket.on('error', closeUpstream);
-  });
+  };
+
+  // Both paths answer: the advertised one, and the one older clients ask for.
+  for (const path of RELAY_PATHS) app.get(path, { websocket: true }, relay);
 }

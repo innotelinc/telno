@@ -114,7 +114,15 @@ export default function Fax() {
       <PageHeader
         title="Fax"
         subtitle="Inbound documents and outbound sends — a plain-text page or an uploaded document"
-        actions={<Button variant="primary" icon="printer" onClick={() => setOpen(true)}>Send fax</Button>}
+        actions={
+          <>
+            {/* The workspace is a separate process the console proxies under this
+                session: same sign-in, and the place a cover page, the outbox
+                timeline and the send analytics live. */}
+            <a className="btn ghost" href="/faxline/">Faxline workspace</a>
+            <Button variant="primary" icon="printer" onClick={() => setOpen(true)}>Send fax</Button>
+          </>
+        }
       />
 
       <div className="grid stats">

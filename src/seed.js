@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { hashPassword } from './lib/security.js';
 import { config } from './config.js';
 import { writeConfigs } from './telephony/provision.js';
+import { CONNECTED_SYSTEMS } from './lib/systems.js';
 
 getDb();
 const force = process.argv.includes('--force');
@@ -25,81 +26,10 @@ if (force) {
   console.log('[seed] cleared demo tables');
 }
 
-// The other consoles this platform sits beside. Each is a front door plus the
-// modules an operator actually reaches for; all of them sit behind Authentik,
-// which the probe reports as `auth` rather than pretending it is down.
-const SYSTEMS = [
-  {
-    id: 'sys_control',
-    name: 'Capstone Control Center',
-    host: 'https://dashboard.pbx.it.com',
-    path: '/interviews',
-    description: 'Operations console: interviews, agents, softphone, SMS gateway, ports, secrets and config.',
-    group: 'Capstone',
-    order: 10,
-    links: [
-      ['Interviews', '/interviews'], ['Agents', '/agents'], ['Workflows', '/workflows'], ['Softphone', '/softphone'],
-      ['Extensions', '/extensions'], ['SMS gateway', '/sms-gateway'], ['SMS transport', '/sms-transport'],
-      ['Monitoring', '/monitoring'], ['Alerts', '/alerts'], ['Incidents', '/incidents'], ['Services', '/services'],
-      ['Ports', '/ports'], ['Policies', '/policies'], ['Entitlements', '/entitlements'], ['Secrets', '/secrets'],
-      ['Config', '/config'], ['Deploy mode', '/deploy-mode'], ['Audit', '/audit'], ['Logs', '/logs'],
-      ['Users', '/users'], ['Stats', '/stats'], ['Health', '/health'], ['Links', '/links'],
-      ['API', '/api'], ['Settings', '/settings'], ['Password', '/password'],
-    ],
-  },
-  {
-    id: 'sys_capstone',
-    name: 'Capstone voice platform',
-    host: 'https://pbx.it.com',
-    path: '/workflow',
-    description: 'AI voice agents and workflows, signed in with the Capstone account.',
-    group: 'Capstone',
-    order: 20,
-    links: [['Workflow', '/workflow'], ['Login', '/auth/login']],
-  },
-  {
-    id: 'sys_workflow',
-    name: 'Capstone workflow (SSO)',
-    host: 'https://workflow.pbx.it.com',
-    path: '/',
-    description: 'Same workflow product behind the Authentik gateway (innotel-app-gateway).',
-    group: 'Capstone',
-    order: 30,
-    links: [],
-  },
-  {
-    id: 'sys_freepbx',
-    name: 'FreePBX administration',
-    host: 'https://pbx.pbx.it.com',
-    path: '/admin/config.php',
-    description: 'The switch itself: extensions, trunks, routes and module config.',
-    group: 'Telephony',
-    order: 40,
-    links: [['Admin', '/admin/config.php'], ['AvantFAX inbox', '/fax/inbox.php']],
-  },
-  {
-    id: 'sys_avantfax',
-    name: 'AvantFAX',
-    host: 'https://pbx.pbx.it.com',
-    path: '/fax/inbox.php',
-    description: 'Fax inbox with its own session; use it for the raw archive.',
-    group: 'Telephony',
-    order: 50,
-    links: [],
-  },
-  {
-    id: 'sys_zeus',
-    name: 'Zeus operations',
-    host: 'https://app.pbx.services',
-    path: '/dashboard/operations',
-    description: 'The original Next.js operations dashboard.',
-    group: 'Telephony',
-    order: 60,
-    links: [],
-  },
-];
-
-for (const system of SYSTEMS) {
+// The consoles this platform fronts. The list is owned by lib/systems.js and
+// applied at boot (ensureConnectedSystems); the demo seed inserts the same rows
+// so a forced reseed cannot bring back a front door the catalog retired.
+for (const system of CONNECTED_SYSTEMS) {
   db_.run(
     `INSERT OR IGNORE INTO systems (id, name, host, path, description, group_name, links, sort_order, enabled)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,

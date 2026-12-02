@@ -248,14 +248,25 @@ export class AmiClient extends EventEmitter {
   }
 }
 
-function parseBlock(block) {
+/**
+ * One AMI block as an object.
+ *
+ * A `Command` action answers with one `Output:` field per line of the command's
+ * own text — `module show like res_fax` sends the header, each module and the
+ * count that way. Overwriting on a repeated key kept only the last line ("2
+ * modules loaded"), so nothing downstream ever saw `res_fax.so` and the Fax
+ * screen reported a switch with the fax modules loaded as having none.
+ */
+export function parseBlock(block) {
   const out = {};
   for (const line of block.split('\r\n')) {
     const index = line.indexOf(':');
     if (index === -1) continue;
     const key = line.slice(0, index).trim();
     const value = line.slice(index + 1).trim();
-    if (key) out[key] = value;
+    if (!key) continue;
+    if (key === 'Output' && out.Output) out.Output += `\n${value}`;
+    else out[key] = value;
   }
   return out;
 }

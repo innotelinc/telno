@@ -27,7 +27,7 @@ const KEYS = {
 };
 
 export const BRAND_DEFAULTS = {
-  name: 'Telno',
+  name: 'Platform Control',
   vendor: 'Innotel Labs',
   tagline: 'Business phones that answer, dial and grade themselves.',
   description:

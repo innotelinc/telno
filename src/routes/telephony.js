@@ -7,6 +7,7 @@ import { badRequest, notFound, conflict } from '../lib/errors.js';
 import * as v from '../lib/validate.js';
 import { logEvent } from '../lib/audit.js';
 import { applyAfterChange, liveChannels } from '../telephony/index.js';
+import { ami } from '../telephony/ami.js';
 
 const extensionView = (row) => ({
   id: row.id,
@@ -51,6 +52,43 @@ const trunkView = (row) => ({
   hasSecret: !!row.secret,
   updatedAt: row.updated_at,
 });
+
+/**
+ * Which lines are actually up, read from the switch rather than guessed.
+ *
+ * The platform owns the line inventory; the switch owns whether a line is
+ * registered. A console that reads a provisioning record cannot tell a fax port
+ * that is online from one whose cable is out, and several adaptor firmwares do
+ * not publish registration on their own pages at all — so the honest source is
+ * the one the calls go through.
+ *
+ * The answer is cached for a few seconds because every panel asks, and an AMI
+ * round trip is not free. A failed ask is reported as `live: false` with no
+ * verdicts: "unknown" must never render as "nothing registered".
+ */
+const CONTACTS_TTL_MS = 3000;
+let contactsCache = { at: 0, live: false, users: new Set() };
+
+async function registeredAors() {
+  if (Date.now() - contactsCache.at < CONTACTS_TTL_MS) return contactsCache;
+  const users = new Set();
+  let live = false;
+  const reply = await ami().send('Command', { Command: 'pjsip show contacts' });
+  if (reply && reply.Response !== 'Error') {
+    live = true;
+    for (const line of String(reply.Output ?? '').split('\n')) {
+      // "  Contact:  102/sip:102@192.168.1.45:15668  856dbaee1d NonQual"
+      const match = /^\s*Contact:\s+([A-Za-z0-9_.@-]+)\//.exec(line);
+      if (match) users.add(match[1]);
+    }
+  }
+  contactsCache = { at: Date.now(), live, users };
+  return contactsCache;
+}
+
+/** A desk phone registers as `101`; the browser softphone as `webrtc-101`. */
+const lineIsUp = (users, extension) =>
+  users.has(String(extension)) || users.has(`webrtc-${extension}`);
 
 const ivrView = (row) => ({
   id: row.id,
@@ -265,6 +303,43 @@ export default async function telephonyRoutes(app) {
     db_.run('DELETE FROM trunks WHERE id = ?', [row.id]);
     logEvent({ actor: request.account.email, action: 'telephony.trunk_deleted', subject: row.name, ip: request.ip });
     return { ok: true };
+  });
+
+  /**
+   * The panel feed: everything the platform owns, plus whether the switch has
+   * each line up. The system console mirrors this instead of generating its own
+   * configuration, so the two screens cannot disagree about a trunk or a line.
+   */
+  app.get('/lines', async () => {
+    const { live, users } = await registeredAors();
+    const rows = db_.all(
+      `SELECT e.*, n.e164, a.email AS account_email FROM extensions e
+         LEFT JOIN numbers n ON n.id = e.number_id
+         LEFT JOIN accounts a ON a.id = e.account_id
+        ORDER BY CAST(e.extension AS INTEGER), e.extension`
+    );
+    return {
+      at: new Date().toISOString(),
+      live,
+      extensions: rows.map((row) => ({
+        ...extensionView(row),
+        registered: live ? lineIsUp(users, row.extension) : null,
+      })),
+      trunks: db_.all('SELECT * FROM trunks ORDER BY name').map(trunkView),
+    };
+  });
+
+  /**
+   * Rewrite and reload the switch from the database.
+   *
+   * Every write below already does this; this route exists for a caller that
+   * changed the configuration without changing a row — the system console's
+   * Apply button — so it applies the platform's configuration instead of
+   * overwriting the files with a second, unrelated one.
+   */
+  app.post('/apply', { preHandler: requireWrite }, async (request) => {
+    const applied = await syncSwitch(request);
+    return { applied };
   });
 
   // ------------------------------------------------------------------ IVRs --

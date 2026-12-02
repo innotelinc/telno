@@ -5,6 +5,7 @@ import directoryRoutes from './directory.js';
 import workspaceRoutes from './workspace.js';
 import mediaRoutes from './media.js';
 import systemsRoutes from './systems.js';
+import interviewsRoutes from './interviews.js';
 import softphoneRoutes from './softphone.js';
 import voiceRoutes from './voice.js';
 import heartbeatRoutes from './heartbeat.js';
@@ -30,6 +31,8 @@ export async function registerRoutes(app) {
   await app.register(workspaceRoutes);
   await app.register(mediaRoutes);
   await app.register(systemsRoutes);
+  // Graded mock interviews: the Capstone dashboard's reports, now a page here.
+  await app.register(interviewsRoutes);
   await app.register(softphoneRoutes);
   // Voiceprints: enrollment, checks and the gate a softphone session spends.
   await app.register(voiceRoutes);

@@ -52,9 +52,6 @@ const GROUPS = [
       { path: '/billing', label: 'Billing', icon: 'card' },
       { path: '/plans', label: 'Plans', icon: 'tag' },
       { path: '/estate', label: 'Estate', icon: 'building' },
-      // The analog adaptor, read live from the unit rather than from a row:
-      // it is the first product in the estate with a console of its own.
-      { path: '/device', label: 'HT8022026', icon: 'phone' },
     ],
   },
   {
@@ -62,6 +59,7 @@ const GROUPS = [
     items: [
       { path: '/health', label: 'Health', icon: 'pulse' },
       { path: '/operations', label: 'Operations', icon: 'terminal' },
+      { path: '/interviews', label: 'Interviews', icon: 'mic' },
       { path: '/systems', label: 'Connected systems', icon: 'globe' },
       { path: '/settings', label: 'Settings', icon: 'settings' },
       // Where the password a fresh install generated can be retired. Kept out of

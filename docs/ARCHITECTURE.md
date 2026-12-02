@@ -16,11 +16,19 @@ automatically after every change that touches a generated file.
 
 ## Processes
 
-| Process | Role | Restart |
+`TELNO_ROLE` selects which half of the image this container runs. The default, `all`, runs
+both; a split deployment runs `app` and `engine` in two containers so the switch can restart
+without taking the API down.
+
+| `TELNO_ROLE` | Processes | What it is |
 |---|---|---|
-| Asterisk 20 (`asterisk -f`) | SIP, dialplan, media, voicemail, CDR | supervisor |
-| Node 24 (`src/index.js`) | API, registry, directory, static UI | supervisor |
-| supervisord | PID 1, reaps children, restarts either process | — |
+| `all` (default) | Asterisk + Node + supervisord | one container, one box |
+| `app` | Node + supervisord | API, registry, directory, static UI; no Asterisk, no AMI server |
+| `engine` | Asterisk + supervisord | SIP, dialplan, media, voicemail, CDR; waits up to 180 s for `/etc/asterisk/asterisk.conf` |
+
+Whichever role runs them, supervisord is PID 1, reaps children and restarts either process.
+In a split, the platform logs `platform without a switch` until AMI answers and then connects
+on its own; restarting `telno-engine` therefore costs no API downtime and needs no retry.
 
 The API talks to Asterisk over **AMI** only: a plain TCP key/value protocol that costs a few hundred
 bytes per connection. There is no second daemon, no bridge process and no need for ARI unless

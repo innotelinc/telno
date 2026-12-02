@@ -503,6 +503,21 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     ''
   );
 
+  // `*97` is the code every desk phone expects for "my voicemail". The mailboxes
+  // are generated into voicemail.conf (one per extension above), so the handler
+  // resolves the caller's own number at dial time: pressing it on 101 opens
+  // 101's box without typing a mailbox, and a caller whose number is not one of
+  // ours gets the mailbox prompt instead of silence.
+  out.push(
+    'exten => *97,1,NoOp(Voicemail for ${CALLERID(num)})',
+    ' same => n,GotoIf($["${CALLERID(num)}" = ""]?prompt)',
+    ' same => n,VoiceMailMain(${CALLERID(num)}@default)',
+    ' same => n,Hangup()',
+    ' same => n(prompt),VoiceMailMain()',
+    ' same => n,Hangup()',
+    ''
+  );
+
   // Retrieving a parked call. The phone that answered CallKit comes forward,
   // registers its WebRTC endpoint like any other session, and dials the slot the
   // push named — that dial is what bridges it to the waiting caller.
@@ -515,6 +530,18 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
       ''
     );
   }
+
+  // A desk phone dials what a person types, and what a person types is often not
+  // one of our extensions. Until this existed a bare number that was not a line
+  // matched nothing in `internal`, and Asterisk answered "no route" — the handset
+  // was fine, the trunk was fine, the dial plan had nowhere to send it. Exact
+  // extensions, `_1XX` and the parking pattern above are all more specific than
+  // `_X.`, so they still win; only a number that names nothing here reaches this.
+  out.push(
+    '; a number this switch does not own: offer it to the carrier',
+    'exten => _X.,1,Goto(telno-outbound-number,${EXTEN},1)',
+    ''
+  );
 
   // IVR entry points live in `internal`; their menus live in their own context
   // so pressing "1" means something different in each flow.
@@ -567,6 +594,23 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     '[from-internal]',
     'exten => _X.,1,Goto(internal,${EXTEN},1)',
     'exten => _+X.,1,Goto(outbound,${EXTEN},1)',
+    ''
+  );
+
+  // What a person typed, in the form the carrier expects. Ten digits is a North
+  // American number without its country code; eleven starting with `1` is the
+  // same number with it; a leading `+` is already E.164, and the carrier takes it
+  // as it is. Anything else cannot be dialled on this trunk, so the caller hears
+  // "no service" rather than a "no route" that names nothing.
+  out.push(
+    '[telno-outbound-number]',
+    'exten => _X.,1,NoOp(Dialed ${EXTEN})',
+    ' same => n,Set(TELNO_DIALED=${EXTEN})',
+    ' same => n,ExecIf($["${LEN(${TELNO_DIALED})}" = "10"]?Set(TELNO_DIALED=+1${TELNO_DIALED}))',
+    ' same => n,ExecIf($["${LEN(${TELNO_DIALED})}" = "11" & "${TELNO_DIALED:0:1}" = "1"]?Set(TELNO_DIALED=+${TELNO_DIALED}))',
+    ' same => n,GotoIf($["${TELNO_DIALED:0:1}" = "+"]?outbound,${TELNO_DIALED},1)',
+    ' same => n,Playback(ss-noservice)',
+    ' same => n,Hangup()',
     ''
   );
 
@@ -700,7 +744,13 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     out.push(
       'exten => _+X.,1,NoOp(Outbound ${CALLERID(num)} -> ${EXTEN})',
       ...outRecord,
-      ` same => n,Dial(PJSIP/\${EXTEN}@${trunkEndpoint},60,tT)`,
+      // The carrier's notation is not this switch's. Measured against the estate's
+      // VoIP.ms trunk on 2026-12-01: the same call to 1-800-444-4444 drew
+      // `404 Not Found` as `+18004444444` and `100 Trying` + a routing decision as
+      // `18004444444`. The plus is how the dialplan says "already national"; the
+      // trunk is handed the number without it, because that is what it routes.
+      ' same => n,Set(TELNO_TRUNK_NUMBER=${EXTEN:1})',
+      ` same => n,Dial(PJSIP/\${TELNO_TRUNK_NUMBER}@${trunkEndpoint},60,tT)`,
       ' same => n,Congestion()',
       ' same => n,Hangup()'
     );
@@ -790,7 +840,12 @@ function voicemail(extensions) {
   const withVm = extensions.filter((e) => e.voicemail);
   if (!withVm.length) lines.push('; no voicemail boxes configured');
   for (const ext of withVm) {
-    lines.push(`${safe(ext.extension)} => ${plain(ext.email) || 'voicemail@localhost'},${plain(ext.display_name)}`);
+    // The PIN is the extension number: `*97` is a keypad, so it can only
+    // collect digits, and the caller already knows their own extension. The
+    // email is a delivery address and belongs in the third column.
+    lines.push(
+      `${safe(ext.extension)} => ${safe(ext.extension)},${plain(ext.display_name)},${plain(ext.email) || 'voicemail@localhost'}`
+    );
   }
   return lines.join('\n') + '\n';
 }

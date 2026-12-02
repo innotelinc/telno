@@ -140,6 +140,9 @@ COPY --from=switch /staging/usr/lib/asterisk /usr/lib/asterisk
 COPY --from=switch /staging/var/lib/asterisk /var/lib/asterisk
 COPY docker/asterisk/ /etc/asterisk/
 COPY docker/supervisord.conf /etc/supervisor/telno.conf
+# The split roles: the control plane alone, and the switch alone.
+COPY docker/supervisord.app.conf /etc/supervisor/telno-app.conf
+COPY docker/supervisord.engine.conf /etc/supervisor/telno-engine.conf
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint
 
 # A missing runtime library is a build failure, not a container that dies on

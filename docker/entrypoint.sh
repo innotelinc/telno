@@ -2,14 +2,65 @@
 # Telno container entrypoint.
 #
 # Plug-and-play order of operations:
+#   0. decide the role (all, app or engine) and, as an engine, wait for the
+#      configuration the control plane writes
 #   1. make sure the data volume is ours to write
 #   2. create the data directory and persist generated secrets
 #   3. derive the switch configuration from the database
-#   4. hand both processes to supervisor (PID 1, restarts on crash)
+#   4. hand the processes of that role to supervisor (PID 1, restarts on crash)
 #
 # This script runs unprivileged (USER telno in the image). It never chowns
 # anything it does not already own, because it cannot — and that is the point.
 set -eu
+
+# One image, three roles.
+#
+#   all     (default) the switch and the control plane in one container
+#   app     the control plane only — how a split deployment runs the console
+#   engine  Asterisk only — the container a System Console starts, stops or
+#           replaces, with no database of its own
+#
+# The split exists because the engine the System Console adopts used to be the
+# same container as the console itself, so stopping Asterisk stopped the whole
+# platform (web console, directory and API included).
+ROLE="${TELNO_ROLE:-all}"
+case "$ROLE" in
+  all|app|engine) ;;
+  *) echo "[entrypoint] TELNO_ROLE=$ROLE is not one of all, app, engine" >&2; exit 2 ;;
+esac
+
+ASTERISK_CONFIG_DIR="${ASTERISK_CONFIG_DIR:-/etc/asterisk}"
+
+export ASTERISK_CONFIG_DIR
+
+# Nothing in this image needs root (every port is above 1024), so the switch
+# runs as the same unprivileged account as the API.
+strip_runuser() {
+  if [ -f "$ASTERISK_CONFIG_DIR/asterisk.conf" ] && grep -qE '^[[:space:]]*(runuser|rungroup)[[:space:]]*=' "$ASTERISK_CONFIG_DIR/asterisk.conf"; then
+    echo "[entrypoint] dropping runuser/rungroup from $ASTERISK_CONFIG_DIR/asterisk.conf (unprivileged container)"
+    # '#' as the delimiter on purpose: the pattern itself uses '|' as alternation.
+    sed -i -E 's#^[[:space:]]*(runuser|rungroup)[[:space:]]*=.*$#;\1 removed: this container is unprivileged#' "$ASTERISK_CONFIG_DIR/asterisk.conf"
+  fi
+}
+
+if [ "$ROLE" = engine ]; then
+  # No data volume and no database here: the control plane owns both and writes
+  # every configuration file. Wait for it, because a fresh install starts both
+  # containers at once and Asterisk refuses to boot without its own config.
+  waited=0
+  while [ ! -f "$ASTERISK_CONFIG_DIR/asterisk.conf" ] && [ "$waited" -lt 180 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if [ ! -f "$ASTERISK_CONFIG_DIR/asterisk.conf" ]; then
+    echo "[entrypoint] no $ASTERISK_CONFIG_DIR/asterisk.conf after ${waited}s: start the control plane first" >&2
+    exit 1
+  fi
+  strip_runuser
+  mkdir -p /var/lib/asterisk /var/log/asterisk /var/spool/asterisk /var/run/asterisk
+  echo "[entrypoint] starting the voice engine only, as uid $(id -u)"
+  exec /usr/bin/supervisord -c /etc/supervisor/telno-engine.conf
+fi
 
 DATA_DIR="${DATA_DIR:-/data}"
 
@@ -67,17 +118,11 @@ if [ -z "${AMI_SECRET:-}" ]; then
   export AMI_SECRET
 fi
 
-export ASTERISK_CONFIG_DIR="${ASTERISK_CONFIG_DIR:-/etc/asterisk}"
-
 # A volume written by an image that ran as root carries runuser/rungroup=asterisk.
 # This container is unprivileged and that account no longer exists, and Asterisk
 # refuses to start over a name it cannot resolve, so the directives are removed
 # rather than left to fail.
-if [ -f "$ASTERISK_CONFIG_DIR/asterisk.conf" ] && grep -qE '^[[:space:]]*(runuser|rungroup)[[:space:]]*=' "$ASTERISK_CONFIG_DIR/asterisk.conf"; then
-  echo "[entrypoint] dropping runuser/rungroup from $ASTERISK_CONFIG_DIR/asterisk.conf (unprivileged container)"
-  # '#' as the delimiter on purpose: the pattern itself uses '|' as alternation.
-  sed -i -E 's#^[[:space:]]*(runuser|rungroup)[[:space:]]*=.*$#;\1 removed: this container is unprivileged#' "$ASTERISK_CONFIG_DIR/asterisk.conf"
-fi
+strip_runuser
 
 # Only meaningful when the container is deliberately started as root (for
 # example the one-time volume migration above); as telno this is a no-op.
@@ -90,6 +135,11 @@ echo "[entrypoint] bootstrapping database and switch configuration"
 # A production boot refuses to continue with a weak owner password or an
 # insecure public URL, so this is also where those are caught.
 node /app/src/index.js --provision-only
+
+if [ "$ROLE" = app ]; then
+  echo "[entrypoint] starting the platform without a switch, as uid $(id -u)"
+  exec /usr/bin/supervisord -c /etc/supervisor/telno-app.conf
+fi
 
 echo "[entrypoint] starting Asterisk and the platform as uid $(id -u)"
 exec /usr/bin/supervisord -c /etc/supervisor/telno.conf

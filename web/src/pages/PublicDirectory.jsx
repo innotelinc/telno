@@ -110,9 +110,6 @@ export default function PublicDirectory({ host, search }) {
       </header>
 
       <section className="public-hero">
-        <Badge tone="accent" dot="live">
-          {stats ? `${compactNumber(stats.numbers)} numbers · ${stats.countries} countries` : 'worldwide directory'}
-        </Badge>
         <h1>
           Find any number. <span className="accent-text">Worldwide.</span>
         </h1>
