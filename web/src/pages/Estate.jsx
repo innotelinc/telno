@@ -240,7 +240,12 @@ export default function Estate() {
 
       <div className="grid stats">
         <Stat label="Sites" value={summary?.sites ?? '—'} foot="Across all regions" />
-        <Stat label="Devices" value={summary?.devices ?? '—'} foot="Real inventory rows" />
+        <Stat
+          label="Devices"
+          value={summary?.devices ?? '—'}
+          foot={summary?.unassigned ? `${summary.unassigned} not on a site` : 'Real inventory rows'}
+          tone={summary?.unassigned ? 'var(--warning)' : undefined}
+        />
         <Stat label="Online" value={summary?.online ?? '—'} foot="Reporting in" />
         <Stat
           label="Attention"

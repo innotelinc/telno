@@ -1281,8 +1281,13 @@ export default async function workspaceRoutes(app) {
       items,
       summary: {
         sites: items.length,
-        devices: items.reduce((total, site) => total + site.deviceCount, 0),
-        online: items.reduce((total, site) => total + site.onlineCount, 0),
+        // Counted from the inventory, not by summing the sites: a handset that
+        // exists but has not been put on a site yet is still equipment on a
+        // desk, and summing per-site counts made a three-device estate read as
+        // empty while the rows sat right below the tiles.
+        devices: count('SELECT COUNT(*) AS n FROM devices'),
+        online: count("SELECT COUNT(*) AS n FROM devices WHERE status = 'online'"),
+        unassigned: count('SELECT COUNT(*) AS n FROM devices WHERE site_id IS NULL'),
         // Estate-wide, so a filtered device list cannot change the tiles above it.
         problemDevices: count("SELECT COUNT(*) AS n FROM devices WHERE status IN ('offline', 'faulty')"),
         silentDevices: db_
