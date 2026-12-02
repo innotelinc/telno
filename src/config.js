@@ -211,6 +211,9 @@ export const config = {
     // Where the switch's WSS listener is from inside this container. Only a
     // split deployment (switch on another host) needs to set it.
     wssInternal: env.SOFTPHONE_WSS_INTERNAL || '',
+    // The path the browser opens on this app. `/ws` is still served, but a stale
+    // edge location on that path can shadow the relay; a fresh one cannot.
+    wssPath: env.SOFTPHONE_WSS_PATH || '/sip-ws',
     // TLS material for that listener; generated under ASTERISK_CONFIG_DIR/keys
     // on first apply when these are left empty.
     tlsCert: env.SOFTPHONE_TLS_CERT || '',
