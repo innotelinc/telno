@@ -92,6 +92,21 @@ test('normalisation happens once, in the one context that owns it', () => {
   );
 });
 
+test('the trunk is dialled the way the carrier routes, without the plus', () => {
+  const outbound = context('outbound');
+  assert.ok(
+    outbound.includes('Set(TELNO_TRUNK_NUMBER=${EXTEN:1})'),
+    'the plus comes off before the number reaches the carrier'
+  );
+  assert.ok(
+    outbound.includes('Dial(PJSIP/${TELNO_TRUNK_NUMBER}@'),
+    'the trunk dials the stripped number'
+  );
+  // Measured 2026-12-01: `+18004444444` was 404 Not Found at VoIP.ms, the bare
+  // `18004444444` was 100 Trying. A plus in this Dial is a call that never rings.
+  assert.ok(!outbound.includes('Dial(PJSIP/${EXTEN}@'), 'no plus-prefixed dial string');
+});
+
 test('a plus-prefixed number still goes straight to the trunk', () => {
   assert.ok(context('from-internal').includes('exten => _+X.,1,Goto(outbound,${EXTEN},1)'));
   assert.ok(context('outbound').includes('exten => _+X.,1,'), 'the trunk takes E.164');

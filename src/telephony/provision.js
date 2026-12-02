@@ -744,7 +744,13 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     out.push(
       'exten => _+X.,1,NoOp(Outbound ${CALLERID(num)} -> ${EXTEN})',
       ...outRecord,
-      ` same => n,Dial(PJSIP/\${EXTEN}@${trunkEndpoint},60,tT)`,
+      // The carrier's notation is not this switch's. Measured against the estate's
+      // VoIP.ms trunk on 2026-12-01: the same call to 1-800-444-4444 drew
+      // `404 Not Found` as `+18004444444` and `100 Trying` + a routing decision as
+      // `18004444444`. The plus is how the dialplan says "already national"; the
+      // trunk is handed the number without it, because that is what it routes.
+      ' same => n,Set(TELNO_TRUNK_NUMBER=${EXTEN:1})',
+      ` same => n,Dial(PJSIP/\${TELNO_TRUNK_NUMBER}@${trunkEndpoint},60,tT)`,
       ' same => n,Congestion()',
       ' same => n,Hangup()'
     );
