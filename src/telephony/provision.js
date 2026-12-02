@@ -840,7 +840,12 @@ function voicemail(extensions) {
   const withVm = extensions.filter((e) => e.voicemail);
   if (!withVm.length) lines.push('; no voicemail boxes configured');
   for (const ext of withVm) {
-    lines.push(`${safe(ext.extension)} => ${plain(ext.email) || 'voicemail@localhost'},${plain(ext.display_name)}`);
+    // The PIN is the extension number: `*97` is a keypad, so it can only
+    // collect digits, and the caller already knows their own extension. The
+    // email is a delivery address and belongs in the third column.
+    lines.push(
+      `${safe(ext.extension)} => ${safe(ext.extension)},${plain(ext.display_name)},${plain(ext.email) || 'voicemail@localhost'}`
+    );
   }
   return lines.join('\n') + '\n';
 }

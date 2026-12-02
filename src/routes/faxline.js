@@ -187,6 +187,10 @@ export async function registerFaxlineProxy(app, { transmit = sendFax } = {}) {
       'x-forwarded-prefix': PREFIX,
       'x-forwarded-host': request.headers.host || '',
       'x-forwarded-proto': request.protocol || 'http',
+      // The workspace's "Back to platform" link points here, at this app's
+      // root: the workspace is mounted under /faxline, so "/" from the browser
+      // is the platform, not the workspace.
+      'x-faxline-return': '/',
     };
 
     reply.hijack();

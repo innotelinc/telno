@@ -58,6 +58,16 @@ test('the mailbox the code opens is one the generator writes', () => {
   assert.match(voicemail, /^101 => /m, '101 has a mailbox');
 });
 
+test('the mailbox PIN is the extension number, so a keypad can open it', () => {
+  const voicemail = generateConfigs()['voicemail.conf'];
+  assert.match(voicemail, /^101 => 101,/m, '101 opens with PIN 101');
+  assert.match(
+    voicemail,
+    /^101 => 101,Voicemail code test line,voicemail@localhost$/m,
+    'the numeric PIN comes first and the email is only the delivery address'
+  );
+});
+
 test('a caller with no number is prompted instead of being sent to a box named ""', () => {
   const text = block().join('\n');
   assert.match(text, /GotoIf\(\$\["\$\{CALLERID\(num\)\}" = ""\]\?prompt\)/, text);
