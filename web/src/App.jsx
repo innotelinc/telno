@@ -33,6 +33,7 @@ import Customer from './pages/Customer.jsx';
 import Customers from './pages/Customers.jsx';
 import Setup, { useSetupStatus } from './pages/Setup.jsx';
 import Onboarding from './pages/Onboarding.jsx';
+import { isNativeApp } from './native.js';
 
 const PAGES = [
   { path: '/', title: 'Dashboard', subtitle: 'Platform and registry at a glance', Component: Dashboard },
@@ -115,7 +116,9 @@ function Router() {
   if (status === 'anon') {
     // A visitor who is not signed in lands on the site, not on a login form:
     // the console is a paid product and the site is how somebody buys it.
-    if (pathname === '/') return <Site />;
+    // The native app is the exception: it exists to sign a line in, so an
+    // anonymous launch there goes straight to the sign-in, never the shop window.
+    if (pathname === '/' && !isNativeApp()) return <Site />;
     navigate('/login', { replace: true });
     return <Login />;
   }

@@ -47,44 +47,21 @@ export default function Login() {
     }
   };
 
-  if (sso) {
-    const signInWithCerulean = async () => {
-      setSsoError('');
-      setSsoBusy(true);
-      try {
-        await loginWithSso();
-        navigate('/');
-      } catch (err) {
-        setSsoError(err?.message || 'Sign-in did not complete.');
-      } finally {
-        setSsoBusy(false);
-      }
-    };
-    return (
-      <div className="auth-shell" style={{ placeItems: 'center' }}>
-        <div className="auth-form" style={{ maxWidth: 360, width: '100%' }}>
-          <div className="row" style={{ gap: 10 }}>
-            <span className="brand-mark" aria-hidden="true">
-              <Icon name="phone" size={15} />
-            </span>
-            <BrandMark brand={brand} size={24} />
-          </div>
-          <h2 style={{ marginTop: 14 }}>Sign in</h2>
-          <p className="tiny dim" style={{ marginTop: 2 }}>
-            Your Telno identity signs you in here. The password goes to Authentik, never to this app.
-          </p>
-          <Button variant="primary" loading={ssoBusy} onClick={signInWithCerulean} style={{ marginTop: 10 }}>
-            Sign in with Cerulean
-          </Button>
-          {ssoError ? (
-            <p className="tiny" style={{ color: 'var(--danger, #f66)', marginTop: 8 }}>
-              {ssoError}
-            </p>
-          ) : null}
-        </div>
-      </div>
-    );
-  }
+  // Both doors in the app: the Cerulean sheet, and the platform account the
+  // line was created with. Hiding the second one is how a phone that cannot
+  // finish the Authentik round trip had no way in at all.
+  const signInWithCerulean = async () => {
+    setSsoError('');
+    setSsoBusy(true);
+    try {
+      await loginWithSso();
+      navigate('/');
+    } catch (err) {
+      setSsoError(err?.message || 'Sign-in did not complete.');
+    } finally {
+      setSsoBusy(false);
+    }
+  };
 
   return (
     <div className="auth-shell">
@@ -122,6 +99,22 @@ export default function Login() {
               Operator access to the control plane.
             </p>
           </div>
+
+          {sso ? (
+            <>
+              <Button variant="primary" loading={ssoBusy} onClick={signInWithCerulean}>
+                Sign in with Cerulean
+              </Button>
+              {ssoError ? (
+                <p className="tiny" style={{ color: 'var(--danger, #f66)', margin: 0 }}>
+                  {ssoError}
+                </p>
+              ) : null}
+              <p className="tiny dim" style={{ margin: 0 }}>
+                Or use the platform account this line was created with.
+              </p>
+            </>
+          ) : null}
 
           {/* Uncontrolled on purpose: see submit() above. defaultValue keeps
               the field whatever the browser or a password manager put there. */}
