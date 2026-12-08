@@ -1,6 +1,6 @@
 {
   "appId": "us.innotel.scif",
-  "appName": "SCIF",
+  "appName": "Telno",
   "webDir": "www",
   "ios": {
     "contentInset": "never",
