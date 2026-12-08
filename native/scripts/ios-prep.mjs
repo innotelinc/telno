@@ -56,7 +56,13 @@ if (!existsSync(infoPlist)) {
 
 /* The plugins. `cap sync` never copies files into the Xcode target: they are
    added to the project by scripts/ios-project.rb. */
-const plugins = ['ScifCallManager.swift', 'ScifCallPlugin.swift', 'ScifSpeechPlugin.swift', 'ScifBiometricsPlugin.swift'];
+const plugins = [
+  'ScifCallManager.swift',
+  'ScifCallPlugin.swift',
+  'ScifSpeechPlugin.swift',
+  'ScifBiometricsPlugin.swift',
+  'ScifSsoPlugin.swift',
+];
 for (const file of plugins) {
   if (!existsSync(join(source, file))) fail(`${file} is missing from ios/App/App`);
   copyFileSync(join(source, file), join(project, file));

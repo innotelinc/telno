@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api } from './api.js';
+import { nativeSso } from './native.js';
 
 const AuthContext = createContext(null);
 
@@ -68,6 +69,41 @@ export function AuthProvider({ children }) {
     [probe]
   );
 
+  /**
+   * Sign in through Authentik from inside the app. The sheet (ScifSso) knows
+   * nothing about the platform: it opens the authorize URL and hands the callback
+   * back. The code is worth nothing until the server exchanges it, which is why
+   * the session is minted there and not here.
+   */
+  const loginWithSso = useCallback(async () => {
+    const sso = nativeSso();
+    if (!sso) throw Object.assign(new Error('This build has no native sign-in.'), { status: 0 });
+    const start = await api.post('/auth/sso/start', {});
+    let callback = '';
+    try {
+      const result = await sso.signIn({ url: start.authorizeUrl, callbackScheme: start.redirectUri.split(':')[0] });
+      callback = String(result?.url || '');
+    } catch (err) {
+      throw Object.assign(new Error(err?.message || 'Sign-in did not complete.'), { status: 0 });
+    }
+    let code = '';
+    let state = '';
+    let refusal = '';
+    try {
+      const returned = new URL(callback);
+      code = returned.searchParams.get('code') || '';
+      state = returned.searchParams.get('state') || '';
+      refusal = returned.searchParams.get('error_description') || returned.searchParams.get('error') || '';
+    } catch {
+      /* a callback that is not a URL is handled by the refusal below */
+    }
+    if (!code) throw Object.assign(new Error(refusal || 'Cerulean did not return a code.'), { status: 0 });
+    const data = await api.post('/auth/sso/finish', { code, state });
+    setState({ status: 'ready', user: data.user, onboarding: null, reason: '', portal: null });
+    await probe();
+    return data.user;
+  }, [probe]);
+
   const logout = useCallback(async () => {
     try {
       await api.post('/auth/logout', {});
@@ -80,11 +116,12 @@ export function AuthProvider({ children }) {
     () => ({
       ...state,
       login,
+      loginWithSso,
       logout,
       refresh: probe,
       setUser: (user) => setState((current) => ({ ...current, status: 'ready', user, reason: '' })),
     }),
-    [state, login, logout, probe]
+    [state, login, loginWithSso, logout, probe]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

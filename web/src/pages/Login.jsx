@@ -3,6 +3,7 @@ import { useAuth } from '../auth.jsx';
 import { BrandMark, useBrand } from '../brand.jsx';
 import { navigate } from '../router.jsx';
 import { Button, Icon, Input } from '../ui.jsx';
+import { nativeSso } from '../native.js';
 
 const POINTS = [
   ['shield', 'One identity across PBX, numbers and directory'],
@@ -11,10 +12,15 @@ const POINTS = [
 ];
 
 export default function Login() {
-  const { login } = useAuth();
+  const { login, loginWithSso } = useAuth();
   const brand = useBrand();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Inside the app there is no edge to bounce through: the WebView loads from
+  // capacitor://localhost, so the Authentik sheet has to be the native one.
+  const sso = nativeSso();
+  const [ssoError, setSsoError] = useState('');
+  const [ssoBusy, setSsoBusy] = useState(false);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -40,6 +46,45 @@ export default function Login() {
       setBusy(false);
     }
   };
+
+  if (sso) {
+    const signInWithCerulean = async () => {
+      setSsoError('');
+      setSsoBusy(true);
+      try {
+        await loginWithSso();
+        navigate('/');
+      } catch (err) {
+        setSsoError(err?.message || 'Sign-in did not complete.');
+      } finally {
+        setSsoBusy(false);
+      }
+    };
+    return (
+      <div className="auth-shell" style={{ placeItems: 'center' }}>
+        <div className="auth-form" style={{ maxWidth: 360, width: '100%' }}>
+          <div className="row" style={{ gap: 10 }}>
+            <span className="brand-mark" aria-hidden="true">
+              <Icon name="phone" size={15} />
+            </span>
+            <BrandMark brand={brand} size={24} />
+          </div>
+          <h2 style={{ marginTop: 14 }}>Sign in</h2>
+          <p className="tiny dim" style={{ marginTop: 2 }}>
+            Your Telno identity signs you in here. The password goes to Authentik, never to this app.
+          </p>
+          <Button variant="primary" loading={ssoBusy} onClick={signInWithCerulean} style={{ marginTop: 10 }}>
+            Sign in with Cerulean
+          </Button>
+          {ssoError ? (
+            <p className="tiny" style={{ color: 'var(--danger, #f66)', marginTop: 8 }}>
+              {ssoError}
+            </p>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="auth-shell">

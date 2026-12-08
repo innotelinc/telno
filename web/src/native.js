@@ -21,6 +21,13 @@ const plugins = () => (typeof window !== 'undefined' && window.Capacitor?.Plugin
 
 export const nativeCall = () => plugins().ScifCall || null;
 
+/**
+ * ScifSso is ASWebAuthenticationSession. The app cannot follow the edge's
+ * oauth2-proxy redirect, so the sheet opens Authentik itself and hands the
+ * callback URL back; the page trades the code for a session.
+ */
+export const nativeSso = () => plugins().ScifSso || null;
+
 export const isNativeApp = () => !!nativeCall();
 
 /**
