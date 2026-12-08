@@ -336,7 +336,7 @@ jobs:
         if: ${{ !inputs.prepare_only }}
         uses: actions/upload-artifact@v5
         with:
-          name: SCIF-${{ github.run_number }}
+          name: Telno-${{ github.run_number }}
           path: native/build/ipa/*.ipa
           if-no-files-found: error
 
