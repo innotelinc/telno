@@ -150,22 +150,26 @@ jobs:
         working-directory: native
         run: npm install --no-audit --no-fund
 
-      # The app is the softphone itself: the console's web build is compiled into
-      # it and calls the deployment's API. Building it here is what keeps the .ipa
-      # reproducible, and what stops the app from being a remote page in a frame.
-      - name: Build the web app
-        env:
-          VITE_PLATFORM_ORIGIN: ${{ env.DEPLOYMENT }}
+      # The app is the softphone window onto the current console, so it loads the
+      # console the platform is serving rather than a copy compiled into the
+      # .ipa. That copy was a second generation of the UI — it drifted, and the
+      # phone showed a sign-in screen the site had already replaced. There is one
+      # console now; a release of it reaches the phone without a new build, and
+      # what the binary owns is the native part (CallKit, PushKit, speech, Face ID).
+      - name: Point the shell at the current console
+        working-directory: native
         run: |
           set -euo pipefail
-          npm ci --no-audit --no-fund
-          npm run build
-          test -f web/dist/index.html || { echo "the web build produced no web/dist/index.html"; exit 1; }
-          echo "console bundled against $VITE_PLATFORM_ORIGIN"
-
-      - name: Copy the build into the shell
-        working-directory: native
-        run: npm run www
+          npm run origin -- "$DEPLOYMENT"
+          grep -q "${DEPLOYMENT#https://}" capacitor.config.json || {
+            echo "::error::set-origin did not write $DEPLOYMENT into capacitor.config.json"
+            exit 1
+          }
+          # `cap sync` copies webDir even when server.url is set, so it has to
+          # exist; the WebView never loads it.
+          mkdir -p www
+          printf '<!doctype html><meta charset="utf-8"><title>Telno</title><p>Opening Telno…</p>\n' > www/index.html
+          grep -o '"url": "[^"]*"' capacitor.config.json
 
       - name: Generate the iOS project
         working-directory: native
