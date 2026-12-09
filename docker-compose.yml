@@ -104,6 +104,7 @@ services:
   # coturn, which then silently falls back to its own defaults — no realm, no
   # auth, every interface: an open relay that accepts any credential.
   coturn-check:
+    init: true
     image: coturn/coturn:4.6.2-alpine
     container_name: coturn-check
     restart: "no"
@@ -119,6 +120,7 @@ services:
     <<: *logging
 
   coturn:
+    init: true
     image: coturn/coturn:4.6.2-alpine
     container_name: coturn
     depends_on:
@@ -140,6 +142,7 @@ services:
 
   # The terminal consoles and zero-touch provisioning.
   telno-terminals:
+    init: true
     build:
       context: ./apps/terminals
     image: ${TERMINALS_IMAGE:-telno-terminals:local}
@@ -166,6 +169,7 @@ services:
   # local URL, with WebSocket upgrades forwarded so the softphone's SIP relay
   # survives the hop.
   telno-portal:
+    init: true
     build:
       context: ./apps/portal
     image: ${PORTAL_IMAGE:-telno-portal:local}
