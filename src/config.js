@@ -192,6 +192,15 @@ export const config = {
     edgeSecret: env.CANTUS_EDGE_SECRET || '',
   },
 
+  // Texts. A carrier delivers an SMS as a SIP MESSAGE; the switch writes it into
+  // this inbox and the sweep turns it into a row, so a text costs exactly what
+  // the carrier charges for it and the platform adds nothing.
+  sms: {
+    enabled: bool(env.SMS_ENABLED, true),
+    dir: env.SMS_DIR || '',
+    sweepSeconds: Math.max(5, int(env.SMS_SWEEP_SECONDS, 10)),
+  },
+
   // Fax: the switch is the fax machine. res_fax negotiates T.38 with the carrier
   // and falls back to G.711 passthrough (spandsp) when T.38 is refused, so a fax
   // rides the same SIP trunk as voice and costs nothing per page — no carrier

@@ -18,6 +18,15 @@ import {
 } from '../ui.jsx';
 
 const STATUS_TONE = { delivered: 'success', sent: 'info', received: 'info', queued: 'warning', failed: 'danger', read: 'success' };
+// What carried the message, which is what decides whether reading it costs
+// anything: an SMS or MMS left the platform over the carrier, a web message did
+// not, and the Secure tab is internal-only. The tag is the answer to "is this
+// one billed?", so it is shown rather than left to the raw channel name.
+const CHANNEL_TAG = {
+  sms: { label: 'SMS', tone: 'info' },
+  mms: { label: 'MMS', tone: 'warning' },
+  web: { label: 'Web', tone: 'neutral' },
+};
 const BLANK = { channel: 'sms', to: '', body: '' };
 const BLANK_SECURE = { to: '', body: '' };
 
@@ -167,7 +176,7 @@ function CarrierMessages({ toast }) {
                 {items.map((message) => (
                   <tr key={message.id}>
                     <td><Icon name={message.direction === 'inbound' ? 'arrowDown' : 'arrowUp'} size={13} /></td>
-                    <td><span className="tiny mono">{message.channel}</span></td>
+                    <td><Badge tone={CHANNEL_TAG[message.channel]?.tone || 'neutral'}>{CHANNEL_TAG[message.channel]?.label || message.channel}</Badge></td>
                     <td className="tiny num nowrap">{message.direction === 'inbound' ? message.from : message.to}</td>
                     <td className="tiny" style={{ maxWidth: 420 }}>{message.body}</td>
                     <td className="tiny dim nowrap">{relativeTime(message.sentAt)}</td>

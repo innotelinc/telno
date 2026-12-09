@@ -13,6 +13,7 @@ import voiceRoutes from './voice.js';
 import heartbeatRoutes from './heartbeat.js';
 import systemRoutes from './system.js';
 import payRoutes from './pay.js';
+import smsRoutes from './sms.js';
 import marketingRoutes from './marketing.js';
 import portalRoutes from './portal.js';
 import meRoutes from './me.js';
@@ -50,6 +51,9 @@ export async function registerRoutes(app) {
   await app.register(systemRoutes);
   // Public invoice payment links and Stripe's webhook: no session, by design.
   await app.register(payRoutes);
+  // Inbound texts: the carrier's callback, gated by a token rather than a
+  // session, and what the console reports about the switch's own SMS path.
+  await app.register(smsRoutes);
   // Outbound campaigns over the voice agents, with a graded report.
   await app.register(marketingRoutes);
   // The public pricing page, subscriptions and the plan/feature admin.
