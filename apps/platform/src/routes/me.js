@@ -4,7 +4,7 @@ import { formatNumber, normalizeNumber } from '../lib/e164.js';
 import { entitlementFor, planView, subscriptionForAccount, subscriptionView } from '../lib/subscriptions.js';
 import { payUrlForInvoice, stripeConfigured } from '../lib/payments.js';
 import { publicBrand } from '../lib/brand.js';
-import { itemsFor } from '../lib/invoicing.js';
+import { addItem, invoiceForMonth, itemsFor, recalcInvoice } from '../lib/invoicing.js';
 import { profileView, saveProfile } from '../lib/profile.js';
 import { config } from '../config.js';
 import { conflict, notFound, badRequest, forbidden } from '../lib/errors.js';
@@ -107,6 +107,23 @@ const invoiceView = (row) => ({
   items: itemsFor(row.id),
   // Empty unless card payment is switched on and the invoice is payable.
   payUrl: payUrlForInvoice(row),
+});
+
+const formatMoney = (cents, currency = 'USD') =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency }).format((Number(cents) || 0) / 100);
+
+/** A vanity-number request, as the portal and the console both read it. */
+const requestView = (row) => ({
+  id: row.id,
+  requested: row.requested,
+  wanted: row.wanted,
+  note: row.note,
+  depositCents: Number(row.deposit_cents) || 0,
+  currency: row.currency || 'USD',
+  status: row.status,
+  invoiceId: row.invoice_id || '',
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
 });
 
 export default async function meRoutes(app) {
@@ -596,18 +613,121 @@ export default async function meRoutes(app) {
    */
   app.get('/me/numbers/available', async (request) => {
     requirePurchasable(request.account);
-    const query = v.str(request.query?.query, { name: 'query', max: 20, required: false });
-    const region = v.str(request.query?.region, { name: 'region', max: 2, required: false });
-    if (!query && !region) throw badRequest('Search by area code or by state');
-    const result = await voipms.searchNumbers({ country: 'US', region, query, limit: 12 });
+    const areaCode = String(v.str(request.query?.areaCode, { name: 'areaCode', max: 3, required: false }) || '')
+      .replace(/\D/g, '')
+      .slice(0, 3);
+    const prefix = String(v.str(request.query?.prefix, { name: 'prefix', max: 3, required: false }) || '')
+      .replace(/\D/g, '')
+      .slice(0, 3);
+    if (!areaCode) throw badRequest('Choose an area code first — three digits, such as 413.');
+    if (!/^\d{3}$/.test(areaCode)) throw badRequest('An area code is three digits, such as 413.');
+    if (prefix && !/^\d{3}$/.test(prefix)) throw badRequest('A prefix is three digits, such as 555.');
+
+    // The prefix is a preference, not a promise. A customer who asks for
+    // 413-555 is shown five numbers in that prefix; if the carrier has none, the
+    // closest match is five numbers in the same area code, said plainly rather
+    // than an empty table.
+    const wanted = `${areaCode}${prefix}`;
+    let result = await voipms.searchNumbers({
+      country: 'US',
+      query: wanted,
+      searchType: 'starts',
+      limit: config.voipms.numberChoices,
+    });
+    let matched = 'prefix';
+    if (!result.items.length && prefix) {
+      result = await voipms.searchNumbers({
+        country: 'US',
+        query: areaCode,
+        searchType: 'starts',
+        limit: config.voipms.numberChoices,
+      });
+      matched = 'areaCode';
+    }
+    if (!result.items.length) matched = 'none';
     return {
       ...result,
-      // What the number costs a month, so the price is on the button rather than
-      // on a later invoice nobody expected.
+      areaCode,
+      prefix,
+      matched,
       priceCents: retailPriceCents(),
       currency: config.voipms.currency,
     };
   });
+
+  /**
+   * A vanity number, asked for rather than bought.
+   *
+   * A word or a pattern cannot be searched for by a form: the carrier has to
+   * look, and may come back with nothing. So the request is recorded, a deposit
+   * is billed on this month's invoice, and the number is bought by an operator
+   * when the carrier finds it. The deposit is a line on the bill rather than a
+   * card charge, so it follows the same rule as rent — nothing is taken from a
+   * card without an invoice to show for it.
+   */
+  app.post('/me/numbers/vanity', async (request, reply) => {
+    const account = request.account;
+    requirePurchasable(account);
+    const body = request.body || {};
+    const requested = v.str(body.requested, { name: 'requested', min: 3, max: 30 });
+    const note = v.str(body.note, { name: 'note', max: 500, required: false }) || '';
+    // What the carrier searches for: the letters and digits somebody typed,
+    // without the punctuation a telephone number is written with.
+    const wanted = requested.replace(/[^0-9A-Za-z]/g, '').toUpperCase().slice(0, 15);
+    if (wanted.length < 3) throw badRequest('A vanity number needs at least three letters or digits');
+    if (!/[A-Z]/.test(wanted) && !/^\d{7,15}$/.test(wanted)) {
+      throw badRequest('Write a word (such as COOL) or a full number (such as 4135550199)');
+    }
+
+    const open = db_.get(
+      "SELECT id FROM number_requests WHERE account_id = ? AND wanted = ? AND status IN ('requested', 'matched')",
+      [account.id, wanted]
+    );
+    if (open) throw conflict(`A request for ${requested} is already open — support has it.`);
+
+    const deposit = Number(config.voipms.vanityDepositCents) || 0;
+    const { invoice } = invoiceForMonth(account.id);
+    if (deposit) {
+      addItem(invoice.id, {
+        kind: 'charge',
+        description: `Vanity number deposit — ${requested}`.slice(0, 200),
+        amountCents: deposit,
+        period: monthPeriod(),
+      });
+      recalcInvoice(invoice.id);
+    }
+
+    const id = newId('nvr_');
+    db_.run(
+      `INSERT INTO number_requests (id, account_id, requested, wanted, note, deposit_cents, currency, invoice_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, account.id, requested.slice(0, 60), wanted, note, deposit, config.voipms.currency, invoice.id]
+    );
+    logEvent({
+      actor: account.email,
+      action: 'me.vanity_requested',
+      subject: wanted,
+      detail: JSON.stringify({ deposit, invoice: invoice.invoice_no }),
+      ip: request.ip,
+    });
+    reply.status(201);
+    return {
+      request: requestView(db_.get('SELECT * FROM number_requests WHERE id = ?', [id])),
+      deposit: { cents: deposit, currency: config.voipms.currency, invoice: invoice.invoice_no },
+      message: deposit
+        ? `Requested. A ${formatMoney(deposit, config.voipms.currency)} deposit is on invoice ${invoice.invoice_no}.`
+        : 'Requested. Support will look for it.',
+    };
+  });
+
+  /** The vanity requests this account has made, newest first. */
+  app.get('/me/numbers/vanity', async (request) => ({
+    items: db_
+      .all('SELECT * FROM number_requests WHERE account_id = ? ORDER BY created_at DESC LIMIT 20', [request.account.id])
+      .map(requestView),
+    depositCents: Number(config.voipms.vanityDepositCents) || 0,
+    currency: config.voipms.currency,
+  }));
 
   /**
    * Buy one number for this account.

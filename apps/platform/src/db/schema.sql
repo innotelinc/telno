@@ -141,6 +141,27 @@ CREATE INDEX IF NOT EXISTS idx_number_charges_account ON number_charges (account
 
 -- Who/what a number belongs to. Several listings per number are legitimate
 -- (a business line shared by two teams), but an identical name is not.
+-- A customer asking for a specific number: a word, a pattern, or a number
+-- somebody else holds. The deposit is an invoice line, so the request and the
+-- money that answered it are recorded together; `status` is what an operator
+-- moves as the carrier searches.
+CREATE TABLE IF NOT EXISTS number_requests (
+  id            TEXT PRIMARY KEY,
+  account_id    TEXT REFERENCES accounts (id) ON DELETE CASCADE,
+  requested     TEXT NOT NULL,
+  wanted        TEXT NOT NULL DEFAULT '',
+  note          TEXT NOT NULL DEFAULT '',
+  deposit_cents INTEGER NOT NULL DEFAULT 0,
+  currency      TEXT NOT NULL DEFAULT 'USD',
+  status        TEXT NOT NULL DEFAULT 'requested'
+                CHECK (status IN ('requested', 'matched', 'declined', 'fulfilled', 'canceled')),
+  invoice_id    TEXT,
+  handled_by    TEXT NOT NULL DEFAULT '',
+  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_number_requests_account ON number_requests (account_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS listings (
   id          TEXT PRIMARY KEY,
   number_id   TEXT NOT NULL REFERENCES numbers (id) ON DELETE CASCADE,

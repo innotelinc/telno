@@ -486,6 +486,13 @@ export const config = {
     // What the DID costs us a month, in minor units. Stored on the number so the
     // bill can answer for it; 0 means "not priced yet", not "free".
     monthlyCostCents: int(env.VOIPMS_DID_MONTHLY_CENTS, 0),
+    // What a vanity-number request holds as a deposit, in minor units. It is
+    // billed on the account's month and refunded (or applied) when the number is
+    // found; asking for a specific word costs the carrier time to search.
+    vanityDepositCents: int(env.VOIPMS_VANITY_DEPOSIT_CENTS, 3000),
+    // How many candidates a customer is shown. Five is enough to choose from and
+    // few enough to read on a phone.
+    numberChoices: int(env.VOIPMS_NUMBER_CHOICES, 5),
     currency: (env.VOIPMS_CURRENCY || 'USD').toUpperCase(),
     timeoutMs: int(env.VOIPMS_TIMEOUT_MS, 15000),
   },

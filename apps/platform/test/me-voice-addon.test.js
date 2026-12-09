@@ -121,9 +121,42 @@ test('a suspended account cannot buy a number, and no carrier call is made', asy
   assert.match(response.payload, /suspend/i);
 });
 
-test('searching for a number without a term is refused before the carrier', async () => {
+test('searching for a number without an area code is refused before the carrier', async () => {
   db_.run('UPDATE accounts SET suspended_at = NULL WHERE id = ?', ['acc_addon_test']);
   const response = await get('/api/me/numbers/available');
   assert.equal(response.statusCode, 400, response.payload);
-  assert.match(response.payload, /area code or by state/i);
+  assert.match(response.payload, /area code/i);
+});
+
+/** One vanity request, with the deposit the customer agreed to. */
+const vanity = (payload) =>
+  app.inject({
+    method: 'POST',
+    url: '/api/me/numbers/vanity',
+    headers: { cookie: cookie() },
+    payload,
+  });
+
+test('a vanity request bills its deposit on the month invoice, once per number', async () => {
+  const first = await vanity({ requested: '413-COOL', note: 'spells cool' });
+  assert.equal(first.statusCode, 201, first.payload);
+  const body = JSON.parse(first.payload);
+  assert.equal(body.request.wanted, '413COOL');
+  assert.equal(body.deposit.cents, 3000);
+
+  const items = db_.all('SELECT * FROM invoice_items WHERE invoice_id = ? AND kind = ?', [
+    body.request.invoiceId,
+    'charge',
+  ]);
+  assert.equal(items.length, 1, 'the deposit is one line on the invoice');
+  assert.equal(items[0].amount_cents, 3000);
+  assert.match(items[0].description, /Vanity number deposit/);
+
+  // The same word twice is one request, not a second $30.
+  const again = await vanity({ requested: '413 COOL' });
+  assert.equal(again.statusCode, 409, again.payload);
+
+  const list = await get('/api/me/numbers/vanity');
+  assert.equal(list.statusCode, 200, list.payload);
+  assert.equal(JSON.parse(list.payload).items.length, 1);
 });

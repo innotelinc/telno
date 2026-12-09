@@ -806,35 +806,65 @@ export function ExtensionsTab({ lines = [], onChanged, canBuy = false }) {
  */
 export function BuyNumberCard({ onChanged }) {
   const toast = useToast();
-  const [query, setQuery] = useState('');
-  const [region, setRegion] = useState('');
+  const [areaCode, setAreaCode] = useState('');
+  const [prefix, setPrefix] = useState('');
   const [results, setResults] = useState(null);
+  // Which of the two searches answered: the prefix asked for, the area code as
+  // the closest match, or nothing.
+  const [matched, setMatched] = useState('');
   const [price, setPrice] = useState(null);
   const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState('');
 
+  // Vanity numbers: a word or a pattern a person has to look for.
+  const [vanity, setVanity] = useState({ requested: '', note: '' });
+  const [vanityList, setVanityList] = useState([]);
+  const [vanityBusy, setVanityBusy] = useState(false);
+  const [deposit, setDeposit] = useState({ cents: 0, currency: 'USD' });
+
   const money = (cents, currency = 'USD') =>
     new Intl.NumberFormat('en-US', { style: 'currency', currency }).format((Number(cents) || 0) / 100);
 
+  const loadVanity = async () => {
+    try {
+      const data = await api.get('/me/numbers/vanity');
+      setVanityList(data.items || []);
+      setDeposit({ cents: data.depositCents || 0, currency: data.currency || 'USD' });
+    } catch {
+      // The search half of this card still works without the request list.
+    }
+  };
+
+  useEffect(() => {
+    loadVanity();
+  }, []);
+
   const search = async (event) => {
     event?.preventDefault?.();
-    if (!query.trim() && !region.trim()) {
-      toast.error('Search by area code or state', 'For example 413, or MA.');
+    const area = areaCode.trim();
+    const want = prefix.trim();
+    if (!/^\d{3}$/.test(area)) {
+      toast.error('Area code first', 'Three digits, such as 413.');
+      return;
+    }
+    if (want && !/^\d{3}$/.test(want)) {
+      toast.error('A prefix is three digits', 'Such as 555, or leave it empty to see the whole area code.');
       return;
     }
     setSearching(true);
     try {
-      const params = new URLSearchParams();
-      if (query.trim()) params.set('query', query.trim());
-      if (region.trim()) params.set('region', region.trim().toUpperCase());
+      const params = new URLSearchParams({ areaCode: area });
+      if (want) params.set('prefix', want);
       const data = await api.get(`/me/numbers/available?${params.toString()}`);
       setResults(data.items || []);
+      setMatched(data.matched || '');
       setPrice({ cents: data.priceCents, currency: data.currency });
       if (!(data.items || []).length) {
-        toast.error('Nothing free there', 'Try another area code, or a state code such as MA.');
+        toast.error('Nothing free in that area code', 'Try another area code — the carrier may have none left in this one.');
       }
     } catch (err) {
       setResults([]);
+      setMatched('none');
       toast.error('Could not search for numbers', err.message);
     } finally {
       setSearching(false);
@@ -863,31 +893,61 @@ export function BuyNumberCard({ onChanged }) {
     }
   };
 
+  const requestVanity = async (event) => {
+    event?.preventDefault?.();
+    const requested = vanity.requested.trim();
+    if (requested.length < 3) {
+      toast.error('Write the number you want', 'A word such as COOL, or a full number such as 4135550199.');
+      return;
+    }
+    const amount = money(deposit.cents, deposit.currency);
+    if (
+      !window.confirm(
+        `Request ${requested}? ${amount ? `A ${amount} deposit is added to this month's bill — it is applied to the number if we find it, and refunded if we cannot.` : 'Support will look for it.'}`
+      )
+    ) {
+      return;
+    }
+    setVanityBusy(true);
+    try {
+      const data = await api.post('/me/numbers/vanity', { requested, note: vanity.note.trim() });
+      toast.success('Vanity number requested', data.message);
+      setVanity({ requested: '', note: '' });
+      loadVanity();
+    } catch (err) {
+      toast.error('Could not send that request', err.message);
+    } finally {
+      setVanityBusy(false);
+    }
+  };
+
   return (
     <Card
-      title="Add another number"
-      subtitle="A second number becomes a line of its own, with its own extension"
+      title="Add a line"
+      subtitle="Choose an area code and prefix: the closest five numbers are shown for you to pick from"
     >
       <form className="stack" onSubmit={search}>
         <div className="grid two">
           <Input
-            label="Area code or first digits"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            label="Area code"
+            value={areaCode}
+            onChange={(event) => setAreaCode(event.target.value.replace(/\D/g, '').slice(0, 3))}
             placeholder="413"
-            hint="Type an area code to see what is free in it."
+            inputMode="numeric"
+            hint="Three digits. Required."
           />
           <Input
-            label="State (optional)"
-            value={region}
-            onChange={(event) => setRegion(event.target.value)}
-            placeholder="MA"
-            hint="A two-letter state code narrows the search."
+            label="Prefix (optional)"
+            value={prefix}
+            onChange={(event) => setPrefix(event.target.value.replace(/\D/g, '').slice(0, 3))}
+            placeholder="555"
+            inputMode="numeric"
+            hint="The next three digits, if you have a preference."
           />
         </div>
         <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
           <Button type="submit" variant="primary" icon="search" loading={searching}>
-            Search numbers
+            Show five numbers
           </Button>
           {price ? (
             <span className="tiny dim">
@@ -900,39 +960,105 @@ export function BuyNumberCard({ onChanged }) {
       </form>
 
       {results === null ? null : results.length ? (
+        <>
+          {matched === 'areaCode' ? (
+            <p className="tiny" style={{ margin: '10px 0 0' }}>
+              No numbers left in {areaCode}-{prefix}. These are the closest in area code {areaCode}.
+            </p>
+          ) : null}
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Number</th>
+                  <th>Region</th>
+                  <th>Monthly</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {results.map((item) => (
+                  <tr key={item.e164}>
+                    <td className="mono">{item.display || item.e164}</td>
+                    <td className="tiny dim">{item.region || '—'}</td>
+                    <td className="mono tiny">
+                      {money(item.monthlyCostCents ?? price?.cents, item.currency || price?.currency)}
+                    </td>
+                    <td className="right">
+                      <Button size="sm" loading={busy === item.e164} onClick={() => buy(item)}>
+                        Add this line
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <p className="tiny dim" style={{ margin: '12px 0 0' }}>
+          Nothing came back for that area code. Try another one, or ask for a specific number below.
+        </p>
+      )}
+
+      <hr className="sep" />
+
+      <form className="stack" onSubmit={requestVanity}>
+        <h3 style={{ fontSize: '0.9375rem', margin: 0 }}>Request a vanity number</h3>
+        <p className="tiny dim" style={{ margin: 0 }}>
+          A word such as COOL, or a number that spells something. We search the carrier and come back to you — a{' '}
+          {money(deposit.cents, deposit.currency)} deposit holds the request and goes on this month&apos;s bill. It is
+          applied to the number when we find it, and refunded if we cannot.
+        </p>
+        <div className="grid two">
+          <Input
+            label="The number you want"
+            value={vanity.requested}
+            onChange={(event) => setVanity({ ...vanity, requested: event.target.value.toUpperCase().slice(0, 30) })}
+            placeholder="COOL or 4135550199"
+          />
+          <Input
+            label="What it should spell (optional)"
+            value={vanity.note}
+            onChange={(event) => setVanity({ ...vanity, note: event.target.value.slice(0, 500) })}
+            placeholder="Anything we should know"
+          />
+        </div>
+        <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
+          <Button type="submit" loading={vanityBusy} disabled={!vanity.requested.trim()}>
+            Request with {money(deposit.cents, deposit.currency)} deposit
+          </Button>
+        </div>
+      </form>
+
+      {vanityList.length ? (
         <div className="table-wrap" style={{ marginTop: 12 }}>
           <table className="table">
             <thead>
               <tr>
-                <th>Number</th>
-                <th>Region</th>
-                <th>Monthly</th>
-                <th />
+                <th>Requested</th>
+                <th>Deposit</th>
+                <th>Status</th>
+                <th>Asked</th>
               </tr>
             </thead>
             <tbody>
-              {results.map((item) => (
-                <tr key={item.e164}>
-                  <td className="mono">{item.display || item.e164}</td>
-                  <td className="tiny dim">{item.region || '—'}</td>
-                  <td className="mono tiny">
-                    {money(item.monthlyCostCents ?? price?.cents, item.currency || price?.currency)}
+              {vanityList.map((item) => (
+                <tr key={item.id}>
+                  <td className="mono">{item.requested}</td>
+                  <td className="mono tiny">{money(item.depositCents, item.currency)}</td>
+                  <td>
+                    <Badge tone={item.status === 'fulfilled' ? 'success' : item.status === 'declined' ? 'danger' : 'info'}>
+                      {item.status}
+                    </Badge>
                   </td>
-                  <td className="right">
-                    <Button size="sm" loading={busy === item.e164} onClick={() => buy(item)}>
-                      Add number
-                    </Button>
-                  </td>
+                  <td className="tiny dim">{when(item.createdAt)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      ) : (
-        <p className="tiny dim" style={{ margin: '12px 0 0' }}>
-          Nothing came back for that search. Try another area code or state.
-        </p>
-      )}
+      ) : null}
     </Card>
   );
 }

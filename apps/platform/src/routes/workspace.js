@@ -449,6 +449,58 @@ export default async function workspaceRoutes(app) {
     }
   });
 
+  /**
+   * Vanity numbers customers asked for, newest first.
+   *
+   * The deposit is already on their invoice, so this list is a work queue:
+   * search the carrier, then mark the row matched or declined. Nothing here buys
+   * a number — the number is bought on the Carriers screen, where its price and
+   * routing are chosen with the register open.
+   */
+  app.get('/number-requests', async (request) => {
+    const status = v.str(request.query?.status, { name: 'status', max: 20, required: false });
+    const rows = status
+      ? db_.all('SELECT * FROM number_requests WHERE status = ? ORDER BY created_at DESC LIMIT 200', [status])
+      : db_.all('SELECT * FROM number_requests ORDER BY created_at DESC LIMIT 200');
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        accountId: row.account_id,
+        accountEmail:
+          db_.get('SELECT email FROM accounts WHERE id = ?', [row.account_id])?.email || '',
+        requested: row.requested,
+        wanted: row.wanted,
+        note: row.note,
+        depositCents: Number(row.deposit_cents) || 0,
+        currency: row.currency || 'USD',
+        status: row.status,
+        invoiceId: row.invoice_id || '',
+        handledBy: row.handled_by || '',
+        createdAt: row.created_at,
+      })),
+    };
+  });
+
+  app.patch('/number-requests/:id', { preHandler: requireWrite }, async (request) => {
+    const row = db_.get('SELECT * FROM number_requests WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Request not found');
+    const status = v.oneOf(request.body?.status, ['requested', 'matched', 'declined', 'fulfilled', 'canceled'], 'status');
+    db_.run('UPDATE number_requests SET status = ?, handled_by = ?, updated_at = ? WHERE id = ?', [
+      status,
+      request.account.email,
+      now(),
+      row.id,
+    ]);
+    logEvent({
+      actor: request.account.email,
+      action: 'number_request.updated',
+      subject: row.wanted,
+      detail: `${row.status} -> ${status}`,
+      ip: request.ip,
+    });
+    return { ok: true, status };
+  });
+
   app.post('/voice/agents', { preHandler: requireWrite }, async (request, reply) => {
     const body = request.body || {};
     const name = v.str(body.name, { name: 'name', max: 80 });

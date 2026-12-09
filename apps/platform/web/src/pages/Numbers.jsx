@@ -45,6 +45,113 @@ const COUNTRIES = [
 
 const LIMIT = 20;
 
+/**
+ * What customers asked for by name.
+ *
+ * A vanity request is a work queue, not a setting: the deposit is already on
+ * their bill, so the operator's job is to search the carrier and say what came
+ * back. The card only draws when somebody has actually asked, which keeps the
+ * registry screen from carrying an empty panel on a quiet install.
+ */
+function VanityRequests() {
+  const toast = useToast();
+  const [items, setItems] = useState(null);
+  const [busy, setBusy] = useState('');
+
+  const load = async () => {
+    try {
+      const data = await api.get('/number-requests');
+      setItems(data.items || []);
+    } catch {
+      setItems([]);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const setStatus = async (row, status) => {
+    setBusy(row.id);
+    try {
+      await api.patch(`/number-requests/${row.id}`, { status });
+      setItems((rows) => (rows || []).map((item) => (item.id === row.id ? { ...item, status } : item)));
+      toast.success(`${row.requested} is ${status}`);
+    } catch (err) {
+      toast.error('Could not update the request', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  if (!items?.length) return null;
+
+  return (
+    <Card
+      title="Vanity numbers customers asked for"
+      subtitle={`${items.length} request${items.length === 1 ? '' : 's'} · the deposit is already on their invoice`}
+      actions={
+        <Button size="sm" variant="ghost" icon="refresh" onClick={load}>
+          Refresh
+        </Button>
+      }
+    >
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Wanted</th>
+              <th>Customer</th>
+              <th>Deposit</th>
+              <th>Asked</th>
+              <th>Status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((row) => (
+              <tr key={row.id}>
+                <td className="mono">
+                  {row.requested}
+                  {row.note ? <div className="tiny dim">{row.note}</div> : null}
+                </td>
+                <td className="tiny dim">{row.accountEmail || '—'}</td>
+                <td className="mono tiny">{money(row.depositCents, row.currency)}</td>
+                <td className="tiny dim">{relativeTime(row.createdAt)}</td>
+                <td>
+                  <Badge
+                    tone={
+                      row.status === 'fulfilled'
+                        ? 'success'
+                        : row.status === 'declined'
+                          ? 'danger'
+                          : row.status === 'matched'
+                            ? 'info'
+                            : 'neutral'
+                    }
+                  >
+                    {row.status}
+                  </Badge>
+                </td>
+                <td className="right">
+                  <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                    <Button size="sm" variant="ghost" loading={busy === row.id} onClick={() => setStatus(row, 'matched')}>
+                      Found it
+                    </Button>
+                    <Button size="sm" variant="ghost" loading={busy === row.id} onClick={() => setStatus(row, 'declined')}>
+                      No luck
+                    </Button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
 export default function Numbers() {
   const toast = useToast();
   const [query, setQuery] = useState('');
@@ -109,6 +216,8 @@ export default function Numbers() {
           </Button>
         }
       />
+
+      <VanityRequests />
 
       <Card
         title="Numbers from VoIP.ms"
