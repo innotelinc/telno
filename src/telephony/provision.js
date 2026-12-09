@@ -88,12 +88,12 @@ export function generateConfigs(options = {}) {
   // Every number a line answers, not only the one it presents: a line holds one
   // primary DID and any number of extra ones, and a call to any of them rings it.
   const dids = db_.all(
-    `SELECT n.id AS number_id, n.e164, n.fax_mode, e.extension, e.display_name
+    `SELECT n.id AS number_id, n.e164, n.fax_mode, e.extension, e.display_name, n.account_id
        FROM numbers n
        JOIN extensions e ON e.number_id = n.id
       WHERE e.enabled = 1
      UNION
-     SELECT n.id, n.e164, n.fax_mode, e.extension, e.display_name
+     SELECT n.id, n.e164, n.fax_mode, e.extension, e.display_name, n.account_id
        FROM extension_numbers en
        JOIN numbers n ON n.id = en.number_id
        JOIN extensions e ON e.id = en.extension_id
@@ -149,13 +149,25 @@ export function generateConfigs(options = {}) {
       ? db_.all('SELECT DISTINCT extension FROM push_devices').map((row) => String(row.extension))
       : []
   );
+  // Suspended accounts. Their DIDs answer with the suspension message instead
+  // of ringing a phone or taking a voicemail, and this is read from the same
+  // billing rows the console shows so the switch cannot disagree with it.
+  const suspendedDids = db_.all(
+    `SELECT n.id AS number_id, n.e164
+       FROM numbers n
+       LEFT JOIN extensions e ON e.number_id = n.id
+       JOIN accounts a ON a.id = COALESCE(n.account_id, e.account_id)
+       JOIN billing_accounts b ON b.email = lower(a.email)
+      WHERE b.state = 'suspended' AND COALESCE(n.released_at, '') = ''
+      GROUP BY n.id`
+  );
   const tls = tlsPaths();
 
   return {
     'pjsip.conf': pjsip(extensions, trunks, tls),
     'extensions.conf': dialplan(
       extensions, trunks, flows, routedDids, policy, parkedLines,
-      timeGroups, timeConditions, warnings
+      timeGroups, timeConditions, suspendedDids, warnings
     ),
     'voicemail.conf': voicemail(extensions),
     'res_parking.conf': parking(),
@@ -590,7 +602,7 @@ function faxContexts() {
 
 function dialplan(
   extensions, trunks, flows, dids, agentPolicy = new Map(), parkedLines = new Set(),
-  timeGroups = [], timeConditions = [], warnings = []
+  timeGroups = [], timeConditions = [], suspendedDids = [], warnings = []
 ) {
   const trunkEndpoint = trunks[0] ? `${sectionName('trunk', trunks[0].name)}-endpoint` : '';
   // A DID marked `fax` belongs to the same machine as the auto line that owns
@@ -994,6 +1006,27 @@ function dialplan(
   );
 
   out.push('[registry]');
+  // A suspended account answers first. Its extension may have been switched
+  // back on by hand, and a billing suspension is not something a desk phone
+  // should be able to override: the caller hears why the line is off.
+  if (suspendedDids.length) {
+    for (const did of suspendedDids) {
+      const digits = String(did.e164 || '').replace(/\D/g, '');
+      if (!digits) continue;
+      if (digits.length === 11 && digits.startsWith('1')) {
+        out.push(`exten => ${digits.slice(1)},1,Goto(${digits},1)`);
+      }
+      out.push(
+        ';[billing] suspended line — the caller hears why',
+        `exten => ${digits},1,NoOp(Service suspended <- ${plain(did.e164)})`,
+        ` same => n,Set(__TELNO_DID=${plain(did.e164)})`,
+        ` same => n,Set(__TELNO_CALL=\${PJSIP_HEADER(read,call-id)})`,
+        ' same => n,Goto(telno-suspended,s,1)',
+        `exten => _+${digits},1,Goto(${digits},1)`
+      );
+    }
+    out.push('');
+  }
   if (dids.length) {
     const dograh = dograhConnection();
     for (const did of dids) {
@@ -1093,6 +1126,25 @@ function dialplan(
   if (config.fax.enabled) {
     out.push(...faxContexts());
   }
+
+  // The suspension message. Always generated: it is spoken once by the
+  // platform's own voice into the switch's sounds directory, so answering a
+  // suspended line costs the carrier's minute and nothing else. A missing file
+  // is an operator problem the console can fix, never a reason to answer with a
+  // busy tone instead.
+  const suspensionSound = `${String(config.voicemailSpool || '/var/spool/asterisk').replace(/\/+$/, '')}/telno/telno-suspension`;
+  out.push(
+    ';[billing] what a caller hears on a suspended line',
+    '[telno-suspended]',
+    'exten => s,1,Answer()',
+    ' same => n,Wait(1)',
+    // The spool is shared with the switch and its own sounds tree is not, so
+    // the message is played by absolute path.
+    ` same => n,Playback(${suspensionSound})`,
+    ' same => n,Wait(1)',
+    ' same => n,Hangup()',
+    ''
+  );
 
   // Each line presents the number assigned to it — the customer's own DID. An
   // explicit custom caller ID is an override (masking a SCIF line, say), but a

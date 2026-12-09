@@ -10,6 +10,7 @@ import { startFax } from './lib/fax.js';
 import { startSms } from './lib/sms.js';
 import { writeConfigs } from './telephony/provision.js';
 import { startReminderSweep } from './lib/reminders.js';
+import { ensureSuspensionAudio } from './lib/suspension.js';
 import { startRentalSweep } from './lib/rentals.js';
 import { startMonthlyInvoicing } from './lib/invoicing.js';
 import { startInterviewGrading } from './lib/interview-grader.js';
@@ -124,6 +125,14 @@ startFax();
 // Texts are handed over the same way a fax is, so the inbox is swept from boot:
 // a text that arrived while the API was restarting is still on the volume.
 startSms();
+// A suspended line answers with this message, so the file has to exist before
+// the first suspension rather than on the day one happens. Spoken once by the
+// platform's own voice; a deployment that cannot speak it says so in the log.
+ensureSuspensionAudio()
+  .then((result) => {
+    if (!result.ok) console.warn(`[billing] suspension message not spoken: ${result.error}`);
+  })
+  .catch((err) => console.warn(`[billing] suspension message failed: ${err.message}`));
 // Line events (a call ringing, a call parked) drive the push that wakes a
 // phone. They are followed from boot because the phone that is not in the
 // console is the one that most needs the call.
