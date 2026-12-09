@@ -154,7 +154,11 @@ export default async function registryRoutes(app) {
     const rows = db_.all(
       `SELECT n.*, l.id AS listing_id, l.name AS listing_name, l.kind AS listing_kind,
               l.category AS listing_category, l.city AS listing_city,
-              e.extension AS extension,
+              (SELECT e.extension FROM extensions e WHERE e.number_id = n.id
+                UNION
+               SELECT e2.extension FROM extension_numbers en JOIN extensions e2 ON e2.id = en.extension_id
+                WHERE en.number_id = n.id
+                LIMIT 1) AS extension,
               (SELECT name FROM voice_agents WHERE number_id = n.id ORDER BY name LIMIT 1) AS voice_agent_name,
               (SELECT name FROM interview_agents WHERE number_id = n.id ORDER BY name LIMIT 1) AS interview_agent_name
          FROM numbers n
@@ -225,7 +229,16 @@ export default async function registryRoutes(app) {
   app.get('/numbers/:id', async (request) => {
     const row = db_.get('SELECT * FROM numbers WHERE id = ? OR e164 = ?', [request.params.id, request.params.id]);
     if (!row) throw notFound('Number not found');
-    const extension = db_.get('SELECT * FROM extensions WHERE number_id = ?', [row.id]);
+    // A number rings a line either as its primary DID or as one of the extra
+    // DIDs it answers (`extension_numbers`). Reading only the primary column
+    // made every second DID on an account look unassigned on this screen.
+    const extension = db_.get(
+      `SELECT e.* FROM extensions e WHERE e.number_id = ?
+        UNION
+       SELECT e.* FROM extension_numbers en JOIN extensions e ON e.id = en.extension_id WHERE en.number_id = ?
+        LIMIT 1`,
+      [row.id, row.id]
+    );
     // The holder, named. The console used to say only "a customer", which is a
     // claim the Customers screen could not back up when the account holding the
     // number is a staff account: the number named a customer that was nowhere

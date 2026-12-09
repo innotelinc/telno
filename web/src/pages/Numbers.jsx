@@ -221,6 +221,12 @@ export default function Numbers() {
                         {row.city ? <div className="tiny dim truncate">{row.city}</div> : null}
                       </td>
                       <td className="tiny">
+                        {/* A DID can be a line's direct number and still be answered
+                            by a voice agent; showing one hid the other, so the list
+                            called a number on extension 101 "available". */}
+                        {row.extension ? (
+                          <div className="truncate" style={{ maxWidth: 170 }}>extension {row.extension}</div>
+                        ) : null}
                         {row.voiceAgent ? (
                           <div className="truncate" style={{ maxWidth: 170 }}>
                             <Badge tone="info">voice agent</Badge> {row.voiceAgent}
@@ -231,8 +237,8 @@ export default function Numbers() {
                             <Badge tone="info">interview agent</Badge> {row.interviewAgent}
                           </div>
                         ) : null}
-                        {!row.voiceAgent && !row.interviewAgent ? (
-                          <span className="dim">{row.extension ? `extension ${row.extension}` : 'available'}</span>
+                        {!row.extension && !row.voiceAgent && !row.interviewAgent ? (
+                          <span className="dim">available</span>
                         ) : null}
                       </td>
                       <td className="tiny muted nowrap">{row.kind || '—'}</td>
