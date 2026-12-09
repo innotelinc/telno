@@ -1025,7 +1025,7 @@ export function BuyNumberCard({ onChanged }) {
           />
         </div>
         <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
-          <Button type="submit" loading={vanityBusy} disabled={!vanity.requested.trim()}>
+          <Button type="submit" variant="primary" loading={vanityBusy} disabled={!vanity.requested.trim()}>
             Request with {money(deposit.cents, deposit.currency)} deposit
           </Button>
         </div>

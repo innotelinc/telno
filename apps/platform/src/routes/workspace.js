@@ -28,7 +28,12 @@ import {
   webhookUrl,
 } from '../lib/payments.js';
 import { ladder, reminderHistory, runReminderSweep, sendReminderNow } from '../lib/reminders.js';
-import { monthPeriod } from '../lib/rentals.js';
+import { monthPeriod, nextPeriod, parseBillingDate, recordRentalCharge } from '../lib/rentals.js';
+import * as voipms from '../lib/carriers/voipms.js';
+import { lineForNewNumber } from '../lib/extensions.js';
+import { syncMailboxNumbers } from '../lib/mail-accounts.js';
+import { syncNumberToListing } from '../lib/profile.js';
+import { applyAfterChange } from '../telephony/index.js';
 import { maskPhone, maskText, maskedExtensions, maskedNumberIds } from '../lib/scif.js';
 import { removeSpoolMessage } from '../lib/voicemail-sync.js';
 import { mediaPath, MEDIA_TYPES } from '../lib/media.js';
@@ -42,7 +47,9 @@ import {
   addItem,
   billPlanOnto,
   billRentOnto,
+  invoiceForMonth,
   itemsFor,
+  recalcInvoice,
   monthBounds,
   monthLabel,
   nextInvoiceNumber,
@@ -499,6 +506,125 @@ export default async function workspaceRoutes(app) {
       ip: request.ip,
     });
     return { ok: true, status };
+  });
+
+  /**
+   * Turn a vanity request into a line.
+   *
+   * The customer's deposit is already on their bill, so the number they asked
+   * for is ordered here and the deposit becomes a discount on the same invoice:
+   * one number, one rent line, and a deposit that reads as applied rather than
+   * as money taken twice. The carrier is ordered before anything local is
+   * written, so a refusal at VoIP.ms leaves the request open and nothing else
+   * changed.
+   */
+  app.post('/number-requests/:id/fulfil', { preHandler: requireWrite }, async (request, reply) => {
+    const vanity = db_.get('SELECT * FROM number_requests WHERE id = ?', [request.params.id]);
+    if (!vanity) throw notFound('Request not found');
+    if (!['requested', 'matched'].includes(vanity.status)) {
+      throw conflict(`That request is already ${vanity.status}`);
+    }
+    const account = db_.get('SELECT * FROM accounts WHERE id = ?', [vanity.account_id]);
+    if (!account) throw notFound('The account that asked no longer exists');
+
+    const parsed = normalizeNumber(v.str(request.body?.e164, { name: 'e164', max: 40 }));
+    if (!parsed.ok) throw badRequest(`That is not a usable number (${parsed.reason})`);
+    if (db_.get('SELECT id FROM numbers WHERE e164 = ?', [parsed.e164])) {
+      throw conflict(`${formatNumber(parsed.e164)} is already on this platform`);
+    }
+
+    voipms.assertConfigured();
+    await voipms.orderNumber(parsed.e164, { note: account.email || '' });
+    const resolved = resolveNumber(parsed.e164, {
+      source: 'voipms',
+      status: 'active',
+      carrier: 'voip.ms',
+      lineType: 'voip',
+      visibility: 'unlisted',
+    });
+
+    let info = null;
+    try {
+      info = await voipms.numberInfo(resolved.e164);
+    } catch {
+      info = null;
+    }
+
+    const stamp = now();
+    const cost = Number(config.voipms.monthlyCostCents) || 0;
+    const nextBilling = parseBillingDate(info?.nextBillingAt) || `${nextPeriod()}-01T00:00:00.000Z`;
+    db_.run(
+      `UPDATE numbers
+          SET provider = 'voipms', provider_ref = ?, status = 'active',
+              monthly_cost_cents = ?, cost_currency = ?, rented_at = ?, next_billing_at = ?,
+              account_id = ?, carrier = 'voip.ms', region = COALESCE(NULLIF(region, ''), ?), updated_at = ?
+        WHERE id = ?`,
+      [
+        voipms.providerDid(resolved.e164),
+        cost,
+        config.voipms.currency,
+        stamp,
+        nextBilling,
+        account.id,
+        info?.description || '',
+        stamp,
+        resolved.id,
+      ]
+    );
+
+    const row = db_.get('SELECT * FROM numbers WHERE id = ?', [resolved.id]);
+    recordRentalCharge(row, { period: monthPeriod() });
+    syncNumberToListing(row.id);
+    const line = lineForNewNumber({
+      accountId: account.id,
+      email: account.email || '',
+      numberId: row.id,
+    });
+    await syncMailboxNumbers(account.id).catch(() => null);
+    await applyAfterChange(request).catch(() => null);
+
+    // The deposit was billed when the customer asked; getting them the number is
+    // what it was for, so it comes back as a discount on that same invoice.
+    let applied = null;
+    const depositCents = Number(vanity.deposit_cents) || 0;
+    if (depositCents > 0) {
+      const invoice = vanity.invoice_id
+        ? db_.get('SELECT * FROM invoices WHERE id = ?', [vanity.invoice_id])
+        : invoiceForMonth(account.id).invoice;
+      if (invoice && invoice.status !== 'void') {
+        addItem(invoice.id, {
+          kind: 'discount',
+          description: `Vanity deposit applied — ${vanity.requested}`.slice(0, 200),
+          amountCents: -depositCents,
+          period: invoice.rent_period || monthPeriod(),
+        });
+        recalcInvoice(invoice.id);
+        applied = { invoice: invoice.invoice_no, cents: -depositCents };
+      }
+    }
+
+    db_.run('UPDATE number_requests SET status = ?, handled_by = ?, updated_at = ? WHERE id = ?', [
+      'fulfilled',
+      request.account.email,
+      now(),
+      vanity.id,
+    ]);
+    logEvent({
+      actor: request.account.email,
+      action: 'number_request.fulfilled',
+      subject: row.e164,
+      detail: JSON.stringify({ requested: vanity.requested, deposit: applied?.cents ?? 0, line: line?.extension || '' }),
+      ip: request.ip,
+    });
+    reply.status(201);
+    return {
+      number: { id: row.id, e164: row.e164, display: formatNumber(row.e164), monthlyCostCents: cost },
+      line: line ? { id: line.id, extension: line.extension } : null,
+      deposit: applied,
+      message: line
+        ? `${formatNumber(row.e164)} is live on ${account.email}'s extension ${line.extension}.`
+        : `${formatNumber(row.e164)} is live on ${account.email}.`,
+    };
   });
 
   app.post('/voice/agents', { preHandler: requireWrite }, async (request, reply) => {

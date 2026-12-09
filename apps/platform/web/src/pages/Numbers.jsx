@@ -57,6 +57,10 @@ function VanityRequests() {
   const toast = useToast();
   const [items, setItems] = useState(null);
   const [busy, setBusy] = useState('');
+  // The request being answered with a real number, and the digits the operator
+  // found for it.
+  const [fulfil, setFulfil] = useState(null);
+  const [found, setFound] = useState('');
 
   const load = async () => {
     try {
@@ -84,9 +88,28 @@ function VanityRequests() {
     }
   };
 
+  const doFulfil = async () => {
+    if (!fulfil) return;
+    setBusy(fulfil.id);
+    try {
+      const data = await api.post(`/number-requests/${fulfil.id}/fulfil`, { e164: found });
+      toast.success('Number handed over', data.message);
+      setItems((rows) =>
+        (rows || []).map((item) => (item.id === fulfil.id ? { ...item, status: 'fulfilled' } : item))
+      );
+      setFulfil(null);
+      setFound('');
+    } catch (err) {
+      toast.error('Could not take that number', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   if (!items?.length) return null;
 
   return (
+    <>
     <Card
       title="Vanity numbers customers asked for"
       subtitle={`${items.length} request${items.length === 1 ? '' : 's'} · the deposit is already on their invoice`}
@@ -135,6 +158,18 @@ function VanityRequests() {
                 </td>
                 <td className="right">
                   <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                    {row.status === 'fulfilled' ? null : (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          setFulfil(row);
+                          setFound('');
+                        }}
+                      >
+                        Give them a number
+                      </Button>
+                    )}
                     <Button size="sm" variant="ghost" loading={busy === row.id} onClick={() => setStatus(row, 'matched')}>
                       Found it
                     </Button>
@@ -149,6 +184,35 @@ function VanityRequests() {
         </table>
       </div>
     </Card>
+
+    {fulfil ? (
+      <Modal
+        title={`Give ${fulfil.accountEmail || 'the customer'} ${fulfil.requested}`}
+        subtitle="The carrier is ordered first: nothing changes here if it refuses"
+        onClose={() => setFulfil(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setFulfil(null)}>
+              Cancel
+            </Button>
+            <Button variant="primary" loading={busy === fulfil.id} disabled={!found.trim()} onClick={doFulfil}>
+              Buy it for them
+            </Button>
+          </>
+        }
+      >
+        <div className="stack" style={{ gap: 10 }}>
+          <Input
+            label="The number VoIP.ms found"
+            value={found}
+            onChange={(event) => setFound(event.target.value)}
+            placeholder="4135550199"
+            hint="It becomes a line of its own on their account, and their deposit comes back as a discount on the same invoice."
+          />
+        </div>
+      </Modal>
+    ) : null}
+    </>
   );
 }
 
