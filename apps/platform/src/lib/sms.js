@@ -24,6 +24,7 @@ import { ami } from '../telephony/ami.js';
 import { smsInboxPath } from '../telephony/provision.js';
 import { logEvent } from './audit.js';
 import { normalizeNumber } from './e164.js';
+import { consentKeyword, recordConsent } from './sms-optout.js';
 import { getSecret, putSecret, secretState } from './vault.js';
 
 const TOKEN_NAME = 'SMS_INBOUND_TOKEN';
@@ -95,7 +96,19 @@ export function recordInbound({ from = '', to = '', body = '', type = '', media 
     subject: sender || did,
     detail: `${channel} to ${did || 'an unknown number'}`,
   });
-  return { ok: true, duplicate: false, id, channel };
+  // A reply that is only the word STOP (or START) is a request, not a message:
+  // the row above is the record of what arrived, this is what it asked for.
+  const consent = consentKeyword(text);
+  if (consent) {
+    recordConsent(sender, consent, channel);
+    logEvent({
+      actor: 'switch',
+      action: consent === 'stop' ? 'sms.opted_out' : 'sms.opted_in',
+      subject: sender || did,
+      detail: `${consent} by text`,
+    });
+  }
+  return { ok: true, duplicate: false, id, channel, consent: consent || null };
 }
 
 /**

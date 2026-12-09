@@ -569,6 +569,21 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_sent ON messages (sent_at DESC);
 
+-- What a number asked for by text. A carrier forwards STOP like any other
+-- message, so this is where the word becomes a fact the send path can see: a
+-- platform that remembers an opt-out but never consults it keeps texting
+-- someone who asked it not to. One row per number — the latest request wins,
+-- because that is the one that describes what the number wants now.
+CREATE TABLE IF NOT EXISTS sms_optouts (
+  number     TEXT PRIMARY KEY,
+  state      TEXT NOT NULL DEFAULT 'opted_out' CHECK (state IN ('opted_out', 'opted_in')),
+  keyword    TEXT NOT NULL DEFAULT '',
+  source     TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sms_optouts_updated ON sms_optouts (updated_at DESC);
+
 -- Internal secure messaging: a message between two people on this platform,
 -- carried by nothing but this database. There is no carrier, no per-message fee
 -- and no third party in the path, which is the whole point of it. The body is

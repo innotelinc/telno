@@ -13,7 +13,9 @@
  */
 import { config } from '../config.js';
 import { logEvent } from '../lib/audit.js';
+import { notFound } from '../lib/errors.js';
 import { recordInbound, smsStatus, tokenMatches } from '../lib/sms.js';
+import { clearConsent, optOutList } from '../lib/sms-optout.js';
 
 export default async function smsRoutes(app) {
   await app.register(async (scope) => {
@@ -71,4 +73,39 @@ export default async function smsRoutes(app) {
     ...(await smsStatus()),
     publicUrl: config.publicUrl,
   }));
+
+  /**
+   * Who has asked not to be texted.
+   *
+   * A STOP is invisible unless someone can read it: the send path refuses the
+   * number, and this is where an operator finds out why a customer cannot be
+   * reached. Staff only, because the list is the set of numbers this platform
+   * has texted and been told to stop.
+   */
+  app.get('/sms/optouts', { preHandler: app.requireRole('owner', 'operator') }, async () => ({
+    items: optOutList(),
+  }));
+
+  /**
+   * Clear a request by hand.
+   *
+   * For a STOP sent to the wrong number, or a customer who asked for texts to
+   * resume in person. Consent given out loud is still consent; the platform
+   * should not need a database edit to accept it.
+   */
+  app.delete(
+    '/sms/optouts/:number',
+    { preHandler: app.requireRole('owner', 'operator') },
+    async (request) => {
+      const number = String(request.params.number || '').trim();
+      if (!clearConsent(number)) throw notFound(`${number} has not asked to stop receiving texts`);
+      logEvent({
+        actor: request.account.email,
+        action: 'sms.optout_cleared',
+        subject: number,
+        ip: request.ip,
+      });
+      return { ok: true };
+    }
+  );
 }

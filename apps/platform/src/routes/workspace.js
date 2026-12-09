@@ -13,6 +13,7 @@ import {
 } from '../lib/devices.js';
 import { formatNumber } from '../lib/e164.js';
 import { resolveNumber } from '../lib/registry.js';
+import { isOptedOut } from '../lib/sms-optout.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
 import { telephonyStatus } from '../telephony/index.js';
@@ -1112,6 +1113,15 @@ export default async function workspaceRoutes(app) {
     const body = request.body || {};
     const channel = v.oneOf(body.channel || 'sms', ['sms', 'mms', 'web'], 'channel');
     const to = resolveNumber(v.str(body.to, { name: 'to', max: 40 }), { source: 'platform' });
+    // Someone who answered STOP is not texted again by this platform. The check
+    // runs before the row is written, because a queued message the carrier will
+    // deliver cannot be taken back — refusing here is what makes STOP real.
+    // A web message is internal and never reaches a handset, so it is exempt.
+    if (channel !== 'web' && isOptedOut(to.e164)) {
+      throw conflict(
+        `${to.e164} asked to stop receiving texts; clear the opt-out from Messages before sending again`
+      );
+    }
     // Text messages are an SMS-shaped channel, so they report the SMS provider;
     // the mail provider is not what would carry them.
     const provider = activeChannel(channel === 'sms' || channel === 'mms' ? 'sms' : 'email');

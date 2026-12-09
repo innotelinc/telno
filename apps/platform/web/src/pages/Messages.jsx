@@ -75,6 +75,7 @@ export default function Messages({ embedded = false }) {
 
 function CarrierMessages({ toast }) {
   const [items, setItems] = useState([]);
+  const [optouts, setOptouts] = useState([]);
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [channel, setChannel] = useState('');
@@ -84,9 +85,16 @@ function CarrierMessages({ toast }) {
 
   const load = async () => {
     try {
-      const data = await api.get(`/messages${channel ? `?channel=${channel}` : ''}`);
+      // The list of numbers that said STOP is loaded beside the messages: a
+      // text that cannot be queued is only explicable if the reason is on the
+      // same page as the compose button.
+      const [data, consent] = await Promise.all([
+        api.get(`/messages${channel ? `?channel=${channel}` : ''}`),
+        api.get('/sms/optouts').catch(() => ({ items: [] })),
+      ]);
       setItems(data.items);
       setSummary(data.summary);
+      setOptouts(consent.items || []);
     } catch (err) {
       toast.error('Could not load messages', err.message);
     } finally {
@@ -113,6 +121,19 @@ function CarrierMessages({ toast }) {
       );
     } catch (err) {
       toast.error('Could not queue the message', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const clearOptOut = async (number) => {
+    setBusy(number);
+    try {
+      await api.del(`/sms/optouts/${encodeURIComponent(number)}`);
+      load();
+      toast.success('Opt-out cleared', `${number} can be texted again.`);
+    } catch (err) {
+      toast.error('Could not clear the opt-out', err.message);
     } finally {
       setBusy('');
     }
@@ -198,6 +219,51 @@ function CarrierMessages({ toast }) {
         ) : (
           <Empty icon="message" title="No messages" action={<Button variant="primary" onClick={() => setOpen(true)}>Compose one</Button>}>
             Outbound texts are queued and only marked delivered when a provider confirms it.
+          </Empty>
+        )}
+      </Card>
+
+      <Card
+        title="Opted out"
+        subtitle="A reply that is only STOP is recorded here, and refused on every text this platform sends"
+        bodyClass="tight"
+      >
+        {optouts.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Number</th>
+                  <th>Asked</th>
+                  <th>When</th>
+                  <th className="align-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {optouts.map((item) => (
+                  <tr key={item.number}>
+                    <td className="tiny num nowrap">{item.number}</td>
+                    <td>
+                      <Badge tone={item.state === 'opted_out' ? 'danger' : 'neutral'}>{item.keyword || item.state}</Badge>
+                    </td>
+                    <td className="tiny dim nowrap">{relativeTime(item.updatedAt)}</td>
+                    <td className="align-right">
+                      {item.state === 'opted_out' ? (
+                        <Button size="sm" variant="ghost" loading={busy === item.number} onClick={() => clearOptOut(item.number)}>
+                          Clear
+                        </Button>
+                      ) : (
+                        <span className="tiny dim">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty icon="message" title="Nobody has opted out">
+            Someone who texts STOP is listed here, and this platform stops texting them until the opt-out is cleared.
           </Empty>
         )}
       </Card>
