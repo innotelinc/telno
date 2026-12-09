@@ -256,7 +256,9 @@ export async function suspendAccount(account, { at = new Date(), actor = 'system
   const identity = await setIdentityActive(row.email, false);
   // Speak the message the switch plays before reloading it: the dialplan names
   // one file, and a reload with no file behind it would answer with silence.
-  const audio = await ensureSuspensionAudio();
+  // Forced, so a suspension spoken while the speech server was down is replaced
+  // by the AI voice as soon as the server answers again.
+  const audio = await ensureSuspensionAudio({ force: true });
   if (!audio.ok) {
     console.error(`[escalation] suspension message not spoken: ${audio.error}`);
   }
