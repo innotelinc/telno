@@ -294,7 +294,7 @@ export function Tabs({ tabs, value, onChange, className = '', label = 'Sections'
   );
 }
 
-export function Modal({ title, subtitle, children, footer, onClose, wide }) {
+export function Modal({ title, subtitle, children, footer, onClose, wide, fill }) {
   const ref = useRef(null);
   const titleId = useId();
   // The dialog is told to close with a fresh arrow function on every parent
@@ -343,7 +343,7 @@ export function Modal({ title, subtitle, children, footer, onClose, wide }) {
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
-      <div className={`dialog ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={ref}>
+      <div className={`dialog ${wide ? 'wide' : ''} ${fill ? 'fill' : ''}`.trim()} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={ref}>
         <header className="dialog-head">
           <div style={{ minWidth: 0 }}>
             <h2 id={titleId} style={{ fontSize: '1rem' }}>{title}</h2>

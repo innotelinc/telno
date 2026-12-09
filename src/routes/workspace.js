@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { extname } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { extname, join } from 'node:path';
 import { db_, newId, now } from '../db/index.js';
 import { config } from '../config.js';
 import { newDeviceToken } from '../lib/security.js';
@@ -16,7 +16,7 @@ import { resolveNumber } from '../lib/registry.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
 import { telephonyStatus } from '../telephony/index.js';
-import { activeChannel, channelStatus, deliverNotice } from '../lib/channels.js';
+import { activeChannel, channelStatus, deliverNotice, sendEmail } from '../lib/channels.js';
 import { invoiceEmail } from '../lib/mail.js';
 import {
   payUrlForInvoice,
@@ -32,7 +32,7 @@ import { maskPhone, maskText, maskedExtensions, maskedNumberIds } from '../lib/s
 import { removeSpoolMessage } from '../lib/voicemail-sync.js';
 import { mediaPath, MEDIA_TYPES } from '../lib/media.js';
 import { transcribe } from '../lib/ai.js';
-import { faxStatus, sendFax } from '../lib/fax.js';
+import { FAX_PRESETS, faxStatus, normalizePreset, sendFax, tiffToPdf } from '../lib/fax.js';
 import { presets } from '../lib/presets.js';
 import { dograhConnection, listWorkflows } from '../lib/dograh.js';
 import { voiceDraft, workflowDraft } from '../lib/generators.js';
@@ -184,6 +184,8 @@ const faxView = (row) => ({
   // Why a transmission failed, in the switch's own words.
   error: row.error || '',
   stationId: row.station_id || '',
+  // How the page was rendered: letter (superfine text), photo or mixed.
+  preset: normalizePreset(row.preset),
   archived: !!row.archived_at,
   at: row.at,
 });
@@ -818,8 +820,8 @@ export default async function workspaceRoutes(app) {
     const sender = senderNumber(request.account);
     const id = newId('fax_');
     db_.run(
-      `INSERT INTO faxes (id, direction, number_id, from_e164, to_e164, pages, status, subject, body, document)
-       VALUES (?, 'outbound', ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+      `INSERT INTO faxes (id, direction, number_id, from_e164, to_e164, pages, status, subject, body, document, preset)
+       VALUES (?, 'outbound', ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
       [
         id,
         sender ? sender.id : to.id,
@@ -829,6 +831,8 @@ export default async function workspaceRoutes(app) {
         v.str(body.subject, { name: 'subject', max: 120, required: false }),
         v.str(body.body, { name: 'body', max: 4000, required: false }),
         v.str(body.document, { name: 'document', max: 120, required: false }),
+        // Text, photo or mixed: the preset decides the raster the switch sends.
+        v.oneOf(String(body.preset || 'letter'), Object.keys(FAX_PRESETS), 'preset'),
       ]
     );
     logEvent({ actor: request.account.email, action: 'fax.queued', subject: to.e164, ip: request.ip });
@@ -858,7 +862,7 @@ export default async function workspaceRoutes(app) {
     // A queued fax is still a draft: the compose form stays editable until the
     // switch picks it up, so a wrong digit costs a correction rather than a
     // whole document. Anything already on the wire is history and is not.
-    const edits = ['to', 'subject', 'body', 'pages'].filter((field) => body[field] !== undefined);
+    const edits = ['to', 'subject', 'body', 'pages', 'preset'].filter((field) => body[field] !== undefined);
     if (edits.length) {
       if (row.direction !== 'outbound' || row.status !== 'queued') {
         throw conflict('Only a queued outbound fax can be edited');
@@ -875,6 +879,9 @@ export default async function workspaceRoutes(app) {
       }
       if (body.pages !== undefined) {
         patch.pages = v.integer(body.pages, { name: 'pages', min: 1, max: 500, required: false, fallback: 1 });
+      }
+      if (body.preset !== undefined) {
+        patch.preset = v.oneOf(String(body.preset), Object.keys(FAX_PRESETS), 'preset');
       }
       // Older queued rows were written with no sender at all; saving one now
       // gives it the number this account sends from.
@@ -947,6 +954,116 @@ export default async function workspaceRoutes(app) {
       return { error: { code: 'fax_not_sent', message: result.error } };
     }
     return { fax: faxView(result.fax) };
+  });
+
+  /**
+   * Print a fax somewhere else.
+   *
+   * A received page is usually wanted on paper, and the console is not next to a
+   * printer. Forwarding sends the stored page on — to another fax machine as a
+   * new outbound transmission, or to an inbox as the same page in PDF — without
+   * downloading and re-uploading it, and without touching the original row.
+   */
+  app.post('/faxes/:id/forward', { preHandler: requireWrite }, async (request, reply) => {
+    const row = db_.get('SELECT * FROM faxes WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Fax not found');
+    const body = request.body || {};
+    const email = body.email ? v.email(body.email, { name: 'email' }) : '';
+    const to = body.to
+      ? resolveNumber(v.str(body.to, { name: 'to', max: 40 }), { source: 'platform' })
+      : null;
+    if (!email && !to) throw badRequest('Forward the fax to a fax number or an email address');
+    const source = row.attachment ? join(config.recordingsDir, row.attachment) : '';
+    if (!source || !existsSync(source)) {
+      throw badRequest('This fax has no stored page to forward — it was typed text with no document');
+    }
+    const origin =
+      row.direction === 'inbound'
+        ? `fax from ${num(row.from_e164) || 'an unknown number'}`
+        : `fax to ${num(row.to_e164) || 'an unknown number'}`;
+    const preset = normalizePreset(body.preset || row.preset);
+
+    if (to) {
+      // The same bytes as a new outbound row: sending is sendFax's job, so a
+      // forwarded page retries, fails and reports exactly like a composed one.
+      const ext = (extname(source) || '.tif').replace('.', '').toLowerCase() || 'tif';
+      const copy = `${newId('fax_fwd_')}.${ext}`;
+      writeFileSync(join(config.recordingsDir, copy), readFileSync(source));
+      const id = newId('fax_');
+      const sender = senderNumber(request.account);
+      db_.run(
+        `INSERT INTO faxes (id, direction, number_id, from_e164, to_e164, pages, status, subject, body, attachment, attachment_name, preset)
+         VALUES (?, 'outbound', ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)`,
+        [
+          id,
+          sender ? sender.id : to.id,
+          sender ? sender.e164 : '',
+          to.e164,
+          row.pages || 1,
+          v.str(body.subject, { name: 'subject', max: 120, required: false }) || `FW: ${origin}`,
+          `Forwarded ${origin} received ${row.at}`,
+          copy,
+          row.attachment_name || `${row.id}.tif`,
+          preset,
+        ]
+      );
+      const result = await sendFax(id, request.account.email);
+      logEvent({
+        actor: request.account.email,
+        action: 'fax.forwarded',
+        subject: to.e164,
+        detail: `to fax · ${origin}${result.ok ? '' : ` · ${result.error}`}`,
+        ip: request.ip,
+      });
+      if (!result.ok) {
+        reply.status(result.statusCode || 400);
+        return { error: { code: 'fax_not_sent', message: result.error }, fax: faxView(db_.get('SELECT * FROM faxes WHERE id = ?', [id])) };
+      }
+      reply.status(201);
+      return { fax: faxView(result.fax), sentTo: to.e164 };
+    }
+
+    // Email goes out as a PDF: tiff2pdf copies the received page's compressed
+    // image data instead of re-rendering it, so what arrives is the fax.
+    let pdf = source;
+    if (/\.tiff?$/i.test(source)) {
+      pdf = join(config.recordingsDir, `${row.id}-forward.pdf`);
+      const converted = tiffToPdf(source, pdf);
+      if (!converted.ok) {
+        throw badRequest(`The received page could not be turned into a PDF: ${converted.error}`);
+      }
+    }
+    const delivery = await sendEmail({
+      to: email,
+      subject: v.str(body.subject, { name: 'subject', max: 120, required: false }) || `FW: ${origin}`,
+      text:
+        v.str(body.note, { name: 'note', max: 2000, required: false }) ||
+        `Attached is the ${origin}, ${row.pages || 1} page(s), received ${row.at}.`,
+      attachments: [
+        {
+          filename: `${row.id}.pdf`,
+          contentType: 'application/pdf',
+          content: readFileSync(pdf),
+        },
+      ],
+    });
+    logEvent({
+      actor: request.account.email,
+      action: 'fax.emailed',
+      subject: email,
+      detail: `${origin}${delivery.delivered ? ` · sent via ${delivery.provider}` : ` · failed: ${delivery.error}`}`,
+      ip: request.ip,
+    });
+    if (!delivery.delivered) {
+      reply.status(502);
+      return {
+        error: {
+          code: 'email_not_sent',
+          message: delivery.error === 'email_not_configured' ? 'No mail provider is configured for this deployment' : delivery.error,
+        },
+      };
+    }
+    return { ok: true, emailed: email, provider: delivery.provider };
   });
 
   /** What the fax engine can actually do on this install. */

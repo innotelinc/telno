@@ -67,6 +67,8 @@ const numberView = (row, extra = {}) => {
   // How a call to this number is answered: voice, straight to the fax machine,
   // or voice with T.38 detection handing a fax call over mid-ring.
   faxMode: row.fax_mode || 'voice',
+  // The raster a fax line sends with unless the operator says otherwise.
+  faxPreset: row.fax_preset || 'letter',
   // A number is "in use" when an agent answers it. An extension on the same
   // line is a person, not an agent, and is shown separately.
   voiceAgent,
@@ -291,6 +293,8 @@ export default async function registryRoutes(app) {
     // 'fax' answers as a machine, 'auto' answers voice and takes a T.38 call
     // over when the far end turns out to be one.
     if (body.faxMode !== undefined) patch.fax_mode = v.oneOf(body.faxMode, ['voice', 'fax', 'auto'], 'faxMode');
+    // Text, photo or mixed: what this line sends when nobody chooses.
+    if (body.faxPreset !== undefined) patch.fax_preset = v.oneOf(body.faxPreset, ['letter', 'photo', 'mixed'], 'faxPreset');
     if (body.trust !== undefined) patch.trust_score = v.integer(body.trust, { name: 'trust', min: 0, max: 100 });
     // Handing a number to a customer, or taking it back: by account email, like
     // every other assignment in the console, and '' releases it.

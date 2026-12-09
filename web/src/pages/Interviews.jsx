@@ -444,6 +444,7 @@ export default function Interviews() {
             setEmailNote('');
           }}
           wide
+          fill
           footer={
             <>
               <Button variant="ghost" onClick={() => setSelected(null)}>Close</Button>
@@ -489,7 +490,8 @@ export default function Interviews() {
             </>
           }
         >
-          <div className="stack" style={{ gap: 16 }}>
+          <div className="interview-report">
+            <div className="ir-main">
             {emailOpen ? (
               <div className="panel" style={{ padding: 14 }}>
                 <p className="tiny dim" style={{ margin: '0 0 8px', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
@@ -556,7 +558,7 @@ export default function Interviews() {
             {selected.summary ? <p className="muted" style={{ margin: 0 }}>{selected.summary}</p> : null}
 
             {selected.recordingUrl ? (
-              <div>
+              <div className="ir-replay">
                 <h3 className="tiny dim" style={{ textTransform: 'uppercase', letterSpacing: '0.06em', margin: '0 0 6px' }}>
                   Replay
                 </h3>
@@ -600,6 +602,8 @@ export default function Interviews() {
               </div>
             ) : null}
 
+            </div>
+            <div className="ir-side">
             {selected.dimensions.length ? (
               <div>
                 <h3 className="tiny dim" style={{ textTransform: 'uppercase', letterSpacing: '0.06em', margin: '0 0 6px' }}>
@@ -661,7 +665,6 @@ export default function Interviews() {
                   className="tiny mono"
                   style={{
                     margin: 0,
-                    maxHeight: 320,
                     overflow: 'auto',
                     whiteSpace: 'pre-wrap',
                     background: 'var(--surface-2, rgba(0,0,0,0.04))',
@@ -673,6 +676,7 @@ export default function Interviews() {
                 </pre>
               </div>
             ) : null}
+            </div>
           </div>
         </Modal>
       ) : null}

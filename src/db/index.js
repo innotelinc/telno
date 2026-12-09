@@ -278,6 +278,10 @@ function migrate(db) {
     // touching what a customer wrote.
     ['extensions', 'greeting_unavail_custom', 'INTEGER NOT NULL DEFAULT 0'],
     ['extensions', 'greeting_busy_custom', 'INTEGER NOT NULL DEFAULT 0'],
+    // How a fax page is rendered before it is transmitted, and the default a
+    // fax line sends with. Existing rows get the text preset.
+    ['faxes', 'preset', "TEXT NOT NULL DEFAULT 'letter'"],
+    ['numbers', 'fax_preset', "TEXT NOT NULL DEFAULT 'letter'"],
   ];
   for (const [table, column, type] of additions) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((existing) => existing.name === column)) {

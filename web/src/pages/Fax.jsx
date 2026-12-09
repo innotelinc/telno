@@ -17,7 +17,18 @@ import {
 
 const TONE = { received: 'success', sent: 'success', queued: 'warning', sending: 'warning', failed: 'danger' };
 
-const BLANK = { to: '', subject: '', pages: 1, body: '' };
+const BLANK = { to: '', subject: '', pages: 1, body: '', preset: 'letter' };
+
+/**
+ * How the page is rasterised. A fax cannot carry 600 dpi — T.30's finest mode is
+ * superfine, 204x391 — so that is what the text preset sends, and it is the
+ * sharpest a fax machine can receive.
+ */
+const PRESETS = [
+  { value: 'letter', label: 'Letter · text', note: 'Superfine 204x391 — the sharpest text a fax machine accepts.' },
+  { value: 'photo', label: 'Photo', note: 'Standard 204x196 with halftoning, for a picture.' },
+  { value: 'mixed', label: 'Mixed', note: 'Superfine plus halftoning — text stays legible next to images.' },
+];
 
 /**
  * The document, on screen, before anyone downloads it. PDFs and images render
@@ -64,6 +75,9 @@ export default function Fax({ embedded = false }) {
   const [form, setForm] = useState(BLANK);
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [forward, setForward] = useState(null);
+  const [forwardForm, setForwardForm] = useState({ mode: 'fax', to: '', email: '', note: '', preset: 'letter' });
+  const [forwarding, setForwarding] = useState(false);
   const fileInput = useRef(null);
 
   const load = async () => {
@@ -108,7 +122,13 @@ export default function Fax({ embedded = false }) {
   /** A queued fax is still a draft, so its fields can be corrected in place. */
   const edit = (fax) => {
     setEditing(fax);
-    setForm({ to: fax.to || '', subject: fax.subject || '', pages: fax.pages || 1, body: fax.body || '' });
+    setForm({
+      to: fax.to || '',
+      subject: fax.subject || '',
+      pages: fax.pages || 1,
+      body: fax.body || '',
+      preset: fax.preset || 'letter',
+    });
     setFile(null);
     setOpen(true);
   };
@@ -121,6 +141,7 @@ export default function Fax({ embedded = false }) {
         subject: form.subject,
         pages: form.pages,
         body: form.body,
+        preset: form.preset,
         document: file?.name || '',
       };
       if (editing) {
@@ -129,6 +150,7 @@ export default function Fax({ embedded = false }) {
           subject: payload.subject,
           pages: payload.pages,
           body: payload.body,
+          preset: payload.preset,
         });
         if (file) {
           await api.putFile(`/faxes/${editing.id}/attachment`, file);
@@ -212,6 +234,42 @@ export default function Fax({ embedded = false }) {
     }
   };
 
+  /**
+   * Print it somewhere else: the stored page goes to another fax machine, or to
+   * a mailbox as the same page in PDF. Nothing is downloaded and re-uploaded.
+   */
+  const openForward = (fax) => {
+    setForward(fax);
+    setForwardForm({
+      mode: 'fax',
+      to: '',
+      email: '',
+      note: '',
+      preset: fax.preset || 'letter',
+    });
+  };
+
+  const forwardFax = async () => {
+    if (!forward) return;
+    const payload = { preset: forwardForm.preset, note: forwardForm.note };
+    if (forwardForm.mode === 'fax') payload.to = forwardForm.to;
+    else payload.email = forwardForm.email;
+    setForwarding(true);
+    try {
+      const data = await api.post(`/faxes/${forward.id}/forward`, payload);
+      toast.success(
+        forwardForm.mode === 'fax' ? 'Forwarding to a fax machine' : 'Fax emailed',
+        forwardForm.mode === 'fax' ? `The switch is dialling ${data.sentTo}.` : `Sent to ${forwardForm.email}.`
+      );
+      setForward(null);
+      load();
+    } catch (err) {
+      toast.error('Could not forward the fax', err.message);
+    } finally {
+      setForwarding(false);
+    }
+  };
+
   /** Which numbers answer as a fax machine. */
   const setFaxMode = async (number, faxMode) => {
     try {
@@ -220,6 +278,17 @@ export default function Fax({ embedded = false }) {
       toast.success(`Fax routing: ${faxMode}`, 'The dialplan was regenerated for this number.');
     } catch (err) {
       toast.error('Could not change fax routing', err.message);
+    }
+  };
+
+  /** What this line sends with when nobody picks a preset per fax. */
+  const setFaxPreset = async (number, faxPreset) => {
+    try {
+      const data = await api.patch(`/numbers/${number.id}`, { faxPreset });
+      setNumbers((list) => list.map((item) => (item.id === number.id ? data.number : item)));
+      toast.success(`Fax preset: ${faxPreset}`);
+    } catch (err) {
+      toast.error('Could not change the fax preset', err.message);
     }
   };
 
@@ -295,6 +364,17 @@ export default function Fax({ embedded = false }) {
                     <option value="voice">Voice</option>
                     <option value="fax">Fax machine</option>
                     <option value="auto">Voice, then fax if unanswered</option>
+                  </select>
+                  <select
+                    className="select"
+                    style={{ width: 130 }}
+                    value={number.faxPreset || 'letter'}
+                    aria-label={`Fax preset for ${number.e164}`}
+                    onChange={(event) => setFaxPreset(number, event.target.value)}
+                  >
+                    {PRESETS.map((preset) => (
+                      <option key={preset.value} value={preset.value}>{preset.label}</option>
+                    ))}
                   </select>
                 </div>
               ))}
@@ -389,6 +469,11 @@ export default function Fax({ embedded = false }) {
                         {fax.attachmentUrl ? (
                           <Button size="sm" variant="ghost" onClick={() => setPreview(fax)}>View</Button>
                         ) : null}
+                        {fax.attachmentUrl ? (
+                          <Button size="sm" variant="ghost" icon="printer" onClick={() => openForward(fax)}>
+                            Forward
+                          </Button>
+                        ) : null}
                         <Button size="sm" variant="ghost" loading={busy === `a${fax.id}`} onClick={() => archive(fax, !fax.archived)}>
                           {fax.archived ? 'Restore' : 'Archive'}
                         </Button>
@@ -468,6 +553,19 @@ export default function Fax({ embedded = false }) {
                 onChange={(e) => setForm({ ...form, pages: Number(e.target.value) })}
               />
             </div>
+            <div className="field">
+              <span className="field-label">Preset</span>
+              <select
+                className="select"
+                value={form.preset}
+                onChange={(e) => setForm({ ...form, preset: e.target.value })}
+              >
+                {PRESETS.map((preset) => (
+                  <option key={preset.value} value={preset.value}>{preset.label}</option>
+                ))}
+              </select>
+              <span className="tiny dim">{PRESETS.find((preset) => preset.value === form.preset)?.note}</span>
+            </div>
           </div>
         </Modal>
       ) : null}
@@ -485,6 +583,91 @@ export default function Fax({ embedded = false }) {
           }
         >
           <FaxPreview fax={preview} />
+        </Modal>
+      ) : null}
+
+      {forward ? (
+        <Modal
+          title="Send this fax somewhere else"
+          subtitle={`${forward.direction === 'inbound' ? `From ${forward.from || 'an unknown number'}` : `To ${forward.to || 'an unknown number'}`} · ${forward.pages} page${forward.pages === 1 ? '' : 's'}`}
+          onClose={() => setForward(null)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setForward(null)}>Cancel</Button>
+              <Button
+                variant="primary"
+                icon={forwardForm.mode === 'fax' ? 'printer' : 'mail'}
+                loading={forwarding}
+                disabled={forwardForm.mode === 'fax' ? !forwardForm.to.trim() : !forwardForm.email.trim()}
+                onClick={forwardFax}
+              >
+                {forwardForm.mode === 'fax' ? 'Send to a fax machine' : 'Email the PDF'}
+              </Button>
+            </>
+          }
+        >
+          <div className="stack">
+            <div className="row wrap" style={{ gap: 6 }}>
+              <Button
+                size="sm"
+                variant={forwardForm.mode === 'fax' ? 'secondary' : 'ghost'}
+                icon="printer"
+                onClick={() => setForwardForm({ ...forwardForm, mode: 'fax' })}
+              >
+                To a fax machine
+              </Button>
+              <Button
+                size="sm"
+                variant={forwardForm.mode === 'email' ? 'secondary' : 'ghost'}
+                icon="mail"
+                onClick={() => setForwardForm({ ...forwardForm, mode: 'email' })}
+              >
+                To an email address
+              </Button>
+            </div>
+            {forwardForm.mode === 'fax' ? (
+              <>
+                <Input
+                  label="Fax number"
+                  value={forwardForm.to}
+                  onChange={(e) => setForwardForm({ ...forwardForm, to: e.target.value })}
+                  placeholder="+1 413 555 0111"
+                  hint="Any number that answers as a fax machine."
+                />
+                <div className="field">
+                  <span className="field-label">Preset</span>
+                  <select
+                    className="select"
+                    value={forwardForm.preset}
+                    onChange={(e) => setForwardForm({ ...forwardForm, preset: e.target.value })}
+                  >
+                    {PRESETS.map((preset) => (
+                      <option key={preset.value} value={preset.value}>{preset.label}</option>
+                    ))}
+                  </select>
+                  <span className="tiny dim">
+                    {PRESETS.find((preset) => preset.value === forwardForm.preset)?.note}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <Input
+                label="Email"
+                type="email"
+                value={forwardForm.email}
+                onChange={(e) => setForwardForm({ ...forwardForm, email: e.target.value })}
+                placeholder="office@example.com"
+                hint="The page goes out as a PDF attachment — nothing to print locally."
+              />
+            )}
+            <Textarea
+              label="Note (optional)"
+              rows={3}
+              value={forwardForm.note}
+              onChange={(e) => setForwardForm({ ...forwardForm, note: e.target.value })}
+              placeholder="Why this is being forwarded."
+            />
+          </div>
         </Modal>
       ) : null}
     </>
