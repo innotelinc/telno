@@ -11,13 +11,13 @@ import {
   normalizeIp,
   normalizeMac,
 } from '../lib/devices.js';
-import { formatNumber } from '../lib/e164.js';
+import { formatNumber, normalizeNumber } from '../lib/e164.js';
 import { resolveNumber } from '../lib/registry.js';
 import { isOptedOut } from '../lib/sms-optout.js';
-import { badRequest, conflict, notFound } from '../lib/errors.js';
+import { badRequest, conflict, HttpError, notFound } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
 import { telephonyStatus } from '../telephony/index.js';
-import { activeChannel, channelStatus, deliverNotice, sendEmail } from '../lib/channels.js';
+import { activeChannel, channelStatus, deliverNotice, sendEmail, sendSms } from '../lib/channels.js';
 import { invoiceEmail } from '../lib/mail.js';
 import {
   payUrlForInvoice,
@@ -35,7 +35,7 @@ import { mediaPath, MEDIA_TYPES } from '../lib/media.js';
 import { transcribe } from '../lib/ai.js';
 import { FAX_PRESETS, faxStatus, normalizePreset, sendFax, tiffToPdf } from '../lib/fax.js';
 import { presets } from '../lib/presets.js';
-import { dograhConnection, listWorkflows } from '../lib/dograh.js';
+import { dograhConnection, listTools, listWorkflows, syncVoiceAgent } from '../lib/dograh.js';
 import { voiceDraft, workflowDraft } from '../lib/generators.js';
 import {
   addItem,
@@ -143,6 +143,9 @@ const voiceView = (row) => ({
   avgHandlingSec: row.avg_handling_sec,
   numberId: row.number_id,
   number: num(row.e164),
+  // The workflow a push created in the Voice Agent GUI, so the screen can say
+  // "sent" rather than offering to send the same persona twice.
+  dograhWorkflowId: row.dograh_workflow_id || null,
   updatedAt: row.updated_at,
 });
 
@@ -429,6 +432,22 @@ export default async function workspaceRoutes(app) {
     }
   });
 
+  /**
+   * The tools an agent may call, as the GUI holds them.
+   *
+   * Read-only and best effort: the page that shows them also has to work when
+   * Dograh is down, so an outage is reported in the payload instead of thrown.
+   */
+  app.get('/voice/tools', async () => {
+    const connection = dograhConnection();
+    if (!connection.configured) return { configured: false, items: [], error: '' };
+    try {
+      return { configured: true, items: await listTools(connection), error: '' };
+    } catch (err) {
+      return { configured: true, items: [], error: err.message };
+    }
+  });
+
   app.post('/voice/agents', { preHandler: requireWrite }, async (request, reply) => {
     const body = request.body || {};
     const name = v.str(body.name, { name: 'name', max: 80 });
@@ -487,11 +506,64 @@ export default async function workspaceRoutes(app) {
       ]
     );
     logEvent({ actor: request.account.email, action: 'voice.agent_generated', subject: name, ip: request.ip });
+    // Generated here, runnable there: the draft is pushed to the Voice Agent GUI
+    // as soon as it exists, with the Telno tools attached. A GUI that is down
+    // leaves the draft intact and says so — generating a persona must not fail
+    // because another service is having a bad afternoon.
+    let workflow = null;
+    let workflowError = '';
+    if (dograhConnection().configured) {
+      try {
+        const row = db_.get('SELECT * FROM voice_agents WHERE id = ?', [id]);
+        workflow = await syncVoiceAgent(row, null);
+        db_.run('UPDATE voice_agents SET dograh_workflow_id = ?, updated_at = ? WHERE id = ?', [
+          workflow.workflowId,
+          now(),
+          id,
+        ]);
+      } catch (err) {
+        workflowError = err.message;
+      }
+    }
     reply.status(201);
     return {
       agent: voiceView(
         db_.get('SELECT a.*, n.e164 FROM voice_agents a LEFT JOIN numbers n ON n.id = a.number_id WHERE a.id = ?', [id])
       ),
+      workflow,
+      workflowError,
+    };
+  });
+
+  /**
+   * Send one persona to the Voice Agent GUI.
+   *
+   * Re-pushing updates the same workflow, so an agent that already has a UUID
+   * keeps it — a campaign or a report pointing at that run keeps working. The
+   * DID is attached as the workflow's inbound number when the persona has one.
+   */
+  app.post('/voice/agents/:id/push', { preHandler: requireWrite }, async (request) => {
+    const row = db_.get('SELECT * FROM voice_agents WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Voice agent not found');
+    const number = row.number_id ? db_.get('SELECT * FROM numbers WHERE id = ?', [row.number_id]) : null;
+    const workflow = await syncVoiceAgent(row, number);
+    db_.run('UPDATE voice_agents SET dograh_workflow_id = ?, updated_at = ? WHERE id = ?', [
+      workflow.workflowId,
+      now(),
+      row.id,
+    ]);
+    logEvent({
+      actor: request.account.email,
+      action: 'voice.agent_pushed',
+      subject: row.name,
+      detail: `workflow ${workflow.workflowId}${workflow.address ? ` on ${workflow.address}` : ''}`,
+      ip: request.ip,
+    });
+    return {
+      agent: voiceView(
+        db_.get('SELECT a.*, n.e164 FROM voice_agents a LEFT JOIN numbers n ON n.id = a.number_id WHERE a.id = ?', [row.id])
+      ),
+      workflow,
     };
   });
 
@@ -1146,30 +1218,56 @@ export default async function workspaceRoutes(app) {
     // Text messages are an SMS-shaped channel, so they report the SMS provider;
     // the mail provider is not what would carry them.
     const provider = activeChannel(channel === 'sms' || channel === 'mms' ? 'sms' : 'email');
+    const text = v.str(body.body, { name: 'body', min: 1, max: 1600 });
+    // Which of our lines the text leaves from. A customer with one number gets
+    // it for free; an operator can name another by id or in E.164.
+    const fromNumber = (() => {
+      if (!body.from) return null;
+      const parsed = normalizeNumber(String(body.from));
+      if (!parsed.ok) throw badRequest('from is not a usable number');
+      const row = db_.get('SELECT * FROM numbers WHERE e164 = ?', [parsed.e164]);
+      if (!row) throw badRequest(`${parsed.e164} is not a number on this platform`);
+      return row;
+    })();
     const id = newId('msg_');
     db_.run(
       `INSERT INTO messages (id, channel, direction, number_id, from_e164, to_e164, body, status)
-       VALUES (?, ?, 'outbound', ?, '', ?, ?, ?)`,
+       VALUES (?, ?, 'outbound', ?, ?, ?, ?, ?)`,
       [
         id,
         channel,
-        to.id,
+        fromNumber?.id || to.id,
+        fromNumber?.e164 || '',
         to.e164,
-        v.str(body.body, { name: 'body', min: 1, max: 1600 }),
-        // Nothing is claimed as delivered: an SMS only leaves the queue when a
-        // provider is configured for it.
+        text,
+        // A text is queued only while nothing can carry it; when a provider is
+        // configured the send happens below and the status is the truth.
         channel === 'web' ? 'sent' : 'queued',
       ]
     );
+    let sent = null;
+    if (channel !== 'web' && provider.name !== 'console') {
+      sent = await sendSms({ to: to.e164, body: text, from: fromNumber?.e164 || '' });
+      db_.run('UPDATE messages SET status = ?, provider_id = ? WHERE id = ?', [
+        sent.delivered ? 'sent' : 'failed',
+        sent.id || null,
+        id,
+      ]);
+    }
     logEvent({
       actor: request.account.email,
-      action: 'message.queued',
+      action: sent?.delivered ? 'message.sent' : sent ? 'message.failed' : 'message.queued',
       subject: to.e164,
-      detail: `${channel} via ${provider.name}`,
+      detail: `${channel} via ${provider.name}${sent?.from ? ` from ${sent.from}` : ''}${sent && !sent.delivered ? `: ${sent.error}` : ''}`,
       ip: request.ip,
     });
+    if (sent && !sent.delivered) {
+      // The row is kept as failed on purpose: a text that never left is a fact
+      // the operator has to see, not an error that disappears with the toast.
+      throw new HttpError(502, 'sms_not_sent', sent.error || 'The carrier did not accept the text', { id });
+    }
     reply.status(201);
-    return { message: messageView(db_.get('SELECT * FROM messages WHERE id = ?', [id])), provider: provider.name };
+    return { message: messageView(db_.get('SELECT * FROM messages WHERE id = ?', [id])), provider: provider.name, from: sent?.from || fromNumber?.e164 || '' };
   });
 
   app.patch('/messages/:id', { preHandler: requireWrite }, async (request) => {

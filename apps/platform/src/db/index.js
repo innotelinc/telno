@@ -286,6 +286,9 @@ function migrate(db) {
     // text arriving over SIP and over the carrier's callback — or a callback the
     // carrier retried — is one row rather than two unread messages.
     ['messages', 'provider_id', 'TEXT'],
+    // The workflow a persona became in the Voice Agent GUI. Stored so a re-push
+    // updates that workflow instead of creating a second one with the same name.
+    ['voice_agents', 'dograh_workflow_id', 'INTEGER'],
   ];
   for (const [table, column, type] of additions) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((existing) => existing.name === column)) {

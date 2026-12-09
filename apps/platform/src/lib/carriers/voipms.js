@@ -359,6 +359,21 @@ export async function releaseNumber(e164, { comment = 'Released from the Telno c
   return { did, raw: body };
 }
 
+/**
+ * A flag as the provider writes it.
+ *
+ * VoIP.ms answers `sms_available` as the number 1 and `sms_enabled` as the
+ * string "1" on the same record, so comparing either against one literal type
+ * reads a working DID as broken. That mistake refused every send with "VoIP.ms
+ * reports SMS is not available" while the portal showed SMS on.
+ */
+const flagOn = (value) => {
+  if (value === true) return true;
+  if (value === false || value === null || value === undefined) return false;
+  const text = String(value).trim().toLowerCase();
+  return text === '1' || text === 'true' || text === 'yes' || text === 'on';
+};
+
 /** A single DID as the provider holds it: billing mode, renewal date, SMS. */
 export function didView(entry) {
   if (!entry || typeof entry !== 'object') return null;
@@ -371,8 +386,8 @@ export function didView(entry) {
     billingType,
     billing: billingType === 1 ? 'per-minute' : billingType === 2 ? 'flat' : 'unknown',
     nextBillingAt: String(entry.next_billing || '').trim() || null,
-    smsEnabled: entry.sms_enabled === true || entry.sms_enabled === '1',
-    smsAvailable: entry.sms_available === true || entry.sms_available === '1',
+    smsEnabled: flagOn(entry.sms_enabled),
+    smsAvailable: flagOn(entry.sms_available),
     pop: entry.pop ?? null,
   };
 }

@@ -758,3 +758,167 @@ export async function testInterviewAgent(agent, number, connection = dograhConne
 
   return { ok: checks.every((check) => check.ok), checks };
 }
+
+/**
+ * The tools Dograh holds for this organization.
+ *
+ * A tool is a typed action a workflow node may call — take a message, book a
+ * callback, email the caller, hand the call to a person. They live in Dograh
+ * rather than here because the agent runtime is what invokes them, and the
+ * platform's job is only to say which ones an agent may use.
+ */
+export async function listTools(connection = dograhConnection()) {
+  assertDograhConfigured(connection);
+  const payload = await request(connection, '/tools/');
+  const rows = Array.isArray(payload) ? payload : [];
+  return rows
+    .filter((row) => String(row.status || 'active') === 'active')
+    .map((row) => ({
+      uuid: String(row.tool_uuid || ''),
+      name: String(row.name || ''),
+      description: String(row.description || ''),
+      category: String(row.category || ''),
+    }))
+    .filter((row) => row.uuid && row.category !== 'end_call');
+}
+
+/**
+ * A persona this platform describes, as a workflow Dograh can run.
+ *
+ * The interview builder has its own script; a voice agent is the general case —
+ * a greeting, one prompt that holds the whole brief, and a polite close. The
+ * tools are attached to both conversational nodes so the agent can take a
+ * message or hand the call over wherever it happens to be in the conversation,
+ * which is what makes the Telno tools reachable from the live agent rather than
+ * only from a hand-drawn workflow.
+ */
+export function buildVoiceDefinition(agent, toolUuids = []) {
+  const name = String(agent.name || 'Voice agent').trim();
+  const greeting =
+    String(agent.greeting || '').trim() || `Thank you for calling. How can I help you today?`;
+  const prompt =
+    String(agent.prompt || '').trim() ||
+    'Answer the caller, find out what they need, and take a clear message with a name, a number and the reason for the call if you cannot help directly.';
+  const tools = Array.isArray(toolUuids) ? toolUuids.filter(Boolean) : [];
+  const node = (id, type, x, data) => ({ id, type, position: { x, y: 0 }, data });
+  return {
+    nodes: [
+      node('start', 'startCall', 0, {
+        name: 'Greeting',
+        greeting,
+        greeting_type: 'text',
+        prompt: greeting,
+        allow_greeting_interrupt: true,
+        greeting_interrupt_min_words: 1,
+        tool_uuids: tools,
+      }),
+      node('agent', 'agentNode', 320, {
+        name,
+        prompt,
+        tool_uuids: tools,
+      }),
+      node('end', 'endCall', 640, {
+        name: 'Close',
+        prompt: 'Thank the caller briefly and end the call.',
+      }),
+    ],
+    edges: [
+      {
+        id: 'start-agent',
+        source: 'start',
+        target: 'agent',
+        data: { label: 'call answered', condition: 'always' },
+      },
+      {
+        id: 'agent-end',
+        source: 'agent',
+        target: 'end',
+        data: { label: 'conversation complete', condition: 'the conversation is complete' },
+      },
+    ],
+  };
+}
+
+/**
+ * Create or update one voice persona in Dograh, with the Telno tools on it.
+ *
+ * Re-pushing writes the workflow a previous push created, so the UUID a report
+ * or a campaign already knows does not change. Attaching the DID is best effort:
+ * an agent can exist in the GUI before a number is chosen, and an install with
+ * no ARI telephony configuration should still be able to draft one.
+ */
+export async function syncVoiceAgent(agent, number, connection = dograhConnection()) {
+  assertDograhConfigured(connection);
+  const tools = await listTools(connection).catch(() => []);
+  const definition = buildVoiceDefinition(agent, tools.map((tool) => tool.uuid));
+  const recording = !!(agent.record_inbound || agent.record_outbound);
+  const body = {
+    name: agent.name,
+    workflow_definition: definition,
+    workflow_configurations: { call_recording: recording, max_call_duration: 1200 },
+  };
+
+  let workflowId = agent.dograh_workflow_id ? Number(agent.dograh_workflow_id) : null;
+  let workflowUuid = '';
+  if (workflowId) {
+    const updated = await request(connection, `/workflow/${workflowId}`, { method: 'PUT', body });
+    workflowUuid = updated?.workflow_uuid || '';
+  } else {
+    const created = await request(connection, '/workflow/create/definition', {
+      method: 'POST',
+      body: { name: agent.name, workflow_definition: definition },
+    });
+    workflowId = Number(created?.id);
+    workflowUuid = created?.workflow_uuid || '';
+    if (!workflowId) {
+      throw new HttpError(502, 'dograh_error', 'Dograh created the workflow without returning an id');
+    }
+    const updated = await request(connection, `/workflow/${workflowId}`, { method: 'PUT', body });
+    workflowUuid = updated?.workflow_uuid || workflowUuid;
+  }
+
+  let published = true;
+  let publishNote = '';
+  try {
+    await request(connection, `/workflow/${workflowId}/publish`, { method: 'POST', body: {} });
+  } catch (err) {
+    if (/no draft|already published|nothing to publish/i.test(err.message)) {
+      publishNote = 'already published';
+    } else {
+      published = false;
+      publishNote = err.message;
+    }
+  }
+
+  // The number is optional here on purpose: a persona can be built and pushed
+  // before it has a DID, and the switch's telephony configuration may not exist
+  // yet on a fresh install. A failure to attach is reported, never thrown.
+  let phoneNumberId = null;
+  let address = '';
+  let attachNote = '';
+  if (number?.e164) {
+    try {
+      const telephony = await resolveTelephonyConfig(connection);
+      const phone = await upsertPhoneNumber(connection, telephony.id, {
+        address: String(number.e164).trim(),
+        workflowId,
+        label: `Voice agent — ${agent.name}`,
+      });
+      phoneNumberId = phone.id;
+      address = phone.address || number.e164;
+    } catch (err) {
+      attachNote = err.message;
+    }
+  }
+
+  return {
+    workflowId,
+    workflowUuid,
+    published,
+    publishNote,
+    toolCount: tools.length,
+    phoneNumberId,
+    address,
+    attachNote,
+  };
+}

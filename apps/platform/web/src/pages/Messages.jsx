@@ -27,7 +27,7 @@ const CHANNEL_TAG = {
   mms: { label: 'MMS', tone: 'warning' },
   web: { label: 'Web', tone: 'neutral' },
 };
-const BLANK = { channel: 'sms', to: '', body: '' };
+const BLANK = { channel: 'sms', to: '', from: '', body: '' };
 const BLANK_SECURE = { to: '', body: '' };
 
 /**
@@ -86,6 +86,9 @@ function CarrierMessages({ toast }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState('');
   const [form, setForm] = useState(BLANK);
+  // Which of our numbers a text leaves from. A line usually has one, so the
+  // field is only a choice when the account holds more than one DID.
+  const [fromNumbers, setFromNumbers] = useState([]);
 
   const load = async () => {
     try {
@@ -103,6 +106,18 @@ function CarrierMessages({ toast }) {
       setSummary(data.summary);
       setOptouts(consent.items || []);
       setSmsHealth(sms);
+      api
+        .get('/numbers')
+        .then((numbers) =>
+          setFromNumbers(
+            (numbers.items || [])
+              .filter((number) => number.e164)
+              .map((number) => ({ value: number.e164, label: number.e164 }))
+          )
+        )
+        // A customer's own screen may not list the registry; sending still
+        // works from the line's default number.
+        .catch(() => setFromNumbers([]));
     } catch (err) {
       toast.error('Could not load messages', err.message);
     } finally {
@@ -124,11 +139,15 @@ function CarrierMessages({ toast }) {
       setOpen(false);
       setForm(BLANK);
       toast.success(
-        'Message queued',
-        data.provider === 'console' ? 'No SMS provider configured — it stays queued.' : `Handed to ${data.provider}.`
+        data.message?.status === 'sent' ? 'Text sent' : 'Message queued',
+        data.provider === 'console'
+          ? 'No SMS provider configured — it stays queued.'
+          : data.from
+            ? `Sent from ${data.from} through ${data.provider}.`
+            : `Handed to ${data.provider}.`
       );
     } catch (err) {
-      toast.error('Could not queue the message', err.message);
+      toast.error('Could not send the message', err.message);
     } finally {
       setBusy('');
     }
@@ -306,7 +325,7 @@ function CarrierMessages({ toast }) {
             <>
               <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
               <Button variant="primary" loading={busy === 'new'} disabled={!form.to.trim() || !form.body.trim()} onClick={send}>
-                Queue message
+                {form.channel === 'web' ? 'Post message' : 'Send text'}
               </Button>
             </>
           }
@@ -318,6 +337,14 @@ function CarrierMessages({ toast }) {
               <option value="web">Web</option>
             </Select>
             <Input label="To" value={form.to} onChange={(e) => setForm({ ...form, to: e.target.value })} placeholder="+1 415 555 0111" />
+            {form.channel !== 'web' && fromNumbers.length > 1 ? (
+              <Select label="From" value={form.from} onChange={(e) => setForm({ ...form, from: e.target.value })}>
+                <option value="">The platform's default texting number</option>
+                {fromNumbers.map((number) => (
+                  <option key={number.value} value={number.value}>{number.label}</option>
+                ))}
+              </Select>
+            ) : null}
             <Textarea
               label="Body"
               rows={4}

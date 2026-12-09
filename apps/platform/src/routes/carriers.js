@@ -9,6 +9,7 @@ import { syncNumberToListing } from '../lib/profile.js';
 import { applyAfterChange } from '../telephony/index.js';
 import * as voipms from '../lib/carriers/voipms.js';
 import { assignNumberBilling, releaseNumberBilling } from '../lib/number-lifecycle.js';
+import { lineForNewNumber } from '../lib/extensions.js';
 import { syncMailboxNumbers } from '../lib/mail-accounts.js';
 import {
   chargesForNumber,
@@ -270,6 +271,23 @@ export default async function carrierRoutes(app) {
       // Bought for a customer who already asked to be listed: the number they
       // now hold joins their directory entry instead of sitting unlisted.
       if (account) syncNumberToListing(row.id);
+      // Every customer number needs a line to answer it. The first one fills the
+      // line onboarding made; the next one is a line of its own, which is how a
+      // customer ends up with more than one extension.
+      const line = lineForNewNumber({
+        accountId: account?.id,
+        email: account?.email || '',
+        numberId: row.id,
+      });
+      if (line) {
+        logEvent({
+          actor,
+          action: 'provider.number_line_created',
+          subject: e164,
+          detail: JSON.stringify({ account: account?.email || '', extension: line.extension }),
+          ip: request.ip,
+        });
+      }
 
       logEvent({ actor, action: 'provider.number_ordered', subject: e164, detail: JSON.stringify({ account: account?.email || '', cost: row.monthly_cost_cents }), ip: request.ip });
       ordered.push({ ...numberCostView(row), charges: chargesForNumber(row.id, 3) });

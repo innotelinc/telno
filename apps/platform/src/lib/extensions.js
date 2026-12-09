@@ -198,6 +198,47 @@ export function insertExtension({
   return db_.get('SELECT * FROM extensions WHERE id = ?', [id]);
 }
 
+/**
+ * The line a newly bought number rings.
+ *
+ * A customer may hold more than one line, and buying a second number is how
+ * they get one: the new DID becomes that line's number instead of being bolted
+ * onto whichever extension happened to exist first. The first number on an
+ * account creates line one; every number after it creates the next line, named
+ * after the account so the console reads "Acme — line 2" rather than a bare
+ * extension.
+ */
+export function lineForNewNumber({ accountId, email = '', numberId = null, displayName = '' } = {}) {
+  if (!accountId) return null;
+  const lines = db_.all(
+    `SELECT e.id, e.display_name, e.number_id,
+            (SELECT COUNT(*) FROM extension_numbers en WHERE en.extension_id = e.id) AS extra
+       FROM extensions e
+      WHERE e.account_id = ?
+      ORDER BY e.extension`,
+    [accountId]
+  );
+  // Onboarding makes a line before a number is bought. That line is where the
+  // first number belongs; a second line is only made once one already answers
+  // something.
+  const empty = lines.length === 1 && !lines[0].number_id && !lines[0].extra ? lines[0] : null;
+  if (empty && numberId) {
+    db_.run('UPDATE extensions SET number_id = ?, updated_at = ? WHERE id = ?', [numberId, now(), empty.id]);
+    claimNumber(numberId, accountId);
+    return db_.get('SELECT * FROM extensions WHERE id = ?', [empty.id]);
+  }
+  const extension = suggestExtension();
+  if (!extension) return null;
+  const base = String(displayName || email || 'Line').trim() || 'Line';
+  return insertExtension({
+    extension,
+    displayName: lines.length ? `${base} — line ${lines.length + 1}`.slice(0, 80) : base.slice(0, 80),
+    email,
+    numberId,
+    accountId,
+  });
+}
+
 /** Look a line up the way an operator names it: by its extension number. */
 export const extensionByNumber = (extension) =>
   db_.get('SELECT * FROM extensions WHERE extension = ?', [String(extension ?? '').trim()]);

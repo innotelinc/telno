@@ -481,6 +481,10 @@ CREATE TABLE IF NOT EXISTS voice_agents (
   -- while a support line may only keep inbound.
   record_inbound   INTEGER NOT NULL DEFAULT 0,
   record_outbound  INTEGER NOT NULL DEFAULT 0,
+  -- The workflow this persona became in the Voice Agent GUI, once it is pushed
+  -- there. Kept so a second push updates that workflow rather than creating a
+  -- duplicate with the same name.
+  dograh_workflow_id INTEGER,
   calls_handled    INTEGER NOT NULL DEFAULT 0,
   avg_handling_sec INTEGER NOT NULL DEFAULT 0,
   created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),

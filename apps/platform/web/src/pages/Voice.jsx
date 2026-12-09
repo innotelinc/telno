@@ -61,6 +61,9 @@ export default function Voice() {
   // The GUI's half of the page, read live: the workflows a persona becomes.
   const [gui, setGui] = useState({ configured: true, items: [], error: '' });
   const [guiBusy, setGuiBusy] = useState(false);
+  // The actions a live agent may call in the GUI. They are read from the GUI so
+  // this page never claims a tool the runtime does not have.
+  const [tools, setTools] = useState({ configured: true, items: [], error: '' });
 
   const load = async () => {
     try {
@@ -77,11 +80,40 @@ export default function Voice() {
   const loadGui = async () => {
     setGuiBusy(true);
     try {
-      setGui(await api.get('/voice/workflows'));
+      const [workflows, catalogTools] = await Promise.all([
+        api.get('/voice/workflows'),
+        api.get('/voice/tools').catch((err) => ({ configured: true, items: [], error: err.message })),
+      ]);
+      setGui(workflows);
+      setTools(catalogTools);
     } catch (err) {
       setGui({ configured: true, items: [], error: err.message });
     } finally {
       setGuiBusy(false);
+    }
+  };
+
+  /** Send one persona to the GUI: the script becomes a runnable workflow. */
+  const push = async (agent) => {
+    setBusy(agent.id);
+    try {
+      const data = await api.post(`/voice/agents/${agent.id}/push`, {});
+      setItems((list) => list.map((item) => (item.id === agent.id ? data.agent : item)));
+      await loadGui();
+      toast.success(
+        `${agent.name} is in the Voice Agent GUI`,
+        [
+          `Workflow ${data.workflow.workflowId}`,
+          data.workflow.toolCount ? `${data.workflow.toolCount} tools attached` : 'no tools attached',
+          data.workflow.attachNote ? `number not attached: ${data.workflow.attachNote}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      );
+    } catch (err) {
+      toast.error('Could not send the agent to the GUI', err.message);
+    } finally {
+      setBusy('');
     }
   };
 
@@ -121,7 +153,13 @@ export default function Voice() {
       setGenOpen(false);
       setGenForm({ type: 'receptionist', business: '', tone: '' });
       await load();
-      toast.success('Draft generated', `${data.agent.name} is ready to edit, attach a number and activate.`);
+      await loadGui();
+      toast.success(
+        'Draft generated',
+        data.workflow
+          ? `${data.agent.name} is in the Voice Agent GUI as workflow ${data.workflow.workflowId}, with ${data.workflow.toolCount} tools. Attach a number and activate it.`
+          : `${data.agent.name} is ready to edit, attach a number and activate.${data.workflowError ? ` Not sent to the GUI: ${data.workflowError}` : ''}`
+      );
     } catch (err) {
       toast.error('Could not generate the agent', err.message);
     } finally {
@@ -241,6 +279,30 @@ export default function Voice() {
         keys are there, the number, script and recording policy are here.
       </p>
 
+      {tools.items.length ? (
+        <Card
+          title="Tools a live agent can call"
+          subtitle={`${tools.items.length} in the Voice Agent GUI · attached to every agent sent from this page`}
+          actions={
+            <Button size="sm" variant="ghost" icon="external" onClick={() => window.open(`${VOICE_GUI.replace('/workflow', '/tools')}`, '_blank', 'noopener')}>
+              Open tools
+            </Button>
+          }
+        >
+          <div className="row wrap" style={{ gap: 8 }}>
+            {tools.items.map((tool) => (
+              <Badge key={tool.uuid} tone="neutral">
+                {tool.name}
+              </Badge>
+            ))}
+          </div>
+          <p className="tiny dim" style={{ margin: '8px 0 0' }}>
+            A caller can leave a message, book a callback, ask for an email or be handed to a person — the same
+            actions the phone assistant uses, run by the workflow rather than by this console.
+          </p>
+        </Card>
+      ) : null}
+
       {gui.error ? (
         <Card
           title="In the Voice Agent GUI"
@@ -349,6 +411,15 @@ export default function Voice() {
                   )}
                   <Button size="sm" variant="ghost" icon="edit" onClick={() => openEditor(agent)}>
                     Edit
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon="sparkle"
+                    loading={busy === agent.id}
+                    onClick={() => push(agent)}
+                  >
+                    {agent.dograhWorkflowId ? 'Re-sync to GUI' : 'Send to GUI'}
                   </Button>
                   <Button
                     size="sm"

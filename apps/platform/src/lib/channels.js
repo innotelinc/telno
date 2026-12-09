@@ -109,12 +109,13 @@ const twilioChannel = {
  */
 const voipmsSmsChannel = {
   name: 'voipms',
-  async send({ channel, to, code, body }) {
+  async send({ channel, to, code, body, from }) {
     if (channel !== 'sms') return { delivered: false, provider: 'voipms', error: 'sms_only' };
     if (!voipmsConfigured()) return { delivered: false, provider: 'voipms', error: 'voipms_not_configured' };
     try {
       const result = await sendSmsMessage({
         to,
+        from,
         text:
           body ||
           `Your ${config.directory.canonical} verification code is ${code}. It expires in ${Math.round(
@@ -148,10 +149,10 @@ export const voipmsSmsReady = () => voipmsConfigured() && !!smsFrom().did;
  * One text, for a test send or a notice. Goes through whichever provider the
  * SMS channel resolves to, so a test proves the same path a code would take.
  */
-export async function sendSms({ to, body }) {
+export async function sendSms({ to, body, from = '' }) {
   const provider = providerFor('sms');
   try {
-    const result = await provider.send({ channel: 'sms', to, body });
+    const result = await provider.send({ channel: 'sms', to, body, from });
     return { ...result, provider: provider.name };
   } catch (err) {
     return { delivered: false, provider: provider.name, error: err.message };
