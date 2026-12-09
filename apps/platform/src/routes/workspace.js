@@ -1120,6 +1120,12 @@ export default async function workspaceRoutes(app) {
         received: count("SELECT COUNT(*) AS n FROM messages WHERE direction = 'inbound'"),
         failed: count("SELECT COUNT(*) AS n FROM messages WHERE status = 'failed'"),
         provider: activeChannel('sms').name,
+        // What actually arrived, split by carrier channel: a reply that never
+        // came is the one failure this list cannot show on its own.
+        inboundSms: count("SELECT COUNT(*) AS n FROM messages WHERE direction = 'inbound' AND channel = 'sms'"),
+        inboundMms: count("SELECT COUNT(*) AS n FROM messages WHERE direction = 'inbound' AND channel = 'mms'"),
+        lastReceived:
+          db_.get("SELECT sent_at FROM messages WHERE direction = 'inbound' ORDER BY sent_at DESC LIMIT 1")?.sent_at || '',
       },
     };
   });

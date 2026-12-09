@@ -76,6 +76,10 @@ export default function Messages({ embedded = false }) {
 function CarrierMessages({ toast }) {
   const [items, setItems] = useState([]);
   const [optouts, setOptouts] = useState([]);
+  // Whether the switch can accept a text at all. An empty list means nothing
+  // has arrived, which is not the same as nothing being able to arrive — this is
+  // what tells the two apart on the screen someone checks first.
+  const [smsHealth, setSmsHealth] = useState(null);
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [channel, setChannel] = useState('');
@@ -88,13 +92,17 @@ function CarrierMessages({ toast }) {
       // The list of numbers that said STOP is loaded beside the messages: a
       // text that cannot be queued is only explicable if the reason is on the
       // same page as the compose button.
-      const [data, consent] = await Promise.all([
+      const [data, consent, sms] = await Promise.all([
         api.get(`/messages${channel ? `?channel=${channel}` : ''}`),
         api.get('/sms/optouts').catch(() => ({ items: [] })),
+        // Staff only: a customer gets a 403 here and simply does not see the
+        // wiring report, which is an operator's business, not theirs.
+        api.get('/sms/health').catch(() => null),
       ]);
       setItems(data.items);
       setSummary(data.summary);
       setOptouts(consent.items || []);
+      setSmsHealth(sms);
     } catch (err) {
       toast.error('Could not load messages', err.message);
     } finally {
@@ -153,11 +161,32 @@ function CarrierMessages({ toast }) {
     }
   };
 
+  const missing = (smsHealth?.checks || []).filter((check) => !check.ok);
+
   return (
     <>
+      {smsHealth && smsHealth.ready === false ? (
+        <Card title="Texts cannot arrive yet" subtitle="The switch would drop a SIP text before it reached this list">
+          <ul className="tiny" style={{ margin: 0, paddingLeft: 18 }}>
+            {missing.map((check) => (
+              <li key={check.key}>
+                <strong>{check.label}</strong> — {check.detail}
+              </li>
+            ))}
+          </ul>
+          <p className="tiny dim" style={{ marginTop: 8 }}>
+            The same checks, with the callback URL, are on Health → Inbound texts.
+          </p>
+        </Card>
+      ) : null}
+
       <div className="grid stats">
         <Stat label="Outbound" value={summary?.sent ?? '—'} foot="Queued and sent" />
-        <Stat label="Inbound" value={summary?.received ?? '—'} foot="Replies received" />
+        <Stat
+          label="Inbound"
+          value={summary?.received ?? '—'}
+          foot={`${summary?.inboundSms ?? 0} SMS · ${summary?.inboundMms ?? 0} MMS arrived`}
+        />
         <Stat label="Failed" value={summary?.failed ?? '—'} foot="Provider rejected" tone={summary?.failed ? 'var(--danger)' : undefined} />
         <Stat label="Provider" value={summary?.provider ?? '—'} foot="Verification channel" />
       </div>
