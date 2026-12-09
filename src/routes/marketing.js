@@ -95,8 +95,14 @@ export default async function marketingRoutes(app) {
     const agents = db_
       .all('SELECT id, name, status, voice FROM voice_agents ORDER BY name')
       .map((row) => ({ id: row.id, name: row.name, status: row.status, voice: row.voice }));
+    // A fax line is a dialer choice nobody can answer, so it is not offered.
     const dialers = db_
-      .all('SELECT extension, display_name FROM extensions WHERE enabled = 1 ORDER BY extension')
+      .all(
+        `SELECT e.extension, e.display_name FROM extensions e
+           LEFT JOIN numbers n ON n.id = e.number_id
+          WHERE e.enabled = 1 AND COALESCE(n.fax_mode, 'voice') <> 'fax'
+          ORDER BY e.extension`
+      )
       .map((row) => ({ extension: row.extension, displayName: row.display_name }));
 
     const totals = campaigns.reduce(
