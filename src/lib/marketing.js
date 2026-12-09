@@ -180,6 +180,19 @@ export const contactView = (row) => {
   };
 };
 
+/* ------------------------------------------------------------------ lines -- */
+
+/**
+ * The line a campaign should ring when it does not name one.
+ *
+ * Extension order is not a good proxy for "somebody is there": a fax adaptor at
+ * 101 would win over a registered desk phone at 102 simply because it sorts
+ * first, and the click-to-call then rang nothing. Take the first line the switch
+ * can see and fall back to the old order when it cannot see any of them.
+ */
+export const pickDialer = (lines, isUp) =>
+  (lines.find((line) => isUp(line.extension)) || lines[0])?.extension || '';
+
 /* --------------------------------------------------------------- contacts -- */
 
 /**

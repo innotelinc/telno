@@ -70,8 +70,8 @@ export function AuthProvider({ children }) {
   );
 
   /**
-   * Sign in through Authentik from inside the app. The sheet (ScifSso) knows
-   * nothing about the platform: it opens the authorize URL and hands the callback
+   * Sign in through Authentik from inside the app. The sheet (ScifSso) has no
+   * idea what the platform is: it opens the authorize URL and hands the callback
    * back. The code is worth nothing until the server exchanges it, which is why
    * the session is minted there and not here.
    */
@@ -104,7 +104,26 @@ export function AuthProvider({ children }) {
     return data.user;
   }, [probe]);
 
+  /**
+   * Sign out, as a page.
+   *
+   * The browser cannot clear the edge's sessions from here: they are cookies on
+   * hosts this app does not own. Doing it with a fetch() and then a redirect
+   * also lost a race with this console's own render — the sign-in page appeared
+   * the moment the session was dropped and bounced the browser through
+   * Authentik, which still knew the person, so the click ended back in the
+   * console. One document navigation removes both problems: the server drops
+   * this session and answers with the walk through every gate, which ends at
+   * Authentik's invalidation flow and its landing page, telno.services.
+   *
+   * The app is the exception. Its WebView loads from capacitor://localhost, has
+   * no edge in front of it, and must not be navigated off the bundled build.
+   */
   const logout = useCallback(async () => {
+    if (!nativeSso()) {
+      window.location.assign('/api/auth/signout');
+      return;
+    }
     try {
       await api.post('/auth/logout', {});
     } finally {

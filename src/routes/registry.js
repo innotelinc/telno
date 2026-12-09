@@ -6,7 +6,9 @@ import * as v from '../lib/validate.js';
 import { logEvent } from '../lib/audit.js';
 import { applyAfterChange } from '../telephony/index.js';
 import { chargesForNumber } from '../lib/rentals.js';
+import { assignNumberBilling, releaseNumberBilling } from '../lib/number-lifecycle.js';
 import { syncNumberToListing } from '../lib/profile.js';
+import { syncMailboxNumbers } from '../lib/mail-accounts.js';
 
 /**
  * A route whose success can change the generated dialplan.
@@ -22,7 +24,20 @@ const withSwitch = (handler) => async (request, reply) => {
   return applied ? { ...(result || {}), applied } : result;
 };
 
-const numberView = (row, extra = {}) => ({
+const agentOnNumber = (table, numberId) =>
+  numberId
+    ? db_.get(`SELECT name FROM ${table} WHERE number_id = ? ORDER BY name LIMIT 1`, [numberId])?.name || ''
+    : '';
+
+const numberView = (row, extra = {}) => {
+  // Which agent answers this line, derived from the agent tables. A number can
+  // be attached to a voice agent and to an interview agent; either makes it in
+  // use, and the list shows which one so a line is never silently occupied.
+  const voiceAgent =
+    row.voice_agent_name !== undefined ? row.voice_agent_name || '' : agentOnNumber('voice_agents', row.id);
+  const interviewAgent =
+    row.interview_agent_name !== undefined ? row.interview_agent_name || '' : agentOnNumber('interview_agents', row.id);
+  return {
   id: row.id,
   e164: row.e164,
   display: formatNumber(row.e164),
@@ -52,10 +67,16 @@ const numberView = (row, extra = {}) => ({
   // How a call to this number is answered: voice, straight to the fax machine,
   // or voice with T.38 detection handing a fax call over mid-ring.
   faxMode: row.fax_mode || 'voice',
+  // A number is "in use" when an agent answers it. An extension on the same
+  // line is a person, not an agent, and is shown separately.
+  voiceAgent,
+  interviewAgent,
+  inUse: !!(voiceAgent || interviewAgent),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   ...extra,
-});
+  };
+};
 
 const listingView = (row) => ({
   id: row.id,
@@ -131,7 +152,9 @@ export default async function registryRoutes(app) {
     const rows = db_.all(
       `SELECT n.*, l.id AS listing_id, l.name AS listing_name, l.kind AS listing_kind,
               l.category AS listing_category, l.city AS listing_city,
-              e.extension AS extension
+              e.extension AS extension,
+              (SELECT name FROM voice_agents WHERE number_id = n.id ORDER BY name LIMIT 1) AS voice_agent_name,
+              (SELECT name FROM interview_agents WHERE number_id = n.id ORDER BY name LIMIT 1) AS interview_agent_name
          FROM numbers n
          LEFT JOIN listings l ON l.number_id = n.id
          LEFT JOIN extensions e ON e.number_id = n.id
@@ -201,12 +224,33 @@ export default async function registryRoutes(app) {
     const row = db_.get('SELECT * FROM numbers WHERE id = ? OR e164 = ?', [request.params.id, request.params.id]);
     if (!row) throw notFound('Number not found');
     const extension = db_.get('SELECT * FROM extensions WHERE number_id = ?', [row.id]);
+    // The holder, named. The console used to say only "a customer", which is a
+    // claim the Customers screen could not back up when the account holding the
+    // number is a staff account: the number named a customer that was nowhere
+    // to be found. The screen now has the account itself, so it can say who and
+    // link to them.
+    const account = row.account_id
+      ? db_.get('SELECT id, email, name, company, account_kind, role FROM accounts WHERE id = ?', [row.account_id])
+      : null;
     const calls = db_.all(
       'SELECT * FROM calls WHERE from_number = ? OR to_number = ? ORDER BY started_at DESC LIMIT 10',
       [row.e164, row.e164]
     );
     return {
-      number: numberView(row),
+      number: numberView(row, {
+        voiceAgent: agentOnNumber('voice_agents', row.id),
+        interviewAgent: agentOnNumber('interview_agents', row.id),
+      }),
+      account: account
+        ? {
+            id: account.id,
+            email: account.email,
+            name: account.name || '',
+            company: account.company || '',
+            kind: account.account_kind || 'staff',
+            role: account.role || '',
+          }
+        : null,
       listings: listingsFor(row.id).map(listingView),
       // Rent history for a rented line: the months this number has cost money.
       charges: chargesForNumber(row.id),
@@ -226,6 +270,9 @@ export default async function registryRoutes(app) {
   app.patch('/numbers/:id', withSwitch(async (request) => {
     const row = db_.get('SELECT * FROM numbers WHERE id = ?', [request.params.id]);
     if (!row) throw notFound('Number not found');
+    // Whoever held it before the patch: a number moving away still has to lose
+    // its alias on the old account's mailbox, which the new row cannot say.
+    const previousAccountId = row.account_id;
     const body = request.body || {};
     const patch = {};
     if (body.status !== undefined) {
@@ -263,7 +310,22 @@ export default async function registryRoutes(app) {
     const fresh = db_.get('SELECT * FROM numbers WHERE id = ?', [row.id]);
     // A customer who asked to be listed gets their new number listed too, and a
     // number taken back stops carrying their directory entry.
-    if (body.account !== undefined) syncNumberToListing(fresh.id);
+    let billing = null;
+    if (body.account !== undefined) {
+      syncNumberToListing(fresh.id);
+      // The money follows the line in the same action: assigning puts the
+      // current and future rent on the account, releasing takes it off and
+      // clears it from any unpaid bill. Neither is a separate chore.
+      billing = patch.account_id
+        ? assignNumberBilling(fresh.id, patch.account_id)
+        : releaseNumberBilling(fresh.id);
+      // The mailbox follows the number: a new first number becomes the address,
+      // a second becomes an alias, and a released one stops being either. Both
+      // sides are synced, because a transfer empties one and fills the other.
+      for (const accountId of new Set([previousAccountId, fresh.account_id].filter(Boolean))) {
+        await syncMailboxNumbers(accountId);
+      }
+    }
     logEvent({
       actor: request.account?.email || request.apiKey?.label || 'api',
       action: 'registry.number_updated',
@@ -271,7 +333,7 @@ export default async function registryRoutes(app) {
       detail: JSON.stringify(patch),
       ip: request.ip,
     });
-    return { number: numberView(fresh) };
+    return { number: numberView(fresh), billing };
   }));
 
   app.post('/numbers/:id/listings', async (request, reply) => {

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { db_ } from '../db/index.js';
 import { config } from '../config.js';
 import { callerIdString } from '../lib/scif.js';
+import { dograhConnection } from '../lib/dograh.js';
 
 /**
  * The database is the source of truth; Asterisk config is generated, never
@@ -18,18 +19,83 @@ const safe = (value, fallback = '') =>
     .slice(0, 64) || fallback;
 
 const plain = (value) => String(value ?? '').replace(/[\r\n"]/g, ' ').slice(0, 80);
+const phoneDigits = (value) => String(value ?? '').replace(/\D/g, '');
+/**
+ * The number the callee sees: a DID this account owns, carried in the trunk's
+ * `from_user` column. The authenticated account is `username` and is a
+ * different thing: VoIP.ms refuses an INVITE whose From user is not the
+ * sub-account (403) and one whose caller ID it cannot verify (503).
+ */
+const trunkCallerId = (trunk) => {
+  const digits = phoneDigits(trunk?.from_user);
+  return digits.length >= 10 && digits.length <= 15 ? digits : '';
+};
 const sectionName = (prefix, value) => `${prefix}-${safe(value, 'x')}`;
 /** SIP domain for From/To headers: never the container's hex hostname. */
 const sipDomain = () => safe(config.telephony.sipDomain, 'localhost');
 
-export function generateConfigs() {
+/**
+ * The IANA name Asterisk can be handed, or ''. Empty means the argument is left
+ * off and the switch's own clock decides. The name is checked through Intl
+ * before it can reach a dialplan line: Asterisk loads a line naming a zone it
+ * cannot resolve without any error and then evaluates that condition as false,
+ * so a typo would silently never match.
+ */
+const resolvedZones = new Map();
+export function dialplanTimeZone(value) {
+  const zone = String(value ?? '').trim();
+  if (!zone || zone.toLowerCase() === 'system') return '';
+  if (resolvedZones.has(zone)) return resolvedZones.get(zone);
+  let resolved = '';
+  try {
+    resolved = new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone || '';
+  } catch {
+    resolved = '';
+  }
+  resolvedZones.set(zone, resolved);
+  return resolved;
+}
+
+/**
+ * The zone a time group means when it does not name one: `telephony.timezone`.
+ * Not set is a real answer — the switch's clock — and the generator says so
+ * rather than guessing a region the platform does not have.
+ */
+const defaultDialplanTimeZone = () =>
+  dialplanTimeZone(db_.get("SELECT value FROM settings WHERE key = 'telephony.timezone'")?.value);
+
+/**
+ * GotoIfTime takes `HH:MM` and weekday names, and `safe()` would eat the colon
+ * (`09:00` → `0900`), so the two are matched against their own shapes instead.
+ */
+export const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
+const WEEKDAY = '(mon|tue|wed|thu|fri|sat|sun)';
+export const DAYS = new RegExp(`^(\\*|${WEEKDAY}(-${WEEKDAY})?(&${WEEKDAY}(-${WEEKDAY})?)*)$`);
+
+export function generateConfigs(options = {}) {
+  // What the generator had to leave out of the files travels with them: the
+  // switch still gets a valid dialplan, and `apply` can say what it is not
+  // doing instead of looking clean.
+  const warnings = Array.isArray(options.warnings) ? options.warnings : [];
   const extensions = db_.all('SELECT * FROM extensions WHERE enabled = 1 ORDER BY extension');
   const trunks = db_.all('SELECT * FROM trunks WHERE enabled = 1 ORDER BY name');
   const flows = db_.all('SELECT * FROM ivr_flows WHERE enabled = 1 ORDER BY extension');
+  // Time conditions are read whole: a disabled one is simply not generated, and
+  // a group with no condition pointing at it costs nothing.
+  const timeGroups = db_.all('SELECT * FROM time_groups ORDER BY name');
+  const timeConditions = db_.all('SELECT * FROM time_conditions WHERE enabled = 1 ORDER BY number');
+  // Every number a line answers, not only the one it presents: a line holds one
+  // primary DID and any number of extra ones, and a call to any of them rings it.
   const dids = db_.all(
     `SELECT n.id AS number_id, n.e164, n.fax_mode, e.extension, e.display_name
        FROM numbers n
        JOIN extensions e ON e.number_id = n.id
+      WHERE e.enabled = 1
+     UNION
+     SELECT n.id, n.e164, n.fax_mode, e.extension, e.display_name
+       FROM extension_numbers en
+       JOIN numbers n ON n.id = en.number_id
+       JOIN extensions e ON e.id = en.extension_id
       WHERE e.enabled = 1`
   );
   // A number marked as a fax line does not need an extension to be reachable:
@@ -40,7 +106,8 @@ export function generateConfigs() {
         `SELECT n.id AS number_id, n.e164, n.fax_mode, '' AS extension, '' AS display_name
            FROM numbers n
           WHERE n.fax_mode = 'fax'
-            AND n.id NOT IN (SELECT number_id FROM extensions WHERE number_id IS NOT NULL)`
+            AND n.id NOT IN (SELECT number_id FROM extensions WHERE number_id IS NOT NULL)
+            AND n.id NOT IN (SELECT number_id FROM extension_numbers)`
       )
     );
   }
@@ -52,6 +119,28 @@ export function generateConfigs() {
       WHERE status = 'active' AND number_id IS NOT NULL`
   );
   const policy = new Map(agents.map((agent) => [agent.number_id, agent]));
+  // Active interview agents own their DID outright: the call is the agent, not
+  // a phone that happens to ring. That number stops following the extension's
+  // ring (if any) and is handed to Dograh's Stasis application instead.
+  const interviewAgents = db_.all(
+    `SELECT a.*, n.e164
+       FROM interview_agents a
+       JOIN numbers n ON n.id = a.number_id
+      WHERE a.status = 'active'`
+  );
+  const agentByNumber = new Map(interviewAgents.map((row) => [row.number_id, row]));
+  const routedDids = dids
+    .filter((did) => !agentByNumber.has(did.number_id))
+    .concat(
+      interviewAgents.map((row) => ({
+        number_id: row.number_id,
+        e164: row.e164,
+        fax_mode: 'voice',
+        extension: '',
+        display_name: row.name,
+        agent: row,
+      }))
+    );
   // A line with a registered phone is a line worth parking a call for: there is
   // a device for the push to wake, and the app needs a slot to dial.
   const parkedLines = new Set(
@@ -63,12 +152,21 @@ export function generateConfigs() {
 
   return {
     'pjsip.conf': pjsip(extensions, trunks, tls),
-    'extensions.conf': dialplan(extensions, trunks, flows, dids, policy, parkedLines),
+    'extensions.conf': dialplan(
+      extensions, trunks, flows, routedDids, policy, parkedLines,
+      timeGroups, timeConditions, warnings
+    ),
     'voicemail.conf': voicemail(extensions),
     'res_parking.conf': parking(),
     'manager.conf': manager(),
     'cdr_manager.conf': cdrManager(),
     'http.conf': http(tls),
+    // Dograh reaches the switch over ARI and asks it to stream the audio to its
+    // own WebSocket. Both files are generated even when nothing is configured:
+    // a fresh install then has the door in place, and the setup panel only has
+    // to fill it rather than also explain where the file lives.
+    'ari.conf': ariConf(),
+    'websocket_client.conf': websocketClientConf(),
     'rtp.conf': rtp(),
     // The fax engine's own settings. T.38 is preferred and G.711 passthrough is
     // the fallback, which is what makes a fax work over a plain SIP trunk with
@@ -185,17 +283,29 @@ function pjsip(extensions, trunks, tls = tlsPaths()) {
       `[${id}-endpoint]`,
       'type=endpoint',
       `context=${safe(trunk.context, 'from-trunk')}`,
+      // An endpoint callerid is not just the outbound default: chan_pjsip also
+      // stamps it onto calls arriving on the trunk, which replaced the real
+      // caller's number with the trunk DID. Take the identity the carrier sent;
+      // [outbound] supplies the caller ID on the way out.
+      'trust_id_inbound=yes',
       // A carrier judges an outbound call by its From header: the From user has
-      // to be a number the account owns and the From domain has to be the
-      // carrier's own host, not this platform's SIP domain. A trunk that sends
-      // `subaccount@telno.tel` is refused with 503 even though it authenticated
-      // (VoIP.ms does exactly this), so the trunk's host is the From domain.
+      // to be the SIP account that authenticated, and the From domain has to be
+      // the carrier's own host, not this platform's SIP domain. A trunk that
+      // sends `subaccount@telno.tel` is refused with 503 even though it
+      // authenticated (VoIP.ms does exactly this), so the trunk's host is the
+      // From domain and its username is the From user. The number the callee
+      // sees is `callerid`, and it has to be a DID the account owns — the same
+      // header cannot carry both without breaking one of the two checks.
       `from_domain=${host}`,
       'disallow=all',
       ...codecs.map((c) => `allow=${c}`),
       `outbound_auth=${id}-auth`,
       `aors=${id}`,
-      trunk.from_user ? `from_user=${safe(trunk.from_user)}` : '',
+      // chan_pjsip lets an explicit from_user overwrite the channel caller ID,
+      // including the display name, so a trunk with a DID must leave it unset and
+      // let the outbound dialplan's CALLERID(name/num) fill the From header. The
+      // SIP username is only the fallback when no caller ID is configured.
+      ...(trunkCallerId(trunk) ? [] : [`from_user=${safe(trunk.username, trunk.name)}`]),
       // A fax over a carrier trunk is only reliable when the switch can offer
       // T.38 on the endpoint: res_fax renegotiates the media to it during the
       // call, and falls back to G.711 passthrough when the far end refuses.
@@ -282,6 +392,10 @@ function pjsip(extensions, trunks, tls = tlsPaths()) {
       `callerid=${callerIdString(ext)}`,
       ext.voicemail ? `mailboxes=${safe(ext.extension)}@default` : '',
       'device_state_busy_at=2',
+      // chan_pjsip drops a P-Asserted-Identity the dialplan added unless the
+      // endpoint may send one, and a phone told to trust PAI then falls back to
+      // the bare number — hiding the handoff reason carried in the From name.
+      'send_pai=yes',
       '',
       `[${id}-auth]`,
       'type=auth',
@@ -292,6 +406,17 @@ function pjsip(extensions, trunks, tls = tlsPaths()) {
       `[${id}]`,
       'type=aor',
       'max_contacts=3',
+      // A REGISTER is not a promise the handset will answer: a phone that is
+      // switched off keeps its registration until it expires, so Asterisk dials
+      // it anyway, the INVITE to the dead address never completes, and the call
+      // log records "No route to destination" only after the full ring timeout.
+      // Qualifying the contact makes reachability something the switch observes
+      // (Reachable vs Unreachable) instead of assuming, and the console stops
+      // showing a dead line as dialable. The browser leg is deliberately left
+      // alone: some WebRTC stacks do not answer an OPTIONS, and marking a live
+      // softphone unreachable would be worse than not knowing.
+      'qualify_frequency=30',
+      'qualify_timeout=3.0',
       'remove_existing=yes',
       'maximum_expiration=7200',
       ''
@@ -337,6 +462,7 @@ function pjsip(extensions, trunks, tls = tlsPaths()) {
       'rtp_symmetric=yes',
       'force_rport=yes',
       'rewrite_contact=yes',
+      'send_pai=yes',
       `auth=${id}-auth`,
       `aors=${id}`,
       `callerid=${callerIdString(ext)}`,
@@ -376,6 +502,20 @@ function pjsip(extensions, trunks, tls = tlsPaths()) {
  */
 const ringTargets = (num) =>
   `\${IF($["\${PJSIP_DIAL_CONTACTS(${safe(num)})}" != ""]?PJSIP/${safe(num)}&)}PJSIP/${sectionName('webrtc', num)}`;
+
+/**
+ * Whether anything at all would ring for this line.
+ *
+ * Both endpoints share one extension: the desk phone registers as `101` and the
+ * browser as `webrtc-101`, and an idle line has neither. Dialing a line with
+ * nothing registered does not ring — chan_pjsip looks for a request URI on an
+ * empty AOR, fails with "Could not create dialog to invalid URI" and hands the
+ * call back as `No route to destination`, which is a failure in the call log for
+ * a line that was simply not there to answer. The guard below skips the ring
+ * when the answer is already "nobody", and the call goes to voicemail instead.
+ */
+const anyContact = (num) =>
+  `\${PJSIP_DIAL_CONTACTS(${safe(num)})}\${PJSIP_DIAL_CONTACTS(${sectionName('webrtc', num)})}`;
 
 /** Where the switch keeps received documents and outbound staging files. */
 export const faxDir = () => String(config.fax.dir || join(config.dataDir, 'faxes')).replace(/\/+$/, '');
@@ -427,8 +567,20 @@ function faxContexts() {
   ];
 }
 
-function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), parkedLines = new Set()) {
+function dialplan(
+  extensions, trunks, flows, dids, agentPolicy = new Map(), parkedLines = new Set(),
+  timeGroups = [], timeConditions = [], warnings = []
+) {
   const trunkEndpoint = trunks[0] ? `${sectionName('trunk', trunks[0].name)}-endpoint` : '';
+  // A DID marked `fax` belongs to the same machine as the auto line that owns
+  // a handset: ring that phone first, and only then take the document. Without
+  // this a fax-only DID answers straight into res_fax, so somebody dialling it
+  // reaches a modem tone instead of the fax machine they expected.
+  const faxRing =
+    (
+      dids.find((d) => d.fax_mode === 'auto' && d.extension && /fax/i.test(d.display_name || '')) ||
+      dids.find((d) => d.fax_mode === 'auto' && d.extension)
+    )?.extension || '';
   const recDir = String(config.softphone.recordingDir || '/data/recordings').replace(/\/+$/, '');
   // The third MixMonitor argument is a comment written into the file's metadata,
   // so it stays ASCII and comma-free: dialplan arguments are not quoted here.
@@ -459,13 +611,41 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     '[internal]',
   ];
 
+  // The box a failed call ends in: normally the line's own. When a call arrived
+  // on a forward leg, `__TELNO_VMBOX` names the line that forward belongs to, so
+  // the caller is never dropped into the voicemail of a phone that was only
+  // asked to ring on the way.
+  const mailbox = (num) => `\${IF($["\${TELNO_VMBOX}" != ""]?\${TELNO_VMBOX}:${num})}`;
+
+  // A handset configured to read P-Asserted-Identity shows the number alone
+  // when the header is missing, even though the From name is right there — and
+  // a handoff reason travels in exactly that From name. Assert the identity the
+  // call already carries, name and number, so both headers always agree.
+  const assertCallerId = () =>
+    `ExecIf($["\${CALLERID(name)}" != ""]?Set(PJSIP_HEADER(add,P-Asserted-Identity)="\${CALLERID(name)}" <sip:\${CALLERID(num)}@${sipDomain()}>))`;
+
   for (const ext of extensions) {
     const num = safe(ext.extension);
-    const actions = [`NoOp(Call ${'${CALLERID(num)}'} -> ${num})`, `Set(__TELNO_EXT=${num})`];
+    const actions = [
+      `NoOp(Call ${'${CALLERID(num)}'} -> ${num})`,
+      `Set(__TELNO_EXT=${num})`,
+      assertCallerId(),
+    ];
     if (ext.dnd === 1) {
-      actions.push(`VoiceMail(${num}@default,b)`);
+      // `s` skips the switch's own "please leave your message after the tone,
+      // hang up or press # for more options". The line's greeting is the only
+      // prompt a caller hears, then the beep and the recording.
+      actions.push(`VoiceMail(${mailbox(num)}@default,bs)`);
     } else if (ext.forward_to) {
-      actions.push(`Goto(internal,${safe(ext.forward_to)},1)`);
+      // A forward is a fallback, not a diversion: the line rings first, the way
+      // somebody standing beside the phone expects, and only an unanswered call
+      // is handed to the target. `__TELNO_VMBOX` travels into that leg so the
+      // target's voicemail is not used as this line's answering machine.
+      actions.push(
+        `ExecIf($["${anyContact(num)}" != ""]?Dial(${ringTargets(num)},18,tTb(telno-callid^s^1)))`,
+        `ExecIf($["\${DIALSTATUS}" != "ANSWER" & "\${TELNO_VMBOX}" = ""]?Set(__TELNO_VMBOX=${num}))`,
+        `ExecIf($["\${DIALSTATUS}" != "ANSWER"]?Goto(internal,${safe(ext.forward_to)},1))`
+      );
     } else if (parkedLines.has(num)) {
       // The line has a phone registered for calls, so an unanswered call is
       // parked rather than given up on: the desk phone and any open browser ring
@@ -483,13 +663,45 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
       // same extension, so an operator answers wherever they are. Dialing only
       // the desk endpoint alone would leave a browser-only extension unreachable.
       actions.push(
-        `Dial(${ringTargets(num)},25,tTb(telno-callid^s^1))`
+        `ExecIf($["${anyContact(num)}" != ""]?Dial(${ringTargets(num)},25,tTb(telno-callid^s^1)))`
       );
-      if (ext.voicemail) actions.push(`VoiceMail(${num}@default,u)`);
+      if (ext.voicemail) {
+        actions.push(`VoiceMail(${mailbox(num)}@default,us)`);
+      } else {
+        // A line with no box of its own is still a legal forward target, and a
+        // call that reached it by forwarding belongs to the line that forwarded
+        // it: that line's mailbox answers rather than the caller hearing a
+        // hangup after the ring. An ordinary call has no inherited mailbox and
+        // still hangs up, which is what a line with voicemail off asks for.
+        actions.push('ExecIf($["${TELNO_VMBOX}" != ""]?VoiceMail(${TELNO_VMBOX}@default,us))');
+      }
     }
     actions.push('Hangup()');
     out.push(
       ...actions.map((action, index) => `${index === 0 ? 'exten' : ' same'} => ${index === 0 ? num + ',1,' : 'n,'}${action}`),
+      ''
+    );
+  }
+
+  // Dialling one of this switch's own numbers from a handset has to reach the
+  // line that answers it here, not leave on the trunk and come back. Without
+  // these routes the call was offered to the carrier as an ordinary outbound
+  // call to a DID the carrier routes back to this same account: measured
+  // 2026-12-05 as "No route to destination" for (413) 295-1200 dialled from
+  // extension 101. The registry entry is reused, so a ring, a forward and a
+  // voicemail all behave exactly as they do for an inbound call.
+  const claimed = new Set([
+    ...extensions.map((ext) => safe(ext.extension)),
+    ...flows.map((flow) => safe(flow.extension)),
+    ...timeConditions.map((condition) => safe(condition.number)),
+  ]);
+  for (const did of dids) {
+    const digits = String(did.e164 || '').replace(/\D/g, '');
+    if (!did.extension || !digits || claimed.has(digits)) continue;
+    out.push(
+      `;[did] dialling ${plain(did.e164)} rings the line that answers it`,
+      `exten => ${digits},1,Goto(registry,${digits},1)`,
+      `exten => _+${digits},1,Goto(${digits},1)`,
       ''
     );
   }
@@ -583,6 +795,29 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     );
   }
 
+  // A time condition is dialled by its own number, exactly like an IVR entry
+  // point: the code lives in `internal` and hands the call to the condition's
+  // own context, which is where the hours are decided. Codes share one number
+  // space with the lines and the IVRs, so a clash is reported rather than
+  // written twice into the same context.
+  const dialled = new Set([
+    ...extensions.map((ext) => safe(ext.extension)),
+    ...flows.map((flow) => safe(flow.extension)),
+  ]);
+  for (const condition of timeConditions) {
+    const code = safe(condition.number);
+    if (!code) {
+      warnings.push(`Time condition ${plain(condition.name) || condition.id} has no number; skipped.`);
+      continue;
+    }
+    if (dialled.has(code)) {
+      warnings.push(`Time condition ${code} reuses a number that already answers; the line or IVR keeps it.`);
+      continue;
+    }
+    out.push(`exten => ${code},1,Goto(timecondition-${code},s,1)`);
+  }
+  if (timeConditions.length) out.push('');
+
   out.push(
     '[from-trunk]',
     'exten => _+X.,1,NoOp(Inbound ${CALLERID(num)} -> ${EXTEN})',
@@ -596,6 +831,73 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     'exten => _+X.,1,Goto(outbound,${EXTEN},1)',
     ''
   );
+
+  // The hours themselves. One GotoIfTime per range, each carrying the zone, so
+  // a range means the same thing on a switch whose clock is somewhere else; the
+  // first range that matches jumps to `tc-match` and the rest are not evaluated.
+  // A condition with no ranges at all — or a group whose ranges did not survive
+  // validation — goes where a match would have gone: an empty group is open, not
+  // closed.
+  //
+  // A destination is a number in `internal`, so a condition can point at a line,
+  // an IVR entry point or another condition without this function knowing which.
+  // Empty is a hangup: `Goto` with no target would answer the call and say
+  // nothing at all.
+  const hop = (value) => {
+    const number = safe(value, '');
+    return number ? `Goto(internal,${number},1)` : 'Hangup()';
+  };
+  const defaultZone = defaultDialplanTimeZone();
+  for (const condition of timeConditions) {
+    const code = safe(condition.number);
+    if (!code || dialled.has(code)) continue;
+    const group = timeGroups.find((row) => row.id === condition.time_group_id);
+    let ranges = [];
+    try {
+      ranges = JSON.parse(group?.ranges || '[]');
+    } catch {
+      warnings.push(
+        `Time group ${plain(group?.name) || condition.time_group_id} is not valid JSON; time condition ${code} matches nothing.`
+      );
+      ranges = [];
+    }
+    if (!Array.isArray(ranges)) ranges = [];
+    // The group's own zone, else the platform setting, else no argument and a
+    // warning: GotoIfTime then follows the switch's clock, which is a fact the
+    // operator has to be told rather than a default this file should invent.
+    const zone = dialplanTimeZone(group?.timezone) || defaultZone;
+    if (!zone) {
+      warnings.push(`Time condition ${code} has no usable timezone; GotoIfTime follows the switch's own clock.`);
+    }
+    out.push(
+      `;[time condition] ${plain(condition.name)} (${code})`,
+      `[timecondition-${code}]`,
+      `exten => s,1,NoOp(Time condition ${plain(condition.name)})`
+    );
+    let emitted = 0;
+    for (const range of ranges) {
+      const start = String(range?.start || '00:00').trim();
+      const end = String(range?.end || '23:59').trim();
+      const days = String(range?.days || '*').trim();
+      if (!TIME_OF_DAY.test(start) || !TIME_OF_DAY.test(end)) {
+        warnings.push(`Time condition ${code} has a range "${plain(start)}-${plain(end)}" that is not HH:MM; skipped.`);
+        continue;
+      }
+      if (!DAYS.test(days)) {
+        warnings.push(`Time condition ${code} has days "${plain(days)}" that are not weekday names; skipped.`);
+        continue;
+      }
+      out.push(` same => n,GotoIfTime(${start}-${end},${days},*,*${zone ? `,${zone}` : ''}?tc-match)`);
+      emitted += 1;
+    }
+    if (emitted === 0) {
+      out.push(` same => n,${hop(condition.true_target)}`);
+    } else {
+      out.push(` same => n,${hop(condition.false_target)}`);
+      out.push(` same => n(tc-match),${hop(condition.true_target)}`);
+    }
+    out.push('');
+  }
 
   // What a person typed, in the form the carrier expects. Ten digits is a North
   // American number without its country code; eleven starting with `1` is the
@@ -642,6 +944,7 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
 
   out.push('[registry]');
   if (dids.length) {
+    const dograh = dograhConnection();
     for (const did of dids) {
       const digits = String(did.e164).replace(/\D/g, '');
       // Carriers differ on what they put in the request URI for a North
@@ -651,6 +954,26 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
       if (digits.length === 11 && digits.startsWith('1')) {
         out.push(`exten => ${digits.slice(1)},1,Goto(${digits},1)`);
       }
+
+      // An interview agent answers this DID. `Stasis` hands the channel to
+      // Dograh, which looks the number up in its own telephony configuration
+      // and starts the workflow attached to it. Without a Stasis name the call
+      // cannot be answered by anybody, so it says so instead of ringing a desk
+      // phone that no longer owns the line.
+      if (did.agent) {
+        const stasis = safe(did.agent.dograh_stasis_app || dograh.stasisApp, '');
+        out.push(
+          `;[interview] ${plain(did.agent.name)} <- ${plain(did.e164)}`,
+          `exten => ${digits},1,NoOp(Interview agent ${plain(did.agent.name)} <- ${plain(did.e164)})`,
+          ` same => n,Set(__TELNO_DID=${plain(did.e164)})`,
+          ` same => n,Set(__TELNO_CALL=\${PJSIP_HEADER(read,call-id)})`,
+          stasis ? ` same => n,Stasis(${stasis})` : ' same => n,Playback(ss-noservice)',
+          ' same => n,Hangup()',
+          `exten => _+${digits},1,Goto(${digits},1)`
+        );
+        continue;
+      }
+
       const agent = agentPolicy.get(did.number_id);
       const policy = policyFor(agent);
       // A SCIF line is never recorded, whatever the agent's policy says. The
@@ -667,18 +990,20 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
         : [];
       const isFax = did.fax_mode === 'fax' && config.fax.enabled;
       const isAuto = did.fax_mode === 'auto' && config.fax.enabled && did.extension;
-      const target = isFax ? 'telno-fax-in' : `internal,${safe(did.extension)}`;
+      const isFaxLine = isFax && !!faxRing;
+      const target = isFax && !isFaxLine ? 'telno-fax-in' : `internal,${safe(did.extension)}`;
       const goto = `Goto(${target.includes(',') ? target : `${target},s`},1)`;
-      if (isAuto) {
+      if (isAuto || isFaxLine) {
         // Ring the line first, and only if nobody answers treat the call as the
         // fax it probably was. A fax terminal is patient; a person who wanted a
         // person has already given up by then.
+        const ringTo = isFaxLine ? faxRing : did.extension;
         out.push(
           `exten => ${digits},1,NoOp(${plain(did.display_name)} <- ${plain(did.e164)})`,
           ` same => n,Set(__TELNO_DID=${plain(did.e164)})`,
         ` same => n,Set(__TELNO_CALL=\${PJSIP_HEADER(read,call-id)})`,
           ...recordLines,
-          ` same => n,Dial(${ringTargets(safe(did.extension))},20,tTb(telno-callid^s^1))`,
+          ` same => n,Dial(${ringTargets(safe(ringTo))},20,tTb(telno-callid^s^1))`,
           ' same => n,GotoIf($["${DIALSTATUS}"="ANSWER"]?answered)',
           ' same => n,Goto(telno-fax-in,s,1)',
           ' same => n(answered),Hangup()',
@@ -713,6 +1038,32 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     out.push(...faxContexts());
   }
 
+  // Each line presents the number assigned to it — the customer's own DID. An
+  // explicit custom caller ID is an override (masking a SCIF line, say), but a
+  // line with no assignment at all has no number to present and cannot call:
+  // borrowing the trunk's DID would put the platform's own line on a call the
+  // customer made.
+  const callerIdDigits = (value) => {
+    const digits = phoneDigits(value);
+    // VoIP.ms and US handsets present the national 10-digit form; an E.164 +1
+    // prefix is redundant on this trunk and makes the same line look like a
+    // different number.
+    return digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits;
+  };
+  const callerIdFor = (ext) => {
+    const custom = ext.caller_id_mode === 'custom' ? callerIdDigits(ext.caller_id_number) : '';
+    const assigned = callerIdDigits(dids.find((did) => did.number_id === ext.number_id)?.e164);
+    const cid = custom.length >= 10 && custom.length <= 15 ? custom : assigned;
+    return cid.length >= 10 && cid.length <= 15 ? cid : '';
+  };
+  const outboundCallerIds = extensions
+    .map((ext) => {
+      const cid = callerIdFor(ext);
+      if (!cid) return '';
+      return ` same => n,ExecIf($["\${TELNO_CID}"="${safe(ext.extension)}"]?Set(CALLERID(num)=${cid}))`;
+    })
+    .filter(Boolean);
+
   out.push('[outbound]');
   if (trunks.length) {
     if (extensions.some((ext) => ext.scif)) {
@@ -744,20 +1095,84 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
     out.push(
       'exten => _+X.,1,NoOp(Outbound ${CALLERID(num)} -> ${EXTEN})',
       ...outRecord,
-      // The carrier's notation is not this switch's. Measured against the estate's
-      // VoIP.ms trunk on 2026-12-01: the same call to 1-800-444-4444 drew
-      // `404 Not Found` as `+18004444444` and `100 Trying` + a routing decision as
-      // `18004444444`. The plus is how the dialplan says "already national"; the
-      // trunk is handed the number without it, because that is what it routes.
+      // Remember which line originated the call before replacing its number.
+      // The carrier's notation is not this switch's. Measured against the
+      // estate's VoIP.ms trunk on 2026-12-01: the same call to 1-800-444-4444
+      // drew `404 Not Found` as `+18004444444` and `100 Trying` + a routing
+      // decision as `18004444444`. The plus is how the dialplan says "already
+      // national"; the trunk is handed the number without it, because that is
+      // what it routes.
+      ' same => n,Set(TELNO_CID=${CALLERID(num)})',
+      ...outboundCallerIds,
+      // No number, no call. A line without an assigned DID cannot present one,
+      // and the trunk's number is not this line's to give out — dialling anyway
+      // would either be refused by the carrier or impersonate the platform.
+      ' same => n,GotoIf($["${LEN(${CALLERID(num)})}" >= "10"]?identified)',
+      ' same => n,Playback(ss-noservice)',
+      ' same => n,Hangup()',
+      ' same => n(identified),Set(CALLERID(name)=Telno)',
       ' same => n,Set(TELNO_TRUNK_NUMBER=${EXTEN:1})',
       ` same => n,Dial(PJSIP/\${TELNO_TRUNK_NUMBER}@${trunkEndpoint},60,tT)`,
-      ' same => n,Congestion()',
-      ' same => n,Hangup()'
+      // A forwarded call that could not reach an outside number still belongs
+      // to the line that forwarded it: its voicemail answers instead of the
+      // caller hearing congestion after waiting through two dial attempts.
+      ' same => n,GotoIf($["${DIALSTATUS}"="ANSWER"]?answered)',
+      ' same => n,GotoIf($["${TELNO_VMBOX}"=""]?failed)',
+      ' same => n,VoiceMail(${TELNO_VMBOX}@default,us)',
+      ' same => n,Hangup()',
+      ' same => n(failed),Congestion()',
+      ' same => n(answered),Hangup()'
     );
   } else {
     out.push('exten => _+X.,1,NoOp(No trunk configured)', ' same => n,Playback(ss-noservice)', ' same => n,Hangup()');
   }
   out.push('');
+
+  // Click-to-call from the console. The line that works a campaign rings first,
+  // and the contact is dialled only once somebody answers — a call nobody picked
+  // up must not reach a customer. `TELNO_CONTACT` is set by the originate that
+  // starts the call, so one context per line serves every campaign it works.
+  if (trunks.length) {
+    let marketingContexts = 0;
+    for (const ext of extensions) {
+      const cid = callerIdFor(ext);
+      const num = safe(ext.extension);
+      if (!cid || !num) continue;
+      marketingContexts += 1;
+      out.push(
+        `;[marketing] ${num} — ring this line, then dial the contact it was asked to call`,
+        `[marketing-${num}]`,
+        'exten => s,1,NoOp(Click-to-call ${TELNO_CONTACT} from ${CALLERID(num)})',
+        // The contact sees the line's own DID, never the operator's extension,
+        // and it has to travel on the channel that dials the contact.
+        ` same => n,Set(__TELNO_CID=${cid})`,
+        // `Dial` bridges the instant the handset answers, so nothing written
+        // after it runs on the answered leg: the old `GotoIf` on DIALSTATUS
+        // could never fire, and the contact was never dialled at all. `G`
+        // hands the answered handset to `marketing-contact`, which is the only
+        // place the contact dial can run.
+        ` same => n,Dial(${ringTargets(num)},25,tTG(marketing-contact^s^1))`,
+        ' same => n,Hangup()',
+        ''
+      );
+    }
+    if (marketingContexts) {
+      out.push(
+        ';[marketing-contact] a line was answered: dial the contact it was asked to call',
+        '[marketing-contact]',
+        'exten => s,1,NoOp(Line answered, dialling ${TELNO_CONTACT})',
+        // An originate with no contact number is a broken caller, not a caller
+        // worth keeping on the line.
+        ' same => n,GotoIf($["${TELNO_CONTACT}"=""]?nocontact)',
+        ' same => n,Set(CALLERID(num)=${TELNO_CID})',
+        ` same => n,Dial(PJSIP/\${TELNO_CONTACT}@${trunkEndpoint},60,tT)`,
+        ' same => n,Hangup()',
+        'exten => nocontact,1,Playback(ss-noservice)',
+        ' same => n,Hangup()',
+        ''
+      );
+    }
+  }
 
   // A parked call nobody retrieved comes back here instead of into the dialplan:
   // the line's own voicemail answers, so parking costs the caller a wait and
@@ -768,7 +1183,7 @@ function dialplan(extensions, trunks, flows, dids, agentPolicy = new Map(), park
       '[telno-comeback]',
       'exten => s,1,NoOp(Parked call was not retrieved)',
       ' same => n,GotoIf($["${TELNO_PARK_EXT}"=""]?unaddressed)',
-      ' same => n,VoiceMail(${TELNO_PARK_EXT}@default,u)',
+      ' same => n,VoiceMail(${TELNO_PARK_EXT}@default,us)',
       ' same => n,Hangup()',
       'exten => unaddressed,1,Playback(vm-goodbye)',
       ' same => n,Hangup()',
@@ -827,6 +1242,11 @@ function voicemail(extensions) {
     '; generated by telno',
     '',
     '[general]',
+    // The engine container's /etc/localtime is UTC even though its TZ says New
+    // York, so without this Asterisk announces a message left at 6:53pm as
+    // "yesterday at 11:53pm". The zone is explicit here because it is what the
+    // voicemail prompts and the email date use, not the Node process clock.
+    'tz=America/New_York',
     'format=wav',
     'serveremail=voicemail@localhost',
     'attach=no',
@@ -891,6 +1311,63 @@ function cdrManager() {
     'loguniqueid = yes',
     '',
   ].join('\n');
+}
+
+/**
+ * The ARI door Dograh connects to.
+ *
+ * `http.conf` already enables the HTTP server on 8088; this is the user Dograh
+ * authenticates as. The password comes from the deployment (DOGRAH_ARI_SECRET)
+ * rather than the database, because it also has to be typed into Dograh's
+ * telephony configuration and the two have to match exactly. With no secret
+ * configured the file still exists and says what is missing.
+ */
+function ariConf() {
+  const connection = dograhConnection();
+  const out = ['; generated by telno — do not edit, changes are overwritten on apply', '[general]', 'enabled = yes', ''];
+  if (connection.ariSecret) {
+    out.push(
+      `[${safe(connection.ariUser, 'dograh')}]`,
+      'type = user',
+      'read_only = no',
+      `password = ${plain(connection.ariSecret)}`,
+      ''
+    );
+  } else {
+    out.push('; no ARI user: store an ARI password in Interview agents → Dograh setup (or DOGRAH_ARI_SECRET)');
+  }
+  return out.join('\n');
+}
+
+/**
+ * The media socket Asterisk opens to Dograh.
+ *
+ * Dograh uses ARI external media: the switch creates a channel, connects it to
+ * this WebSocket, and appends workflow_id / organization_id / workflow_run_id
+ * to the URL for that call. The name here (`dograh`) is the "WebSocket client
+ * name" its telephony configuration asks for.
+ */
+function websocketClientConf() {
+  const connection = dograhConnection();
+  const out = ['; generated by telno — do not edit, changes are overwritten on apply'];
+  if (!connection.url) {
+    out.push('; no Dograh URL configured: add it in Interview agents → Dograh setup', '');
+    return out.join('\n');
+  }
+  let uri;
+  try {
+    const parsed = new URL(connection.url);
+    parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+    parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}/api/v1/telephony/ws/ari`;
+    parsed.search = '';
+    parsed.hash = '';
+    uri = parsed.toString();
+  } catch {
+    out.push('; the configured Dograh URL is not a URL', '');
+    return out.join('\n');
+  }
+  out.push('[dograh]', 'type = websocket_client', `uri = ${uri}`, 'protocols = media', '');
+  return out.join('\n');
 }
 
 function http(tls = tlsPaths()) {
@@ -998,7 +1475,8 @@ export function writeConfigs() {
     for (const sub of ['in', 'out', 'status']) mkdirSync(join(faxDir(), sub), { recursive: true });
   }
   const tls = ensureTlsMaterial();
-  const files = generateConfigs();
+  const warnings = [];
+  const files = generateConfigs({ warnings });
   for (const [name, content] of Object.entries(files)) {
     const path = join(config.telephony.configDir, name);
     try {
@@ -1017,6 +1495,9 @@ export function writeConfigs() {
     written: true,
     dir: config.telephony.configDir,
     files: Object.keys(files),
+    // Anything left out of the files, so `apply` reports it instead of looking
+    // like a clean write.
+    warnings,
     softphone: { tls: tls.ok, generated: !!tls.generated, reason: tls.reason || null },
   };
 }

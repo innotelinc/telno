@@ -63,6 +63,15 @@ test('the codes and patterns beside the fallback keep their own extensions', () 
   assert.ok(!context('internal').includes('exten => _X.,1,Goto(internal,'));
 });
 
+test('an internal call asserts the caller name and number a phone reads from From', () => {
+  assert.ok(
+    context('internal').includes(
+      'ExecIf($["${CALLERID(name)}" != ""]?Set(PJSIP_HEADER(add,P-Asserted-Identity)="${CALLERID(name)}" <sip:${CALLERID(num)}@'
+    ),
+    'P-Asserted-Identity repeats the From display name instead of leaving the handset with a bare number'
+  );
+});
+
 test('ten digits become a North American number, eleven keep their country code', () => {
   const normalise = context('telno-outbound-number');
   assert.ok(

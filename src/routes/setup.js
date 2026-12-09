@@ -9,6 +9,8 @@ import { applyAfterChange, telephonyStatus } from '../telephony/index.js';
 import { tlsPaths } from '../telephony/provision.js';
 import { voipmsConfigured } from '../lib/carriers/voipms.js';
 import { pushStatus } from '../lib/push.js';
+import { generateLineGreetings } from '../lib/greetings.js';
+import { syncMailboxNumbers } from '../lib/mail-accounts.js';
 import { config } from '../config.js';
 
 /**
@@ -76,7 +78,7 @@ export default async function setupRoutes(app) {
    * test suite asserts against a customer session.
    */
   const requireWriteOrSetup = async (request, kind) => {
-    const account = request.account || app.readSession(request);
+    const account = request.account || (await app.readSession(request));
     if (!account) throw unauthorized();
     if (['owner', 'operator'].includes(account.role)) return;
     if (!needsOnboarding(account)) throw forbidden('Requires one of: owner, operator');
@@ -159,14 +161,23 @@ export default async function setupRoutes(app) {
    */
   app.post('/setup/line', { preHandler: requireOwnLine('line') }, async (request, reply) => {
     const body = request.body || {};
-    const extension = v.str(body.extension, { name: 'extension', max: 6, required: false }) || suggestExtension();
+    const typedNumber = v.str(body.number, { name: 'number', max: 20, required: false });
+    // A line normally is its number now: when a DID is attached, the digits of
+    // the DID are the extension unless the operator typed one.
+    const fromNumber = typedNumber ? String(typedNumber).replace(/\D/g, '').slice(-10) : '';
+    const suggested =
+      fromNumber && /^\d{2,10}$/.test(fromNumber) && !extensionByNumber(fromNumber)
+        ? fromNumber
+        : suggestExtension();
+    const extension =
+      v.str(body.extension, { name: 'extension', max: 10, pattern: /^\d{2,10}$/, required: false }) || suggested;
     if (!extension) throw badRequest('Every extension from 101 to 999 is in use');
 
     let number = null;
-    if (v.str(body.number, { name: 'number', max: 20, required: false })) {
+    if (typedNumber) {
       // resolveNumber records the DID in the registry as well, so the line is
       // reachable from the Numbers screen the moment it exists.
-      const resolved = resolveNumber(body.number, {
+      const resolved = resolveNumber(typedNumber, {
         source: 'setup',
         visibility: listedFor(request.account),
       });
@@ -184,6 +195,10 @@ export default async function setupRoutes(app) {
       accountId: request.account.id,
     });
 
+    // The greeting a caller hears now exists before the line is announced, and
+    // the account's mailbox gets this number as its address (or as an alias).
+    if (created.voicemail) await generateLineGreetings(created.id).catch(() => null);
+    await syncMailboxNumbers(request.account.id);
     logEvent({
       actor: request.account.email,
       action: 'setup.line_created',

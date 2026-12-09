@@ -17,6 +17,13 @@ import { CONNECTED_SYSTEMS } from './lib/systems.js';
 getDb();
 const force = process.argv.includes('--force');
 
+// A forced seed wipes calls, which is never acceptable against real evidence.
+// Development fixtures are the only place this is allowed.
+if (force && config.isProd) {
+  console.error('[seed] refusing --force in production: call history is retained by policy');
+  process.exit(1);
+}
+
 if (force) {
   for (const table of ['tasks', 'health_checks', 'invoices', 'messages', 'faxes', 'voicemails', 'workflows', 'voice_agents', 'devices', 'sites', 'calls', 'listings', 'submissions', 'extensions', 'ivr_flows', 'trunks', 'optouts', 'merges', 'systems']) {
     db_.run(`DELETE FROM ${table}`);

@@ -16,7 +16,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -29,6 +29,7 @@ const Fastify = (await import('fastify')).default;
 const { getDb, db_ } = await import('../src/db/index.js');
 const { errorHandler } = await import('../src/lib/errors.js');
 const { registerFaxlineProxy } = await import('../src/routes/faxline.js');
+const { config } = await import('../src/config.js');
 
 getDb();
 
@@ -132,6 +133,63 @@ test('a valid hand-off creates the row, hands it to the switch, and reports its 
 
   const missing = await server.inject({ method: 'GET', url: '/api/faxline/outbound/fax_does_not_exist', headers: KEY });
   assert.equal(missing.statusCode, 404);
+});
+
+test('the cover page and every attachment travel as one document', async (t) => {
+  const wire = dialer();
+  const merges = [];
+  // Ghostscript is not installed on every machine that runs these tests; the
+  // seam under test is that the parts are combined and stored in order.
+  const merge = (inputs, output) => {
+    merges.push(inputs.length);
+    writeFileSync(output, Buffer.concat(inputs.map((path) => readFileSync(path))));
+    return { ok: true, error: '' };
+  };
+  const server = await app(t, { transmit: wire.transmit, merge });
+
+  const sent = await server.inject({
+    method: 'POST',
+    url: '/api/faxline/outbound',
+    headers: KEY,
+    payload: {
+      ref: 'test_cover',
+      to: '+14155550128',
+      subject: 'With a cover',
+      body: 'Cover plus an attachment.',
+      documents: [
+        { name: 'with-a-cover.pdf', mime: 'application/pdf', base64: Buffer.from('%PDF cover').toString('base64') },
+        { name: 'packet.pdf', mime: 'application/pdf', base64: Buffer.from('%PDF packet').toString('base64') },
+      ],
+    },
+  });
+
+  assert.equal(sent.statusCode, 201);
+  assert.deepEqual(merges, [2], 'the cover and the attachment are joined once');
+  assert.equal(wire.dials.length, 1);
+
+  const row = db_.get('SELECT attachment, attachment_name FROM faxes WHERE id = ?', [sent.json().fax.id]);
+  assert.equal(row.attachment_name, 'fax.pdf');
+  const stored = readFileSync(join(config.recordingsDir, row.attachment));
+  assert.equal(stored.toString('latin1'), '%PDF cover%PDF packet', 'the cover comes first');
+});
+
+test('a single document is not run through the merger', async (t) => {
+  const wire = dialer();
+  let merges = 0;
+  const server = await app(t, { transmit: wire.transmit, merge: () => (merges += 1, { ok: true }) });
+
+  const sent = await server.inject({
+    method: 'POST',
+    url: '/api/faxline/outbound',
+    headers: KEY,
+    payload: {
+      to: '+14155550129',
+      body: 'One page.',
+      document: { name: 'one.pdf', mime: 'application/pdf', base64: Buffer.from('%PDF one').toString('base64') },
+    },
+  });
+  assert.equal(sent.statusCode, 201);
+  assert.equal(merges, 0);
 });
 
 test('a resubmission is the same fax, not a second call', async (t) => {

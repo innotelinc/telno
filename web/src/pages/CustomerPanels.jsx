@@ -1,0 +1,904 @@
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../api.js';
+import { Badge, Button, Card, Empty, Input, Loading, Select, Textarea, useToast } from '../ui.jsx';
+
+/**
+ * The customer's own activity: calls, texts, voicemail, fax and the agents
+ * answering their numbers.
+ *
+ * Every read here is a `/api/me/*` route, which answers for the signed-in
+ * account and nothing else — the filtering happens on the server, so this page
+ * never has to trust itself to hide somebody else's row.
+ */
+
+const when = (value) =>
+  value
+    ? new Intl.DateTimeFormat('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(new Date(value))
+    : '—';
+
+const clock = (seconds) => {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const minutes = Math.floor(total / 60);
+  return `${minutes}:${String(total % 60).padStart(2, '0')}`;
+};
+
+const TONE = {
+  answered: 'success',
+  sent: 'success',
+  delivered: 'success',
+  received: 'success',
+  voicemail: 'warning',
+  busy: 'warning',
+  'no-answer': 'warning',
+  queued: 'warning',
+  sending: 'warning',
+  failed: 'danger',
+  congestion: 'danger',
+};
+
+function useList(path) {
+  const toast = useToast();
+  const [items, setItems] = useState(null);
+  const [error, setError] = useState('');
+  const load = async () => {
+    try {
+      const data = await api.get(path);
+      setItems(data.items || []);
+      setError('');
+    } catch (err) {
+      setError(err.message);
+      setItems([]);
+      toast.error('Could not load that', err.message);
+    }
+  };
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path]);
+  return { items, error, reload: load };
+}
+
+const sender = (item) => (item.direction === 'inbound' ? item.from : item.to);
+
+export function CallsTab() {
+  const { items, error } = useList('/me/calls');
+  if (!items) return <Loading rows={4} />;
+  if (!items.length) {
+    return (
+      <Card title="Calls" subtitle="Calls on your numbers and lines">
+        <Empty icon="calls" title={error || 'No calls yet'}>
+          A call to your number, from it, or answered at one of your extensions appears here with its recording when
+          one was kept.
+        </Empty>
+      </Card>
+    );
+  }
+  return (
+    <Card title="Calls" subtitle="Every call that touched your line, newest first">
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Direction</th>
+              <th>Number</th>
+              <th>Line</th>
+              <th>Length</th>
+              <th>Result</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((call) => (
+              <tr key={call.id}>
+                <td className="tiny dim">{when(call.startedAt)}</td>
+                <td>
+                  <Badge tone="neutral">{call.direction}</Badge>
+                </td>
+                <td className="mono">{sender(call) || '—'}</td>
+                <td className="tiny dim">{call.extension ? `ext. ${call.extension}` : '—'}</td>
+                <td className="mono">{call.duration ? clock(call.duration) : '—'}</td>
+                <td>
+                  <Badge tone={TONE[call.disposition] || 'neutral'}>{call.disposition}</Badge>
+                </td>
+                <td className="right">
+                  {call.audioUrl ? (
+                    <audio controls preload="none" src={call.audioUrl} style={{ height: 30, maxWidth: 180 }} />
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
+export function MessagesTab() {
+  const { items, error, reload } = useList('/me/messages');
+  const toast = useToast();
+  const [deleting, setDeleting] = useState('');
+
+  const remove = async (id) => {
+    if (!window.confirm('Delete this message? This cannot be undone.')) return;
+    setDeleting(id);
+    try {
+      await api.delete(`/me/messages/${id}`);
+      toast.success('Message deleted', 'It is gone from your history.');
+      reload();
+    } catch (err) {
+      toast.error('The message was not deleted', err.message);
+    } finally {
+      setDeleting('');
+    }
+  };
+
+  if (!items) return <Loading rows={4} />;
+  if (!items.length) {
+    return (
+      <Card title="Messages" subtitle="Texts on your numbers">
+        <Empty icon="message" title={error || 'No messages yet'}>
+          Texts sent to your number, and the ones sent from it, are kept here.
+        </Empty>
+      </Card>
+    );
+  }
+  return (
+    <Card title="Messages" subtitle="Texts sent to and from your numbers">
+      <div className="stack" style={{ gap: 10 }}>
+        {items.map((message) => (
+          <div
+            key={message.id}
+            className="stack"
+            style={{
+              gap: 4,
+              padding: '10px 12px',
+              borderRadius: 10,
+              border: '1px solid var(--border)',
+              alignSelf: message.direction === 'outbound' ? 'flex-end' : 'flex-start',
+              background: message.direction === 'outbound' ? 'var(--accent-soft)' : 'var(--bg-elev)',
+              maxWidth: 640,
+            }}
+          >
+            <div className="row" style={{ gap: 8, justifyContent: 'space-between' }}>
+              <span className="tiny mono">{sender(message)}</span>
+              <span className="tiny dim">{when(message.sentAt)}</span>
+            </div>
+            <span style={{ whiteSpace: 'pre-wrap' }}>{message.body || '(empty)'}</span>
+            <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+              <Badge tone="neutral">{message.channel}</Badge>
+              <Badge tone={TONE[message.status] || 'neutral'}>{message.status}</Badge>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon="trash"
+                loading={deleting === message.id}
+                onClick={() => remove(message.id)}
+                aria-label="Delete this message"
+                title="Delete message"
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export function VoicemailTab() {
+  const { items, error, reload } = useList('/me/voicemail');
+  const toast = useToast();
+  const [deleting, setDeleting] = useState('');
+
+  const remove = async (id) => {
+    if (!window.confirm('Delete this voicemail? This cannot be undone.')) return;
+    setDeleting(id);
+    try {
+      await api.delete(`/me/voicemail/${id}`);
+      toast.success('Voicemail deleted', 'It is gone from your line and the switch.');
+      reload();
+    } catch (err) {
+      toast.error('The voicemail was not deleted', err.message);
+    } finally {
+      setDeleting('');
+    }
+  };
+
+  if (!items) return <Loading rows={4} />;
+  if (!items.length) {
+    return (
+      <Card title="Voicemail" subtitle="Messages left on your line">
+        <Empty icon="voicemail" title={error || 'No voicemail yet'}>
+          When someone leaves a message on one of your lines it appears here, with the transcript when one exists.
+        </Empty>
+      </Card>
+    );
+  }
+  return (
+    <Card title="Voicemail" subtitle="Messages left on your lines">
+      <div className="stack" style={{ gap: 12 }}>
+        {items.map((message) => (
+          <div key={message.id} className="stack" style={{ gap: 6, borderBottom: '1px solid var(--border)', paddingBottom: 12 }}>
+            <div className="row wrap" style={{ gap: 8, justifyContent: 'space-between' }}>
+              <span className="mono">
+                {message.from} {message.extension ? <span className="tiny dim">· ext. {message.extension}</span> : null}
+              </span>
+              <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                <span className="tiny dim">
+                  {when(message.receivedAt)} · {clock(message.duration)}
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon="trash"
+                  loading={deleting === message.id}
+                  onClick={() => remove(message.id)}
+                  aria-label="Delete this voicemail"
+                  title="Delete voicemail"
+                />
+              </div>
+            </div>
+            {message.transcript ? (
+              <p className="tiny" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
+                {message.transcript}
+              </p>
+            ) : (
+              <span className="tiny dim">No transcript.</span>
+            )}
+            {message.audioUrl ? <audio controls preload="none" src={message.audioUrl} style={{ maxWidth: 380 }} /> : null}
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+const BLANK_FAX = { to: '', subject: '', body: '' };
+
+export function FaxTab() {
+  const toast = useToast();
+  const [tab, setTab] = useState('all');
+  const [items, setItems] = useState(null);
+  const [form, setForm] = useState(BLANK_FAX);
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const input = useRef(null);
+
+  const load = async () => {
+    try {
+      setItems((await api.get('/me/fax')).items || []);
+    } catch (err) {
+      setItems([]);
+      toast.error('Could not load your faxes', err.message);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const send = async () => {
+    setBusy(true);
+    try {
+      // With a document attached the row is queued first, the file is uploaded
+      // against it, and only then is the switch told to transmit.
+      const payload = { ...form, queue: !!file };
+      const created = await api.post('/me/fax', payload);
+      if (file) {
+        await api.putFile(`/me/fax/${created.fax.id}/attachment`, file);
+        await api.post(`/me/fax/${created.fax.id}/send`, {});
+      }
+      toast.success('Fax handed to the switch', `${form.to} — the result appears in the list as it comes back.`);
+      setForm(BLANK_FAX);
+      setFile(null);
+      if (input.current) input.current.value = '';
+      load();
+    } catch (err) {
+      toast.error('The fax was not sent', err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rows = (items || []).filter((fax) => tab === 'all' || fax.direction === tab);
+
+  return (
+    <div className="stack" style={{ gap: 14 }}>
+      <Card title="Send a fax" subtitle="Typed text or a PDF/scan, over the same line your calls use">
+        <form
+          className="stack"
+          style={{ gap: 12 }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!busy) send();
+          }}
+        >
+          <div className="grid two">
+            <Input
+              label="Send to"
+              value={form.to}
+              placeholder="+1 415 555 0134"
+              onChange={(event) => setForm({ ...form, to: event.target.value })}
+              required
+            />
+            <Input
+              label="Subject"
+              value={form.subject}
+              placeholder="Invoice 2041"
+              onChange={(event) => setForm({ ...form, subject: event.target.value })}
+            />
+          </div>
+          <Textarea
+            label="Pages"
+            value={form.body}
+            rows={5}
+            placeholder="The text of the fax. Leave this empty when you attach a document."
+            onChange={(event) => setForm({ ...form, body: event.target.value })}
+          />
+          <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
+            <input
+              ref={input}
+              type="file"
+              accept="application/pdf,image/png,image/jpeg,image/tiff"
+              onChange={(event) => setFile(event.target.files?.[0] || null)}
+            />
+            <Button type="submit" variant="primary" icon="printer" loading={busy} disabled={!form.to.trim()}>
+              Send fax
+            </Button>
+            <span className="tiny dim">Fax is billed with your line, not per page.</span>
+          </div>
+        </form>
+      </Card>
+
+      <Card
+        title="Fax history"
+        subtitle="Sent and received on your numbers"
+        actions={
+          <Select value={tab} onChange={(event) => setTab(event.target.value)} style={{ width: 160 }}>
+            <option value="all">All faxes</option>
+            <option value="inbound">Received</option>
+            <option value="outbound">Sent</option>
+          </Select>
+        }
+      >
+        {!items ? (
+          <Loading rows={3} />
+        ) : rows.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Direction</th>
+                  <th>Number</th>
+                  <th>Subject</th>
+                  <th>Pages</th>
+                  <th>Status</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((fax) => (
+                  <tr key={fax.id}>
+                    <td className="tiny dim">{when(fax.at)}</td>
+                    <td>
+                      <Badge tone="neutral">{fax.direction}</Badge>
+                    </td>
+                    <td className="mono">{fax.direction === 'inbound' ? fax.from : fax.to}</td>
+                    <td className="tiny">{fax.subject || fax.body.slice(0, 48) || '—'}</td>
+                    <td className="mono">{fax.pages || 1}</td>
+                    <td>
+                      <Badge tone={TONE[fax.status] || 'neutral'}>{fax.status}</Badge>
+                      {fax.error ? <div className="tiny dim">{fax.error}</div> : null}
+                    </td>
+                    <td className="right">
+                      {fax.attachmentUrl ? (
+                        <a className="btn ghost sm" href={fax.attachmentUrl} target="_blank" rel="noreferrer">
+                          Open
+                        </a>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty icon="printer" title="No faxes here yet">
+            A fax sent or received on your number is kept here with its pages.
+          </Empty>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+export function AgentsTab() {
+  const toast = useToast();
+  const [items, setItems] = useState(null);
+  const [drafts, setDrafts] = useState({});
+  const [busy, setBusy] = useState('');
+
+  const load = async () => {
+    try {
+      const data = await api.get('/me/agents');
+      setItems(data.items || []);
+      setDrafts(Object.fromEntries((data.items || []).map((agent) => [agent.id, agent.greeting])));
+    } catch (err) {
+      setItems([]);
+      toast.error('Could not load your voice agents', err.message);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const patch = async (agent, changes, label) => {
+    setBusy(agent.id);
+    try {
+      await api.patch(`/me/agents/${agent.id}`, changes);
+      toast.success('Saved', label);
+      load();
+    } catch (err) {
+      toast.error('Could not save that', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  if (!items) return <Loading rows={3} />;
+  if (!items.length) {
+    return (
+      <Card title="Voice agents" subtitle="Agents answering your numbers">
+        <Empty icon="wave" title="No agent on your numbers yet">
+          An agent can answer your line, greet callers and take a message. Ask support to attach one to your number and
+          it appears here, ready to manage.
+        </Empty>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="stack" style={{ gap: 14 }}>
+      {items.map((agent) => (
+        <Card
+          key={agent.id}
+          title={agent.name}
+          subtitle={agent.number ? `Answers ${agent.number}` : 'Not attached to a number'}
+          actions={<Badge tone={agent.status === 'active' ? 'success' : 'warning'}>{agent.status}</Badge>}
+        >
+          <div className="stack" style={{ gap: 10 }}>
+            <Textarea
+              label="What it says when it answers"
+              value={drafts[agent.id] ?? ''}
+              rows={3}
+              onChange={(event) => setDrafts({ ...drafts, [agent.id]: event.target.value })}
+            />
+            <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={busy === agent.id}
+                disabled={(drafts[agent.id] ?? '') === agent.greeting}
+                onClick={() => patch(agent, { greeting: drafts[agent.id] ?? '' }, 'Greeting updated')}
+              >
+                Save greeting
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={busy === agent.id}
+                onClick={() =>
+                  patch(
+                    agent,
+                    { status: agent.status === 'active' ? 'paused' : 'active' },
+                    agent.status === 'active' ? 'Agent paused' : 'Agent answering again'
+                  )
+                }
+              >
+                {agent.status === 'active' ? 'Pause agent' : 'Turn agent on'}
+              </Button>
+              <span className="tiny dim">
+                {agent.callsHandled} call{agent.callsHandled === 1 ? '' : 's'} handled
+                {agent.avgHandlingSec ? ` · ${clock(agent.avgHandlingSec)} average` : ''}
+              </span>
+            </div>
+          </div>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The customer's telephony, read-only.
+ *
+ * The operator console owns the switch: creating a line, buying a DID, editing
+ * a trunk. This is the same inventory from the other side of the glass — what
+ * the customer holds, which carrier carries it, and where each number lands —
+ * with no control that could silently change a carrier credential.
+ */
+function useTelephony() {
+  const toast = useToast();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let canceled = false;
+    api
+      .get('/me/telephony')
+      .then((result) => !canceled && setData(result.items || {}))
+      .catch((err) => {
+        if (canceled) return;
+        setError(err.message);
+        setData({ extensions: [], trunks: [], routing: [] });
+        toast.error('Could not load your telephony', err.message);
+      });
+    return () => {
+      canceled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return { data, error };
+}
+
+function ForwardingCell({ line }) {
+  const toast = useToast();
+  const [value, setValue] = useState(line.forwardTo || '');
+  const [saved, setSaved] = useState(line.forwardTo || '');
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const result = await api.patch(`/me/line/${line.id}`, { forwardTo: value.trim() });
+      setValue(result.line.forwardTo || '');
+      setSaved(result.line.forwardTo || '');
+      toast.success(
+        result.line.forwardTo ? 'Forwarding updated' : 'Forwarding removed',
+        result.line.forwardTo
+          ? `Calls to ${line.extension} now go to ${result.line.forwardTo}.`
+          : `Calls to ${line.extension} ring the extension again.`
+      );
+    } catch (err) {
+      toast.error('Could not update forwarding', err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="row" style={{ gap: 4, minWidth: 190 }}>
+      <Input
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        placeholder="Ext or +1 413 555 0123"
+        aria-label={`Forward calls to for extension ${line.extension}`}
+      />
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={save}
+        loading={busy}
+        disabled={value.trim() === saved}
+      >
+        Save
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * The line's own voicemail greeting, in the customer's words.
+ *
+ * Text, not a recording: the platform speaks it and puts the file on the
+ * switch, so a customer can change what a caller hears from a phone or a
+ * laptop without booking a studio. An empty field keeps the default sentence.
+ */
+function GreetingEditor({ line, onClose }) {
+  const toast = useToast();
+  const [greeting, setGreeting] = useState(null);
+  const [form, setForm] = useState({ unavailable: '', busy: '' });
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .get(`/me/line/${line.id}/greeting`)
+      .then((data) => {
+        if (!live) return;
+        setGreeting(data.greeting);
+        setForm({
+          unavailable: data.greeting.customUnavailable ? data.greeting.unavailable : '',
+          busy: data.greeting.busy || '',
+        });
+      })
+      .catch((err) => toast.error('Could not load the greeting', err.message));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [line.id]);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const result = await api.put(`/me/line/${line.id}/greeting`, form);
+      setGreeting(result.greeting);
+      toast.success('Greeting saved', 'Callers will hear the new recording on the next call.');
+    } catch (err) {
+      toast.error('Could not save the greeting', err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card
+      title={`Greeting for ${line.extension}`}
+      subtitle={greeting?.updatedAt ? `Last recorded ${when(greeting.updatedAt)}` : 'Not recorded yet'}
+      actions={
+        <div className="row" style={{ gap: 6 }}>
+          {greeting?.files?.unavail ? (
+            <audio
+              controls
+              preload="none"
+              src={`/api/me/line/${line.id}/greeting/audio?kind=unavail&v=${encodeURIComponent(greeting.updatedAt || '')}`}
+              style={{ height: 30, width: 180 }}
+            />
+          ) : null}
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      }
+    >
+      <div className="stack" style={{ gap: 10 }}>
+        <Textarea
+          label="When the line does not answer"
+          rows={3}
+          maxLength={600}
+          value={form.unavailable}
+          onChange={(event) => setForm({ ...form, unavailable: event.target.value })}
+          placeholder={greeting?.defaultUnavailable || 'You have reached this line. Please leave a message after the tone.'}
+          hint="Spoken by text-to-speech. Leave empty to use the default sentence with your name or number."
+        />
+        <Textarea
+          label="When the line is busy (optional)"
+          rows={2}
+          maxLength={600}
+          value={form.busy}
+          onChange={(event) => setForm({ ...form, busy: event.target.value })}
+          placeholder="The line is busy. Please leave a message after the tone."
+          hint="Leave empty for the switch's own busy prompt."
+        />
+        <div className="row" style={{ gap: 8 }}>
+          <Button size="sm" loading={busy} onClick={save}>
+            Save and record
+          </Button>
+          <span className="tiny dim">This is what an unanswered call to {line.number || line.extension} hears.</span>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+export function ExtensionsTab({ lines = [] }) {
+  const [greetingFor, setGreetingFor] = useState(null);
+  return (
+    <>
+      <Card title="Extensions" subtitle="The lines on your account">
+        {lines.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Extension</th>
+                  <th>Name</th>
+                  <th>Number</th>
+                  <th>Voicemail</th>
+                  <th>Do not disturb</th>
+                  <th>Forwarding</th>
+                  <th>Greeting</th>
+                  <th>State</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lines.map((line) => (
+                  <tr key={line.id}>
+                    <td className="mono">{line.extension}</td>
+                    <td>{line.displayName || '—'}</td>
+                    <td className="mono">{line.number || '—'}</td>
+                    <td className="tiny dim">{line.voicemail ? 'On' : 'Off'}</td>
+                    <td className="tiny dim">{line.dnd ? 'On' : 'Off'}</td>
+                    <td>
+                      <ForwardingCell line={line} />
+                    </td>
+                    <td>
+                      {line.voicemail ? (
+                        <Button size="sm" variant="ghost" icon="mic" onClick={() => setGreetingFor(line)}>
+                          Edit
+                        </Button>
+                      ) : (
+                        <span className="tiny dim">No box</span>
+                      )}
+                    </td>
+                    <td>
+                      <Badge tone={line.enabled && !line.suspendedByBilling ? 'success' : 'warning'}>
+                        {line.suspendedByBilling ? 'Suspended for billing' : line.enabled ? 'Live' : 'Off'}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty icon="users" title="No extensions yet">
+            An extension appears here once a line is assigned to your account.
+          </Empty>
+        )}
+      </Card>
+      {greetingFor ? <GreetingEditor line={greetingFor} onClose={() => setGreetingFor(null)} /> : null}
+    </>
+  );
+}
+
+export function TrunksTab() {
+  const { data, error } = useTelephony();
+  if (!data) return <Loading rows={3} />;
+  const rows = data.trunks || [];
+  return (
+    <Card title="Trunks" subtitle="The carriers carrying your numbers">
+      {rows.length ? (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Carrier</th>
+                <th>Numbers</th>
+                <th>Region</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((trunk) => (
+                <tr key={trunk.provider}>
+                  <td>{trunk.provider}</td>
+                  <td className="mono">{trunk.numbers}</td>
+                  <td className="tiny dim">{trunk.regions || '—'}</td>
+                  <td>
+                    <Badge tone="success">{trunk.status}</Badge>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <Empty icon="server" title={error || 'No carrier trunks yet'}>
+          A carrier appears here when a number on your account is bought and routed through it.
+        </Empty>
+      )}
+      <p className="tiny dim" style={{ marginBottom: 0 }}>
+        Carrier credentials and trunk changes stay with Telno support; your numbers keep working while they are made.
+      </p>
+    </Card>
+  );
+}
+
+export function RoutingTab() {
+  const { data, error } = useTelephony();
+  if (!data) return <Loading rows={3} />;
+  const rows = data.routing || [];
+  return (
+    <Card title="Call routing" subtitle="Where a call to each of your numbers lands">
+      {rows.length ? (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Number</th>
+                <th>Extension</th>
+                <th>Answers at</th>
+                <th>Fax</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((route) => (
+                <tr key={route.id}>
+                  <td className="mono">{route.number}</td>
+                  <td className="mono">{route.extension || '—'}</td>
+                  <td>{route.destination}</td>
+                  <td className="tiny dim">{route.faxMode === 'voice' ? 'Off' : route.faxMode}</td>
+                  <td>
+                    <Badge tone="neutral">{route.status}</Badge>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <Empty icon="branch" title={error || 'No numbers routed yet'}>
+          Once a number is assigned to your account, this is where it rings and who answers it.
+        </Empty>
+      )}
+      <p className="tiny dim" style={{ marginBottom: 0 }}>
+        Change where a line rings on its own card under Extensions, or ask support to move a number to a new destination.
+      </p>
+    </Card>
+  );
+}
+
+/**
+ * Voice agents, when the add-on is not on the account.
+ *
+ * Deliberately a shop window and not a switch: the agent tools only render when
+ * the entitlement check says the add-on is live. Below it are the plans that
+ * sell it, from the same catalogue the public subscribe page reads, so the
+ * price a customer is shown here is the price they are charged.
+ */
+export function VoiceAgentsAddon({ plans = [], subscribeUrl = '/subscribe' }) {
+  const money = (cents, currency = 'USD') =>
+    new Intl.NumberFormat('en-US', { style: 'currency', currency }).format((cents || 0) / 100);
+  return (
+    <div className="stack" style={{ gap: 14 }}>
+      <Card title="Voice agents" subtitle="An add-on for the numbers you already have">
+        <div className="stack" style={{ gap: 10 }}>
+          <Badge tone="warning">Add-on</Badge>
+          <p style={{ margin: 0 }}>
+            A voice agent answers your line, greets the caller and takes a message. It is not included in a calling
+            plan: it is added to the line you already pay for, and the agent tools open here as soon as the add-on is
+            active.
+          </p>
+          {plans.length ? (
+            <div className="stack" style={{ gap: 8 }}>
+              {plans.map((plan) => (
+                <div
+                  key={plan.id}
+                  className="row wrap"
+                  style={{
+                    gap: 12,
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '10px 12px',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                  }}
+                >
+                  <div>
+                    <strong>{plan.name}</strong>
+                    <div className="tiny dim">{plan.tagline}</div>
+                  </div>
+                  <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+                    <span className="mono">
+                      {money(plan.priceCents, plan.currency)}/{plan.interval}
+                    </span>
+                    <a className="btn primary sm" href={`${subscribeUrl}?plan=${encodeURIComponent(plan.slug)}`}>
+                      Add it
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span className="tiny dim">No add-on is on sale right now. Ask support to enable voice agents on your line.</span>
+          )}
+          <span className="tiny dim">
+            The add-on is billed with your subscription and can be cancelled without changing your calling plan.
+          </span>
+        </div>
+      </Card>
+    </div>
+  );
+}

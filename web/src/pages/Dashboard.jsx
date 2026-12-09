@@ -209,7 +209,7 @@ export default function Dashboard() {
                 {system.probe ? (
                   <span
                     className={`dot ${
-                      system.probe.state === 'up' ? 'live' : system.probe.state === 'auth' ? 'warn' : 'down'
+                      system.probe.state === 'up' || system.probe.state === 'auth' ? 'live' : 'down'
                     }`}
                   />
                 ) : null}

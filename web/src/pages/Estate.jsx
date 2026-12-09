@@ -339,7 +339,7 @@ export default function Estate() {
         subtitle="Handsets, gateways, ATAs and door phones — one row per box on a wall"
         bodyClass="tight"
         actions={
-          <div className="row" style={{ gap: 10 }}>
+          <div className="row wrap" style={{ gap: 10 }}>
             <Tabs
               value={tab}
               onChange={setTab}

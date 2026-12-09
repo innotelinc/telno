@@ -29,26 +29,34 @@ const BLANK_SECURE = { to: '', body: '' };
  * as one list would hide the difference that matters — whether a third party
  * carries the message — so they are separate tabs.
  */
-export default function Messages() {
+export default function Messages({ embedded = false }) {
   const toast = useToast();
   const [mode, setMode] = useState('sms');
+  const modeTabs = (
+    <Tabs
+      value={mode}
+      onChange={setMode}
+      tabs={[
+        { value: 'sms', label: 'Texts' },
+        { value: 'secure', label: 'Secure' },
+      ]}
+      label="Message type"
+    />
+  );
 
   return (
     <>
-      <PageHeader
-        title="Messages"
-        subtitle="Texts on your numbers, and secure messages that never leave this platform"
-        actions={
-          <Tabs
-            value={mode}
-            onChange={setMode}
-            tabs={[
-              { value: 'sms', label: 'Texts' },
-              { value: 'secure', label: 'Secure' },
-            ]}
-          />
-        }
-      />
+      {embedded ? (
+        <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 10 }}>
+          {modeTabs}
+        </div>
+      ) : (
+        <PageHeader
+          title="Messages"
+          subtitle="Texts on your numbers, and secure messages that never leave this platform"
+          actions={modeTabs}
+        />
+      )}
       {mode === 'sms' ? <CarrierMessages toast={toast} /> : <SecureMessages toast={toast} />}
     </>
   );

@@ -98,13 +98,38 @@ test('a prospect is enough, and so is a run id', async (t) => {
     method: 'POST',
     url: '/public/interviews/reports',
     headers: KEY,
-    payload: { runId: 'run_2026_12_01_a', score: 81, verdict: 'hire' },
+    payload: {
+      runId: 'run_2026_12_01_a',
+      score: 81,
+      verdict: 'hire',
+      recordingUrl: 'https://agent.telno.services/api/v1/artifacts/run_2026_12_01_a/recording',
+      consentState: 'ca',
+    },
   });
   assert.equal(regraded.statusCode, 200);
   assert.equal(regraded.json().replaced, true);
   assert.equal(regraded.json().report.id, runOnly.json().report.id);
   assert.equal(regraded.json().report.score, 81);
+  // The report keeps the audio and the notice beside the grade.
+  assert.equal(regraded.json().report.recordingUrl, 'https://agent.telno.services/api/v1/artifacts/run_2026_12_01_a/recording');
+  assert.equal(regraded.json().report.recording.state, 'CA');
+  assert.equal(regraded.json().report.recording.stateName, 'California');
+  assert.equal(regraded.json().report.recording.consent, 'all');
   assert.equal(count(), 2, 'one named report and one run, not one per post');
+});
+
+test('a recording link that is not http is dropped, not stored', async (t) => {
+  const server = await app(t);
+  const posted = await server.inject({
+    method: 'POST',
+    url: '/public/interviews/reports',
+    headers: KEY,
+    payload: { prospect: 'Audio check', recordingUrl: 'javascript:alert(1)', consentState: 'ZZ' },
+  });
+  assert.equal(posted.statusCode, 201);
+  assert.equal(posted.json().report.recordingUrl, '');
+  assert.equal(posted.json().report.recording, null);
+  assert.equal(posted.json().report.recording?.state, undefined);
 });
 
 test('the key is still the only way in without a session', async (t) => {
@@ -119,4 +144,45 @@ test('the key is still the only way in without a session', async (t) => {
   });
   assert.equal(anonymous.statusCode, 401);
   assert.equal(count(), before);
+});
+
+test('the notice played on the call is kept with the report', async (t) => {
+  const server = await app(t);
+  const notice =
+    'This call is being recorded. The law in California requires everyone on the call to agree to being recorded. Do you agree to this call being recorded?';
+  const res = await server.inject({
+    method: 'POST',
+    url: '/public/interviews/reports',
+    headers: KEY,
+    payload: {
+      runId: 'run-notice-1',
+      prospect: 'Notice Test',
+      recordingUrl: 'https://recordings.example/1.wav',
+      consentState: 'CA',
+      disclaimer: notice,
+    },
+  });
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.json().report.disclaimer, notice);
+  assert.equal(res.json().report.recordingUrl, 'https://recordings.example/1.wav');
+});
+
+test('where the caller said they were is kept with the report', async (t) => {
+  const server = await app(t);
+  const res = await server.inject({
+    method: 'POST',
+    url: '/public/interviews/reports',
+    headers: KEY,
+    payload: {
+      runId: 'run-location-1',
+      prospect: 'Location Test',
+      callerLocation: 'Austin, Texas.',
+      confirmedState: 'tx',
+    },
+  });
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.json().report.callerLocation, 'Austin, Texas.');
+  assert.equal(res.json().report.callerCity, 'Austin');
+  assert.equal(res.json().report.confirmedState, 'TX');
+  assert.equal(res.json().report.confirmedStateName, 'Texas');
 });

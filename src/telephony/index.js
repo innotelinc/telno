@@ -4,7 +4,16 @@ import { db_, newId, now } from '../db/index.js';
 import { config } from '../config.js';
 import { logEvent } from '../lib/audit.js';
 import { onFaxEvent } from '../lib/fax.js';
-import { asteriskTime, directionFor, DISPOSITIONS, mergeFields, realDestination, trunkForChannel } from './call-log.js';
+import { syncVoicemails } from '../lib/voicemail-sync.js';
+import {
+  asteriskTime,
+  directionFor,
+  dispositionForCdr,
+  dispositionForHangup,
+  mergeFields,
+  realDestination,
+  trunkForChannel,
+} from './call-log.js';
 
 const channels = new Map();
 // Every leg of one call carries the same Linkedid: the Local channel wrapper,
@@ -20,7 +29,19 @@ const channelKeys = new Map();
 // MixMonitor reports its file when recording starts and stops; the call row is
 // stamped with it so the console can play the audio back after the hangup.
 const recordings = new Map();
+// A phone that rang and was not picked up is a missed call, not a failed one —
+// but the Local channel that carried the ring reports `No route to destination`
+// for the branch whose AOR had no device, and every leg hangs up with its own
+// cause. Remember the ring against the call, not the leg, so the strongest
+// hangup cause cannot turn a missed call into a failure.
+const rangCalls = new Map();
 let started = false;
+
+function rememberRang(call) {
+  if (!call) return;
+  rangCalls.set(call, true);
+  if (rangCalls.size > 500) rangCalls.delete(rangCalls.keys().next().value);
+}
 
 const AUDIO_EXT = /\.(wav|wav49|gsm|ulaw|alaw|sln|g722|ogg|mp3)$/i;
 
@@ -158,6 +179,19 @@ function callKey(msg) {
 const digits = (value) => String(value ?? '').replace(/\D/g, '').slice(-10);
 
 /**
+ * The zone the switch keeps its clock in. Its CDR records carry that wall clock
+ * with no offset, so the reader has to know the zone they were written in; the
+ * platform's own setting is the one the dialplan already uses.
+ */
+const switchZone = () => {
+  try {
+    return db_.get("SELECT value FROM settings WHERE key = 'telephony.timezone'")?.value || '';
+  } catch {
+    return '';
+  }
+};
+
+/**
  * The row a nameless CDR belongs to.
  *
  * cdr_manager only sends the leg's identity when the switch is told to log it,
@@ -194,6 +228,9 @@ export function ingestEvent(msg) {
     // the hangup that follows a silent transmission is a failure, not a lost row.
     // The switch spells these `FAXStatus`, `SendFAX` and `ReceiveFAX`; a filter
     // listing `FaxStatus` hears none of them and every send looks hung.
+    // A message is written by the switch while the call is still ending, so the
+    // sweep runs on the event rather than on the next console refresh.
+    if (/^(messagewaiting|voicemailuserentry)$/i.test(msg.Event || '')) syncVoicemails();
     if (/^(originate(response)?|faxstatus|sendfax|receivefax|hangup)$/i.test(msg.Event || '')) {
       // The fax handler needs the call's own state to name an inbound document:
       // the event says what arrived, the channel says who sent it and to which
@@ -219,6 +256,10 @@ export function ingestEvent(msg) {
           track(msg.Uniqueid, { dialed: msg.Destination || '' });
         } else if (msg.SubEvent === 'End' && msg.DialStatus === 'ANSWER') {
           track(msg.Uniqueid, { answered: Date.now() });
+        } else if (/^(noanswer|cancel)$/i.test(String(msg.DialStatus || ''))) {
+          // NOANSWER and CANCEL mean a phone rang and nobody picked up.
+          // CHANUNAVAIL is the opposite: there was nothing there to ring.
+          rememberRang(callKey(msg));
         }
         break;
       }
@@ -258,7 +299,12 @@ export function ingestEvent(msg) {
           ended_at: new Date(endedAt).toISOString(),
           duration,
           billsec,
-          disposition: !info.answered ? (msg.Cause === '16' ? 'no-answer' : 'failed') : billsec > 0 ? 'answered' : 'no-answer',
+          disposition: dispositionForHangup({
+            answered: !!info.answered,
+            billsec,
+            cause: msg.Cause,
+            rang: rangCalls.has(call),
+          }),
           hangup_cause: msg['Cause-txt'] || '',
           recording: recordings.get(msg.Uniqueid) || '',
         });
@@ -275,6 +321,7 @@ export function ingestEvent(msg) {
       }
       case 'Cdr': {
         // cdr_manager gives us authoritative values; they win over estimates.
+        const legKey = callKey(msg);
         const patch = {
           direction: directionFor(msg.DestinationContext, msg.Channel),
           from_number: msg.Source || '',
@@ -284,12 +331,15 @@ export function ingestEvent(msg) {
           // The trunk column names the leg the call used, never the dialplan's
           // dial string: `PJSIP/webrtc-101,25,tT` is a target, not a trunk.
           trunk: trunkForChannel(msg.Channel),
-          started_at: asteriskTime(msg.StartTime) || now(),
-          answered_at: asteriskTime(msg.AnswerTime),
-          ended_at: asteriskTime(msg.EndTime),
+          started_at: asteriskTime(msg.StartTime, switchZone()) || now(),
+          answered_at: asteriskTime(msg.AnswerTime, switchZone()),
+          ended_at: asteriskTime(msg.EndTime, switchZone()),
           duration: Number(msg.Duration) || 0,
           billsec: Number(msg.BillableSeconds) || 0,
-          disposition: DISPOSITIONS[msg.Disposition] || 'unknown',
+          disposition: dispositionForCdr(msg.Disposition, {
+            rang: rangCalls.has(legKey),
+            cause: msg['Cause-txt'] || '',
+          }),
           hangup_cause: msg['Cause-txt'] || '',
           cost: Number(msg.Cost) || 0,
           // Undefined, not empty: a CDR arriving after the Hangup must not wipe
@@ -301,7 +351,6 @@ export function ingestEvent(msg) {
         // to may already have a row, and that row is the one to write into — in
         // particular the CDR may arrive *before* the hangup that opens the row,
         // so the leg's own key is used even when nothing is stored under it yet.
-        const legKey = callKey(msg);
         const known = [legKey, channelKeys.get(msg.Channel), channelKeys.get(msg.DestinationChannel)].filter(Boolean);
         const existing = known.find((candidate) =>
           db_.get('SELECT 1 AS hit FROM calls WHERE call_id = ?', [candidate])
@@ -327,8 +376,25 @@ export function startTelephony() {
   started = true;
   const client = ami();
   client.on('event', (msg) => ingestEvent(msg));
-  client.on('connected', () => console.log('[telephony] AMI connected'));
+  client.on('connected', () => {
+    console.log('[telephony] AMI connected');
+    // A mailbox that filled up while the API was down is still the record; the
+    // console reads the same spool the switch writes.
+    sweepVoicemails();
+  });
   client.on('disconnected', () => console.warn('[telephony] AMI disconnected, retrying'));
+  // A quiet switch sends no event when a message is left by another path, so a
+  // slow sweep keeps the tab truthful without waiting for one.
+  setInterval(sweepVoicemails, 15_000).unref?.();
+}
+
+function sweepVoicemails() {
+  try {
+    const result = syncVoicemails();
+    if (result.added) console.log(`[telephony] imported ${result.added} voicemail(s)`);
+  } catch (err) {
+    console.error('[telephony] voicemail sweep failed', err.message);
+  }
 }
 
 export async function telephonyStatus() {

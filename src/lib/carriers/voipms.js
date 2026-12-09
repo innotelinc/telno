@@ -292,6 +292,34 @@ const smsDestination = (number) => {
  * longer notice is refused instead of being cut in half, because a truncated
  * code is worse than no text at all.
  */
+/**
+ * What VoIP.ms says about SMS on one of our DIDs, cached for ten minutes.
+ *
+ * `sendSMS` answers `success` for a DID that cannot carry SMS at all, so the
+ * provider's own inventory is the only place the truth is stated. Sending from
+ * such a number is a message accepted by the API and delivered to nobody, which
+ * is exactly what a verification code must never be.
+ */
+const smsAvailability = new Map();
+
+async function senderSmsState(did) {
+  const hit = smsAvailability.get(did);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.state;
+  let state = { known: false, enabled: false, available: false };
+  try {
+    const info = await numberInfo(`+1${did}`);
+    state = info
+      ? { known: true, enabled: !!info.smsEnabled, available: !!info.smsAvailable }
+      : { known: false, enabled: false, available: false };
+  } catch {
+    // An inventory read that fails is not evidence against the DID: send, and
+    // let the carrier answer for itself.
+    state = { known: false, enabled: false, available: false };
+  }
+  smsAvailability.set(did, { at: Date.now(), state });
+  return state;
+}
+
 export async function sendSmsMessage({ to, text, from = '' }) {
   const sender = String(from || smsFrom().did || '');
   const did = providerDid(sender);
@@ -309,6 +337,16 @@ export async function sendSmsMessage({ to, text, from = '' }) {
   const message = String(text || '');
   if (!message) throw badRequest('A text needs a message');
   if (message.length > 160) throw badRequest('An SMS is limited to 160 characters');
+
+  const senderState = await senderSmsState(did);
+  if (senderState.known && !(senderState.enabled && senderState.available)) {
+    throw badRequest(
+      `VoIP.ms reports SMS is ${senderState.enabled ? 'not available' : 'switched off'} on the sending number ${providerDid(sender)}. ` +
+        'A text from it is accepted by the API and delivered to nobody. Turn SMS on for a DID in the VoIP.ms portal ' +
+        '(Main Menu → DID Numbers → Manage DIDs → SMS), then store that number as VOIPMS_SMS_DID in Settings → Text messages. ' +
+        'Until then the verification code cannot arrive by SMS.'
+    );
+  }
 
   const body = await call('sendSMS', { did, dst, message });
   return { delivered: true, provider: 'voipms', did, dst, raw: body };

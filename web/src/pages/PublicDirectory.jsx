@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, compactNumber } from '../api.js';
+import { api } from '../api.js';
 import { useBrand } from '../brand.jsx';
 import { Badge, Button, Card, Empty, Icon, Input, Loading, Select, useToast } from '../ui.jsx';
 
@@ -14,7 +14,6 @@ const KIND_OPTIONS = [
 export default function PublicDirectory({ host, search }) {
   const toast = useToast();
   const [domains, setDomains] = useState([]);
-  const [stats, setStats] = useState(null);
   const [domain, setDomain] = useState(null);
   const [query, setQuery] = useState('');
   const [country, setCountry] = useState('');
@@ -36,7 +35,6 @@ export default function PublicDirectory({ host, search }) {
         setDomain(data.domains.find((d) => d.host === wanted) || data.domains.find((d) => d.host === data.canonical) || data.domains[0]);
       })
       .catch(() => {});
-    api.get('/public/stats').then((data) => !canceled && setStats(data)).catch(() => {});
     api
       .get('/public/countries')
       .then((data) => !canceled && setCountryList(data.countries))
@@ -58,14 +56,10 @@ export default function PublicDirectory({ host, search }) {
 
   const runSearch = async (value, countryCode = country) => {
     const term = value ?? query;
-    if (!term.trim() && !countryCode) {
-      setResults(null);
-      return;
-    }
     setSearching(true);
     try {
       const data = await api.get(
-        `/public/search?q=${encodeURIComponent(term)}&limit=40${countryCode ? `&country=${countryCode}` : ''}`
+        `/public/search?q=${encodeURIComponent(term)}&limit=60${countryCode ? `&country=${countryCode}` : ''}`
       );
       setResults(data);
     } catch (err) {
@@ -77,7 +71,6 @@ export default function PublicDirectory({ host, search }) {
 
   useEffect(() => {
     clearTimeout(debounce.current);
-    if (!query.trim() && !country) return;
     debounce.current = setTimeout(() => runSearch(query), 320);
     return () => clearTimeout(debounce.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -102,11 +95,7 @@ export default function PublicDirectory({ host, search }) {
           </div>
           {directoryHost ? <div className="tiny dim mono truncate">{directoryHost}</div> : null}
         </div>
-        <div className="row right" style={{ gap: 6 }}>
-          <a className="btn ghost sm" href="/login">
-            Operator
-          </a>
-        </div>
+        <div className="row right" style={{ gap: 6 }} />
       </header>
 
       <section className="public-hero">
@@ -160,27 +149,6 @@ export default function PublicDirectory({ host, search }) {
             </button>
           </div>
         </div>
-
-        {stats ? (
-          <div className="stat-strip">
-            <div>
-              <b>{compactNumber(stats.listings)}</b>
-              <span>listings</span>
-            </div>
-            <div>
-              <b>{compactNumber(stats.verified)}</b>
-              <span>verified</span>
-            </div>
-            <div>
-              <b>{stats.countries}</b>
-              <span>countries</span>
-            </div>
-            <div>
-              <b>{stats.domains}</b>
-              <span>hostnames</span>
-            </div>
-          </div>
-        ) : null}
       </section>
 
       <main className="public-body">
@@ -196,7 +164,11 @@ export default function PublicDirectory({ host, search }) {
                   <div className="row tiny dim" style={{ padding: '10px 16px', borderBottom: '1px solid var(--border)' }}>
                     {results.total} {results.total === 1 ? 'result' : 'results'}
                     <span className="right">
-                      {results.mode === 'number' ? 'matched by number' : 'matched by name'}
+                      {results.mode === 'number'
+                        ? 'matched by number'
+                        : results.mode === 'browse'
+                          ? 'all public listings'
+                          : 'matched by name'}
                     </span>
                   </div>
                   {results.results.map((row) => (
@@ -235,10 +207,15 @@ export default function PublicDirectory({ host, search }) {
                   ))}
                 </>
               ) : (
-                <Empty icon="search" title="No match in the directory">
-                  {results.mode === 'number'
-                    ? 'This number has no public listing. You can add it with verification.'
-                    : 'Try a shorter name, or search by the phone number.'}
+                <Empty
+                  icon="search"
+                  title={results.mode === 'browse' ? 'No public listings yet' : 'No match in the directory'}
+                >
+                  {results.mode === 'browse'
+                    ? 'Be the first: list a number and verify it to appear here.'
+                    : results.mode === 'number'
+                      ? 'This number has no public listing. You can add it with verification.'
+                      : 'Try a shorter name, or search by the phone number.'}
                 </Empty>
               )
             ) : (

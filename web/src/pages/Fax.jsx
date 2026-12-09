@@ -19,7 +19,38 @@ const TONE = { received: 'success', sent: 'success', queued: 'warning', sending:
 
 const BLANK = { to: '', subject: '', pages: 1, body: '' };
 
-export default function Fax() {
+/**
+ * The document, on screen, before anyone downloads it. PDFs and images render
+ * in the browser; a fax page is a TIFF, which browsers do not decode, so that
+ * one shows what the record does know and points at Download.
+ */
+function FaxPreview({ fax }) {
+  const name = fax.attachmentName || fax.document || '';
+  const extension = (name.split('.').pop() || '').toLowerCase();
+  if (extension === 'pdf') {
+    return (
+      <iframe
+        title="Fax document"
+        src={`/api/faxes/${fax.id}/attachment`}
+        style={{ width: '100%', height: '60vh', border: 0, background: '#fff', borderRadius: 6 }}
+      />
+    );
+  }
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(extension)) {
+    return <img src={`/api/faxes/${fax.id}/attachment`} alt="Fax document" style={{ width: '100%', borderRadius: 6 }} />;
+  }
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      <p className="tiny dim">
+        A fax page is a TIFF image, which browsers do not display. Download it to open it in your fax viewer —
+        the page count and the sender are below.
+      </p>
+      {fax.body ? <p className="tiny">{fax.body}</p> : null}
+    </div>
+  );
+}
+
+export default function Fax({ embedded = false }) {
   const toast = useToast();
   const [items, setItems] = useState([]);
   const [summary, setSummary] = useState(null);
@@ -28,14 +59,17 @@ export default function Fax() {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('');
   const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState('');
   const [form, setForm] = useState(BLANK);
   const [file, setFile] = useState(null);
+  const [preview, setPreview] = useState(null);
   const fileInput = useRef(null);
 
   const load = async () => {
     try {
-      const data = await api.get(`/faxes${tab ? `?direction=${tab}` : ''}`);
+      const query = tab === 'archived' ? '?archived=1' : tab ? `?direction=${tab}` : '';
+      const data = await api.get(`/faxes${query}`);
       setItems(data.items);
       setSummary(data.summary);
     } catch (err) {
@@ -57,26 +91,73 @@ export default function Fax() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
+  const closeComposer = () => {
+    setOpen(false);
+    setEditing(null);
+    setForm(BLANK);
+    setFile(null);
+  };
+
+  const compose = () => {
+    setEditing(null);
+    setForm(BLANK);
+    setFile(null);
+    setOpen(true);
+  };
+
+  /** A queued fax is still a draft, so its fields can be corrected in place. */
+  const edit = (fax) => {
+    setEditing(fax);
+    setForm({ to: fax.to || '', subject: fax.subject || '', pages: fax.pages || 1, body: fax.body || '' });
+    setFile(null);
+    setOpen(true);
+  };
+
   const send = async () => {
     setBusy('new');
     try {
-      const data = await api.post('/faxes', {
+      const payload = {
         to: form.to,
         subject: form.subject,
         pages: form.pages,
         body: form.body,
         document: file?.name || '',
-      });
-      if (file) {
-        await api.putFile(`/faxes/${data.fax.id}/attachment`, file);
+      };
+      if (editing) {
+        await api.patch(`/faxes/${editing.id}`, {
+          to: payload.to,
+          subject: payload.subject,
+          pages: payload.pages,
+          body: payload.body,
+        });
+        if (file) {
+          await api.putFile(`/faxes/${editing.id}/attachment`, file);
+          await api.post(`/faxes/${editing.id}/send`, {});
+          toast.success('Fax sent', `${file.name} attached.`);
+        } else {
+          toast.success('Fax updated', 'It is still queued until you send it.');
+        }
+      } else {
+        // A file is uploaded to its own row after the insert, so that one path
+        // queues, uploads and then transmits. A typed page leaves for the
+        // switch right away — a fax behind a second button is a fax the
+        // operator believes was already sent.
+        const data = await api.post('/faxes', { ...payload, queue: Boolean(file) });
+        if (file) {
+          await api.putFile(`/faxes/${data.fax.id}/attachment`, file);
+          await api.post(`/faxes/${data.fax.id}/send`, {});
+          toast.success('Fax sent', `${file.name} attached.`);
+        } else {
+          toast.success('Fax sent', 'The switch is dialling now.');
+        }
       }
-      setOpen(false);
-      setForm(BLANK);
-      setFile(null);
+      closeComposer();
       load();
-      toast.success('Fax queued', file ? `${file.name} attached.` : 'Sent as a plain-text page.');
     } catch (err) {
-      toast.error('Could not queue the fax', err.message);
+      // A refusal keeps the queued row with the reason on it, so the operator
+      // can fix the number and press Send now rather than retyping the fax.
+      toast.error(editing ? 'Could not update the fax' : 'Could not send the fax', err.message);
+      load();
     } finally {
       setBusy('');
     }
@@ -98,6 +179,39 @@ export default function Fax() {
     }
   };
 
+  /**
+   * File a document away without losing it. Archive is the reversible choice;
+   * Delete asks first, because a received fax cannot be asked for again.
+   */
+  const archive = async (fax, archived) => {
+    setBusy(`a${fax.id}`);
+    try {
+      await api.post(`/faxes/${fax.id}/archive`, { archived });
+      load();
+      toast.success(archived ? 'Fax archived' : 'Fax restored', archived ? 'Find it on the Archived tab.' : 'Back in the history.');
+    } catch (err) {
+      toast.error('Could not file the fax', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const removeFax = async (fax) => {
+    const who = fax.direction === 'inbound' ? `from ${fax.from || 'an unknown number'}` : `to ${fax.to || 'an unknown number'}`;
+    if (!window.confirm(`Delete the fax ${who}? The document is removed for good.`)) return;
+    setBusy(`d${fax.id}`);
+    try {
+      await api.del(`/faxes/${fax.id}`);
+      setItems((list) => list.filter((item) => item.id !== fax.id));
+      load();
+      toast.success('Fax deleted');
+    } catch (err) {
+      toast.error('Could not delete the fax', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   /** Which numbers answer as a fax machine. */
   const setFaxMode = async (number, faxMode) => {
     try {
@@ -111,19 +225,26 @@ export default function Fax() {
 
   return (
     <>
-      <PageHeader
-        title="Fax"
-        subtitle="Inbound documents and outbound sends — a plain-text page or an uploaded document"
-        actions={
-          <>
-            {/* The workspace is a separate process the console proxies under this
-                session: same sign-in, and the place a cover page, the outbox
-                timeline and the send analytics live. */}
-            <a className="btn ghost" href="/faxline/">Faxline workspace</a>
-            <Button variant="primary" icon="printer" onClick={() => setOpen(true)}>Send fax</Button>
-          </>
-        }
-      />
+      {embedded ? (
+        <div className="row wrap" style={{ justifyContent: 'flex-end', gap: 8, marginBottom: 10 }}>
+          <a className="btn ghost" href="/faxline/">Faxline workspace</a>
+          <Button variant="primary" icon="printer" onClick={compose}>Send fax</Button>
+        </div>
+      ) : (
+        <PageHeader
+          title="Fax"
+          subtitle="Inbound documents and outbound sends — a plain-text page or an uploaded document"
+          actions={
+            <>
+              {/* The workspace is a separate process the console proxies under this
+                  session: same sign-in, and the place a cover page, the outbox
+                  timeline and the send analytics live. */}
+              <a className="btn ghost" href="/faxline/">Faxline workspace</a>
+              <Button variant="primary" icon="printer" onClick={compose}>Send fax</Button>
+            </>
+          }
+        />
+      )}
 
       <div className="grid stats">
         <Stat label="Inbound" value={summary?.inbound ?? '—'} foot="Received documents" />
@@ -199,6 +320,7 @@ export default function Fax() {
               { value: '', label: 'All' },
               { value: 'inbound', label: 'Inbound' },
               { value: 'outbound', label: 'Outbound' },
+              { value: 'archived', label: 'Archived' },
             ]}
           />
         }
@@ -231,9 +353,13 @@ export default function Fax() {
                     <td className="tiny">{fax.subject || '—'}</td>
                     <td className="tiny">
                       {fax.attachmentName ? (
-                        <a className="row" style={{ gap: 5, color: 'var(--accent)' }} href={fax.attachmentUrl} target="_blank" rel="noreferrer">
+                        <button
+                          className="row"
+                          style={{ gap: 5, color: 'var(--accent)', background: 'none', border: 0, padding: 0, cursor: 'pointer' }}
+                          onClick={() => setPreview(fax)}
+                        >
                           <span className="mono">{fax.attachmentName}</span>
-                        </a>
+                        </button>
                       ) : fax.body ? (
                         <span className="dim" title={fax.body}>
                           {fax.body.slice(0, 58)}
@@ -255,9 +381,21 @@ export default function Fax() {
                         <span className="tiny" style={{ color: 'var(--danger)' }} title={fax.error}>
                           {fax.error.slice(0, 40)}…
                         </span>
-                      ) : (
-                        <span className="tiny dim">—</span>
-                      )}
+                      ) : null}
+                      <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                        {fax.direction === 'outbound' && fax.status === 'queued' ? (
+                          <Button size="sm" variant="ghost" onClick={() => edit(fax)}>Edit</Button>
+                        ) : null}
+                        {fax.attachmentUrl ? (
+                          <Button size="sm" variant="ghost" onClick={() => setPreview(fax)}>View</Button>
+                        ) : null}
+                        <Button size="sm" variant="ghost" loading={busy === `a${fax.id}`} onClick={() => archive(fax, !fax.archived)}>
+                          {fax.archived ? 'Restore' : 'Archive'}
+                        </Button>
+                        <Button size="sm" variant="ghost" loading={busy === `d${fax.id}`} onClick={() => removeFax(fax)}>
+                          Delete
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -265,7 +403,7 @@ export default function Fax() {
             </table>
           </div>
         ) : (
-          <Empty icon="printer" title="No faxes here" action={<Button variant="primary" onClick={() => setOpen(true)}>Send one</Button>}>
+          <Empty icon="printer" title="No faxes here" action={<Button variant="primary" onClick={compose}>Send one</Button>}>
             Inbound faxes arrive on the DID that points at the fax service.
           </Empty>
         )}
@@ -273,19 +411,23 @@ export default function Fax() {
 
       {open ? (
         <Modal
-          title="Send fax"
-          subtitle="A plain-text page, a document, or both"
-          onClose={() => setOpen(false)}
+          title={editing ? 'Edit queued fax' : 'Send fax'}
+          subtitle={
+            editing
+              ? 'Correct the fields, then send when it is right — it is still queued'
+              : 'A plain-text page, a document, or both'
+          }
+          onClose={closeComposer}
           footer={
             <>
-              <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
+              <Button variant="ghost" onClick={closeComposer}>Cancel</Button>
               <Button
                 variant="primary"
                 loading={busy === 'new'}
-                disabled={!form.to.trim() || (!form.body.trim() && !file)}
+                disabled={!form.to.trim() || (!form.body.trim() && !file && !editing?.attachmentName)}
                 onClick={send}
               >
-                Queue fax
+                {editing ? (file ? 'Save and send' : 'Save changes') : 'Send fax'}
               </Button>
             </>
           }
@@ -327,6 +469,22 @@ export default function Fax() {
               />
             </div>
           </div>
+        </Modal>
+      ) : null}
+
+      {preview ? (
+        <Modal
+          title="Fax document"
+          subtitle={`${preview.direction === 'inbound' ? `From ${preview.from || 'unknown'}` : `To ${preview.to || 'unknown'}`} · ${preview.pages} page${preview.pages === 1 ? '' : 's'}${preview.attachmentName ? ` · ${preview.attachmentName}` : ''}`}
+          onClose={() => setPreview(null)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setPreview(null)}>Close</Button>
+              <a className="btn primary" href={`/api/faxes/${preview.id}/download`}>Download</a>
+            </>
+          }
+        >
+          <FaxPreview fax={preview} />
         </Modal>
       ) : null}
     </>

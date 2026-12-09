@@ -2,12 +2,15 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { db_, newId, now } from '../db/index.js';
@@ -65,6 +68,50 @@ function ghostscript() {
   const probe = spawnSync('gs', ['--version'], { encoding: 'utf8' });
   if (probe.error || probe.status !== 0) return null;
   return (probe.stdout || '').trim();
+}
+
+/**
+ * The other direction: res_fax hands back G3/G4 pages as a TIFF, which no
+ * browser can display. tiff2pdf (libtiff-tools) copies the compressed pages
+ * into a PDF without re-encoding them, so the inbox shows the page that
+ * actually arrived. Ghostscript cannot open a TIFF — it only writes them —
+ * which is why this is a separate tool rather than another gs invocation.
+ */
+export function tiffToPdf(input, output) {
+  const result = spawnSync('tiff2pdf', ['-o', output, input], { encoding: 'utf8', timeout: 60_000 });
+  if (result.error) return { ok: false, error: result.error.message };
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      error: (result.stderr || '').split('\n').filter(Boolean).slice(-2).join(' ') || `tiff2pdf exited ${result.status}`,
+    };
+  }
+  return { ok: existsSync(output), error: existsSync(output) ? '' : 'tiff2pdf produced no file' };
+}
+
+/**
+ * Put several PDFs in the order they were given: the workspace sends the cover
+ * page it rendered followed by the attachments it accepted.
+ *
+ * Ghostscript reads a list of PDFs in one invocation and writes their pages in
+ * sequence, which is exactly the concatenation a fax needs; the switch still
+ * gets one document to stage.
+ */
+export function mergePdfs(inputs, output) {
+  if (!Array.isArray(inputs) || !inputs.length) return { ok: false, error: 'nothing to merge' };
+  const result = spawnSync(
+    'gs',
+    ['-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=pdfwrite', '-o', output, ...inputs],
+    { encoding: 'utf8', timeout: 120_000 },
+  );
+  if (result.error) return { ok: false, error: result.error.message };
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      error: (result.stderr || '').split('\n').filter(Boolean).slice(-2).join(' ') || `gs exited ${result.status}`,
+    };
+  }
+  return { ok: existsSync(output), error: existsSync(output) ? '' : 'gs produced no file' };
 }
 
 function runGhostscript(input, output) {
@@ -273,7 +320,12 @@ export async function sendFax(id, actor = 'api') {
   // leading `+` in the request URI or the From user is enough for some to refuse
   // an otherwise authenticated call.
   const digits = String(row.to_e164 || '').replace(/\D/g, '');
-  const callerId = String(row.from_e164 || digits).replace(/\D/g, '');
+  // The number on the fax has to be one the carrier will accept as this
+  // account's caller ID. `from_e164` is what the console typed — often an
+  // extension, and VoIP.ms answers 503 to a caller ID it cannot verify — so the
+  // trunk's own DID wins, and the console's value is only the fallback when the
+  // trunk names no number.
+  const callerId = String(trunk.from_user || row.from_e164 || digits).replace(/\D/g, '');
   const actionId = `fax-${row.id}`;
   byAction.set(actionId, row.id);
   setStatus(row.id, 'sending');

@@ -29,13 +29,21 @@ const { registerFaxlineProxy } = await import('../src/routes/faxline.js');
 async function workspace() {
   const seen = [];
   const server = http.createServer((request, response) => {
-    seen.push({
-      url: request.url,
-      token: request.headers['x-faxline-token'],
-      prefix: request.headers['x-forwarded-prefix'],
+    const chunks = [];
+    request.on('data', (chunk) => chunks.push(chunk));
+    // The reply waits for the body: a request whose Content-Length is never
+    // filled stays open here, which is exactly the hang this file guards.
+    request.on('end', () => {
+      seen.push({
+        url: request.url,
+        method: request.method,
+        token: request.headers['x-faxline-token'],
+        prefix: request.headers['x-forwarded-prefix'],
+        body: Buffer.concat(chunks).toString('utf8'),
+      });
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end('<p>workspace</p>');
     });
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    response.end('<p>workspace</p>');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return { server, seen, url: `http://127.0.0.1:${server.address().port}` };
@@ -84,4 +92,96 @@ test('the workspace receives the path it is mounted at, not the console root', a
     assert.equal(entry.token, 'test-faxline-token');
     assert.equal(entry.prefix, '/faxline');
   }
+});
+
+test('a POST reaches the workspace with the body it was sent', async (t) => {
+  const upstream = await workspace();
+  process.env.FAXLINE_URL = upstream.url;
+
+  const app = Fastify();
+  app.decorate('authenticate', async () => ({ account: { email: 'operator@example.com' } }));
+  await registerFaxlineProxy(app);
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  t.after(async () => {
+    // A body the proxy dropped leaves the upstream request open; without this
+    // the failed case would hang the suite instead of reporting the assertion.
+    app.server.closeAllConnections?.();
+    upstream.server.closeAllConnections?.();
+    await app.close();
+    upstream.server.close();
+  });
+
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const payload = { to: '+14132643964', subject: 'Resend to a corrected number', documentIds: [] };
+
+  // Fastify parses JSON before the proxy runs, so the parsed body has to be
+  // re-sent: the raw stream is already empty, and a request carrying its
+  // original Content-Length with no bytes never completes upstream. That is
+  // what made the workspace's Send spin until the gateway answered 504.
+  let response;
+  try {
+    response = await fetch(`${base}/faxline/api/faxes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch (error) {
+    assert.fail(`the proxied POST never completed (${error.message}): its body was not forwarded`);
+  }
+
+  assert.equal(response.status, 200);
+  const sent = upstream.seen.at(-1);
+  assert.equal(sent.method, 'POST');
+  assert.equal(sent.url, '/faxline/api/faxes');
+  assert.deepEqual(JSON.parse(sent.body), payload);
+});
+
+test('a multipart upload is streamed to the workspace instead of refused', async (t) => {
+  const upstream = await workspace();
+  process.env.FAXLINE_URL = upstream.url;
+
+  const app = Fastify();
+  app.decorate('authenticate', async () => ({ account: { email: 'operator@example.com' } }));
+  await registerFaxlineProxy(app);
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  t.after(async () => {
+    app.server.closeAllConnections?.();
+    upstream.server.closeAllConnections?.();
+    await app.close();
+    upstream.server.close();
+  });
+
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const boundary = '----telno-upload-boundary';
+  // A document arrives as multipart, and Fastify used to answer it with 415
+  // before the proxy saw it: the console showed "Something went wrong" as soon
+  // as a PDF was attached. The proxy has to hand the bytes over untouched.
+  const body = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="claim.pdf"\r\nContent-Type: application/pdf\r\n\r\n`,
+      'latin1',
+    ),
+    Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n', 'latin1'),
+    Buffer.from(`\r\n--${boundary}--\r\n`, 'latin1'),
+  ]);
+
+  let response;
+  try {
+    response = await fetch(`${base}/faxline/api/uploads`, {
+      method: 'POST',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      body,
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch (error) {
+    assert.fail(`the multipart upload never completed (${error.message}): its body was not forwarded`);
+  }
+
+  assert.equal(response.status, 200, 'the upload must not be refused before it reaches the workspace');
+  const sent = upstream.seen.at(-1);
+  assert.equal(sent.method, 'POST');
+  assert.equal(sent.url, '/faxline/api/uploads');
+  assert.match(sent.body, /filename="claim\.pdf"/);
+  assert.match(sent.body, /%PDF-1\.4/);
 });

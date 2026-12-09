@@ -209,8 +209,13 @@ export class AmiClient extends EventEmitter {
     // `pjsip reload` was removed in Asterisk 20; the module reload is the
     // command that actually exists. Sending the old one returns "No such
     // command" and leaves the running switch on its previous configuration.
+    // `voicemail reload` is not optional: a mailbox only exists once
+    // voicemail.conf has been read, and the file is rewritten on every apply.
+    // Without it a call to a line saved a moment ago rang, reached the
+    // voicemail priority, and hung up with "No entry in voicemail config file"
+    // — measured 2026-12-05 on a line whose box had just been created.
     const commands = {
-      all: ['dialplan reload', 'module reload res_pjsip.so'],
+      all: ['dialplan reload', 'module reload res_pjsip.so', 'voicemail reload'],
       dialplan: ['dialplan reload'],
       pjsip: ['module reload res_pjsip.so'],
     }[what] || ['dialplan reload'];

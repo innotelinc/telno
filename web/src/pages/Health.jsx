@@ -16,16 +16,55 @@ const phrase = (seconds) => {
 export default function Health() {
   const toast = useToast();
   const [data, setData] = useState(null);
+  const [engine, setEngine] = useState(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [powering, setPowering] = useState('');
 
   const load = async () => {
     try {
-      setData(await api.get('/health/summary'));
+      // The switch's own state is a second read: the health summary answers
+      // whether AMI is up, this answers whether the container behind it is.
+      const [summary, switchState] = await Promise.all([
+        api.get('/health/summary'),
+        api.get('/system/engine').catch(() => null),
+      ]);
+      setData(summary);
+      if (switchState) setEngine(switchState);
     } catch (err) {
       toast.error('Could not read platform health', err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  /**
+   * Start, stop or restart the engine container.
+   *
+   * The API answers as soon as Docker has taken the action, which is before
+   * Asterisk has finished booting. Following the link for a few seconds is what
+   * turns "the container is running" into "the switch is answering" without
+   * making the request wait for the switch.
+   */
+  const power = async (action) => {
+    setPowering(action);
+    try {
+      const result = await api.post(`/system/engine/${action}`, {});
+      if (result.state) setEngine(result.state);
+      toast.success(`Engine ${action}`, result.alreadyRunning || result.alreadyStopped ? 'It was already in that state.' : 'Following the switch until it answers.');
+      for (let i = 0; i < 6; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        try {
+          setEngine(await api.get('/system/engine'));
+        } catch {
+          break;
+        }
+      }
+    } catch (err) {
+      toast.error(`Could not ${action} the engine`, err.message);
+    } finally {
+      setPowering('');
+      load();
     }
   };
 
@@ -51,6 +90,8 @@ export default function Health() {
 
   const counts = data?.counts || { up: 0, degraded: 0, down: 0 };
   const overall = data?.status || 'up';
+  const engineRunning = engine?.container?.running === true;
+  const canControl = engine?.control === true;
 
   return (
     <>
@@ -74,7 +115,41 @@ export default function Health() {
           <div className="kv"><span>Node</span><strong className="mono">{data?.runtime?.node || '—'}</strong></div>
           <div className="kv"><span>DB latency</span><strong className="mono">{data?.runtime?.dbLatencyMs ?? '—'} ms</strong></div>
         </Card>
-        <Card title="Switch">
+        <Card
+          title="Switch"
+          actions={
+            <div className="row">
+              <Button
+                size="sm"
+                icon="play"
+                loading={powering === 'start'}
+                disabled={!canControl || engineRunning || !!powering}
+                onClick={() => power('start')}
+              >
+                Start
+              </Button>
+              <Button
+                size="sm"
+                icon="refresh"
+                loading={powering === 'restart'}
+                disabled={!canControl || !engineRunning || !!powering}
+                onClick={() => power('restart')}
+              >
+                Restart
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                icon="x"
+                loading={powering === 'stop'}
+                disabled={!canControl || !engineRunning || !!powering}
+                onClick={() => power('stop')}
+              >
+                Stop
+              </Button>
+            </div>
+          }
+        >
           <div className="kv">
             <span>State</span>
             <strong>
@@ -86,6 +161,28 @@ export default function Health() {
           <div className="kv"><span>Transport</span><strong className="mono">{data?.telephony?.transport || 'AMI'}</strong></div>
           <div className="kv"><span>Host</span><strong className="mono">{data?.telephony?.host || '—'}</strong></div>
           <div className="kv"><span>Version</span><strong className="mono">{data?.telephony?.version || '—'}</strong></div>
+          <div className="kv">
+            <span>Engine</span>
+            <strong className="mono">
+              {engine ? (
+                <>
+                  {engine.name}{' '}
+                  <Badge tone={engineRunning ? 'success' : engine.container?.exists === false ? 'warning' : 'danger'}>
+                    {engineRunning ? 'running' : engine.container?.status || 'unknown'}
+                  </Badge>
+                </>
+              ) : (
+                '—'
+              )}
+            </strong>
+          </div>
+          {engine && !canControl ? (
+            <p className="tiny dim" style={{ marginTop: 8 }}>
+              {engine.docker?.available
+                ? `Engine control is unavailable: ${engine.error || 'the Docker socket did not answer'}.`
+                : `Reporting the link only — engine control needs ${engine.docker?.endpoint || 'the Docker socket'} mounted into this container.`}
+            </p>
+          ) : null}
         </Card>
         <Card title="Delivery">
           <div className="kv"><span>Channel</span><strong className="mono">{data?.channels?.active || '—'}</strong></div>

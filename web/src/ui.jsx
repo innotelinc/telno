@@ -34,6 +34,10 @@ const PATHS = {
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
   trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5',
   play: 'M6 4l14 8-14 8z',
+  pause: 'M7 5h3v14H7zM14 5h3v14h-3z',
+  rewind: 'M11 19 2 12l9-7zM22 19l-9-7 9-7z',
+  forward: 'M13 5l9 7-9 7zM2 5l9 7-9 7z',
+  headphones: 'M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a2 2 0 0 1-2-2v-2a2 2 0 0 1 1-2zM20 14h-3v6h2a2 2 0 0 0 2-2v-2a2 2 0 0 0-1-2z',
   edit: 'M4 20h4L20 8l-4-4L4 16zM14 6l4 4',
   download: 'M12 3v12M7 11l5 5 5-5M4 21h16',
   paperclip: 'M20 11.5 12 19.5a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 18a2 2 0 0 1-3-3l7.5-7.5',
@@ -249,17 +253,39 @@ export function Loading({ rows = 3 }) {
   );
 }
 
-export function Tabs({ tabs, value, onChange }) {
+export function Tabs({ tabs, value, onChange, className = '', label = 'Sections' }) {
+  const ref = useRef(null);
+  // WAI-ARIA's tab pattern: one tab in the tab order, and the arrow keys move
+  // between them. Without this a keyboard user has to tab through every tab
+  // before reaching the panel, which is the most common accessibility bug in a
+  // tab strip. Home and End jump to the ends, as the pattern says.
+  const index = Math.max(
+    0,
+    tabs.findIndex((tab) => tab.value === value)
+  );
+  const onKeyDown = (event) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    let next = null;
+    if (step) next = (index + step + tabs.length) % tabs.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = tabs.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    onChange(tabs[next].value);
+    ref.current?.querySelectorAll('[role="tab"]')[next]?.focus();
+  };
   return (
-    <div className="tabs" role="tablist">
+    <div className={`tabs ${className}`.trim()} role="tablist" aria-label={label} onKeyDown={onKeyDown} ref={ref}>
       {tabs.map((tab) => (
         <button
           key={tab.value}
           role="tab"
           type="button"
           aria-selected={value === tab.value}
+          tabIndex={value === tab.value ? 0 : -1}
           onClick={() => onChange(tab.value)}
         >
+          {tab.icon ? <Icon name={tab.icon} size={14} /> : null}
           {tab.label}
           {tab.count !== undefined ? <span className="count">{tab.count}</span> : null}
         </button>
@@ -271,18 +297,31 @@ export function Tabs({ tabs, value, onChange }) {
 export function Modal({ title, subtitle, children, footer, onClose, wide }) {
   const ref = useRef(null);
   const titleId = useId();
+  // The dialog is told to close with a fresh arrow function on every parent
+  // render. Reading it through a ref keeps the effects below from re-running
+  // when that happens: re-running the focus effect on each keystroke moved the
+  // caret back to the first field, so a multi-line message could not be typed.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
   useEffect(() => {
     const previous = document.activeElement;
     const node = ref.current;
-    // Prefer the first real field over the close button.
+    // Prefer the first real field over the close button. Once, when the dialog
+    // opens — not after every render.
     const field = node?.querySelector('input:not([type="hidden"]), select, textarea');
     (field || node?.querySelector('.dialog-foot button, .dialog-body button'))?.focus();
+    return () => {
+      previous?.focus?.();
+    };
+  }, []);
 
+  useEffect(() => {
+    const node = ref.current;
     const onKey = (event) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        onClose?.();
+        closeRef.current?.();
       }
       if (event.key === 'Tab' && node) {
         const items = [...node.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])')];
@@ -299,11 +338,8 @@ export function Modal({ title, subtitle, children, footer, onClose, wide }) {
       }
     };
     document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      previous?.focus?.();
-    };
-  }, [onClose]);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
@@ -336,12 +372,20 @@ export function Stat({ label, value, foot, tone }) {
 
 export function PageHeader({ title, subtitle, actions }) {
   return (
-    <div className="row" style={{ alignItems: 'flex-start', gap: 14, flexWrap: 'wrap' }}>
+    <div className="row" style={{ alignItems: 'flex-start', gap: 14, flexWrap: 'wrap', minWidth: 0 }}>
       <div style={{ minWidth: 0 }}>
         <h1 style={{ fontSize: '1.375rem' }}>{title}</h1>
         {subtitle ? <p className="muted tiny" style={{ marginTop: 2 }}>{subtitle}</p> : null}
       </div>
-      {actions ? <div className="row wrap" style={{ marginLeft: 'auto' }}>{actions}</div> : null}
+      {/* `maxWidth: 100%` is what lets the tabs and buttons wrap inside a phone-width
+          header. Without it the actions row keeps its content width and pushes the
+          whole page sideways, which is why the page appeared to be 563px wide on a
+          390px screen. */}
+      {actions ? (
+        <div className="row wrap" style={{ marginLeft: 'auto', maxWidth: '100%', minWidth: 0 }}>
+          {actions}
+        </div>
+      ) : null}
     </div>
   );
 }

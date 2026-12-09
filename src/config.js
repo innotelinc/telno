@@ -45,6 +45,58 @@ export const config = {
   // The public pricing page. One container serves it, but it is linked as its
   // own hostname so the subscriber never lands in the console.
   subscribeUrl: env.SUBSCRIBE_URL || '',
+  // Cerulean Authentik is the only way in. The edge (oauth2-proxy behind
+  // nginx) proves who the person is and states it in a header; the platform
+  // trusts that header only from the proxy's own address. Passwords are not
+  // accepted at all while this is on. The two classes are host-scoped:
+  // administrators reach the operator console, customers reach their portal.
+  // Customer identities live in Cerulean Authentik, not in this database: a
+  // signup creates the person there, puts them in the customers group and
+  // emails the credential. The token is a service credential.
+  authentik: {
+    url: String(env.AUTHENTIK_URL || 'https://auth.innotel.us').replace(/\/+$/, ''),
+    token: env.AUTHENTIK_TOKEN || '',
+    customerGroup: env.AUTHENTIK_CUSTOMER_GROUP || 'customers',
+    // The group the Stalwart WebUI application is bound to. A mailbox is only
+    // signed in by a member, so the identity that reads mail belongs here.
+    mailGroup: env.AUTHENTIK_MAIL_GROUP || 'Mail',
+    signInUrl: env.AUTHENTIK_SIGN_IN_URL || 'https://my.telno.services/',
+  },
+  sso: {
+    enabled: bool(env.SSO_ENABLED, false),
+    provider: env.SSO_PROVIDER || 'Cerulean',
+    // oauth2-proxy's internal check: a 202 names the person behind a cookie.
+    authUrl: env.SSO_AUTH_URL || 'http://192.168.1.55:14018/oauth2/auth',
+    trustedProxies: list(env.SSO_TRUSTED_PROXIES, ''),
+    adminHosts: list(env.SSO_ADMIN_HOSTS, 'one.telno.services,estate.telno.services'),
+    customerHosts: list(env.SSO_CUSTOMER_HOSTS, 'my.telno.services'),
+    // Every host the same edge gates, including the ones this container does
+    // not serve. oauth2-proxy holds one session per host, so signing out of one
+    // console has to clear all of them or the next visit walks back in.
+    signOutHosts: list(
+      env.SSO_SIGN_OUT_HOSTS,
+      'one.telno.services,my.telno.services,estate.telno.services,agent.telno.services'
+    ),
+    // The client oauth2-proxy is registered as. Its end-session endpoint is what
+    // ends the Authentik identity every console shares.
+    edgeClientId: env.SSO_EDGE_CLIENT_ID || 'telno-portal',
+    // Where a sign-out ends: the public front door, not a sign-in form.
+    frontDoor: env.SSO_FRONT_DOOR || 'https://telno.services/',
+    adminGroups: list(env.SSO_ADMIN_GROUPS, 'admins'),
+    customerGroups: list(env.SSO_CUSTOMER_GROUPS, 'customers'),
+    // Sign-in from inside the iOS app. A browser reaches Authentik through
+    // oauth2-proxy at the edge; the app's WebView loads from capacitor://localhost
+    // and cannot follow that redirect, so the app runs the authorization-code
+    // flow itself (ASWebAuthenticationSession + PKCE) and posts the code here,
+    // where the session can be minted for the app origin. The client is public:
+    // it holds no secret, only the proof that the code came back to the scheme
+    // Authentik has on file for it.
+    native: {
+      clientId: env.SSO_NATIVE_CLIENT_ID || 'telno-ios',
+      redirectUri: env.SSO_NATIVE_REDIRECT_URI || 'us.innotel.scif://auth',
+      scope: env.SSO_NATIVE_SCOPE || 'openid email profile',
+    },
+  },
   trustProxy: bool(env.TRUST_PROXY, false),
   // An escape hatch for a deliberate plain-HTTP deployment, e.g. behind a
   // tunnel that terminates TLS and forwards. Off unless someone asks.
@@ -55,11 +107,23 @@ export const config = {
   adminPassword: env.ADMIN_PASSWORD || '',
   sessionSecret: env.SESSION_SECRET || '',
   sessionDays: int(env.SESSION_DAYS, 7),
+  // Call history is evidence, not a mailbox. Customers, staff and API keys may
+  // read it but never remove it. The only exception is the primary administrator
+  // named here, then the two secondary admin identities. The order is the
+  // escalation order: the first address is the one named in the policy.
+  callHistory: {
+    admins: list(
+      env.CALL_HISTORY_ADMINS,
+      'darnelhunter@gmail.com,dhunter@innotel.us,admin@innotel.us'
+    ).map((email) => email.toLowerCase()),
+    primary: String(env.CALL_HISTORY_PRIMARY || 'darnelhunter@gmail.com').trim().toLowerCase(),
+  },
   apiKeyPepper: env.API_KEY_PEPPER || '',
   // The Cantus gateway reads the routing document with this, on both sides.
   routingToken: env.ROUTING_TOKEN || '',
-  // The n8n Interview Grader has no account here; this is its credential for
+  // An external grader has no account here; this is its credential for
   // POST /api/public/interviews/reports. Unset means the endpoint refuses.
+  // Grading itself runs in the platform, so this is only for other systems.
   interviewIngestKey: env.INTERVIEW_INGEST_KEY || '',
 
   // Call recordings, voicemail audio and fax attachments live on the data
@@ -186,6 +250,20 @@ export const config = {
       })(),
     /** Simulated switch for `npm run dev` on machines without Asterisk. */
     simulate: bool(env.TELEPHONY_SIMULATE, false),
+  },
+
+  // The switch's container. The platform reports and powers Asterisk through
+  // the Docker Engine API instead of running it in this process: the engine is
+  // a separate container, so restarting the console never drops a call. The
+  // socket is mounted read/write by the deployment; without it the Switch card
+  // still reports AMI and says it cannot control the engine.
+  engine: {
+    container: env.ENGINE_CONTAINER || 'telno-engine',
+    dockerSocket: (env.DOCKER_SOCKET || '/var/run/docker.sock').replace(/^unix:\/\//, ''),
+    // A remote engine or a socket proxy names tcp://host:port here.
+    dockerHost: env.ENGINE_DOCKER_HOST || '',
+    // Asterisk gets this long to hang up channels and flush its spool.
+    stopGraceSeconds: Math.max(1, int(env.ENGINE_STOP_GRACE_SECONDS, 30)),
   },
 
   // The required first login: terms, details, a proved address and phone, and a
@@ -402,6 +480,26 @@ export const config = {
     dir: env.BACKUP_DIR || '',
   },
 
+  // Dograh, the voice-agent runtime the interview agents are built on.
+  //
+  // The URL and API key are normally stored in the vault from the Interview
+  // agents page, so a deployment can be pointed at a Dograh install without a
+  // redeploy; these values are the .env-only fallback. `stasisApp` is the name
+  // Dograh generates for its Asterisk ARI configuration, and it is what the
+  // switch's dialplan hands an interview DID to. Empty means the DID is not
+  // routed to Dograh yet — an unfinished setup, not a broken one.
+  dograh: {
+    url: String(env.DOGRAH_URL || '').replace(/\/+$/, ''),
+    apiKey: env.DOGRAH_API_KEY || '',
+    stasisApp: env.DOGRAH_STASIS_APP || '',
+    telephonyConfigId: int(env.DOGRAH_TELEPHONY_CONFIG_ID, 0) || null,
+    timeoutMs: Math.max(3000, int(env.DOGRAH_TIMEOUT_MS, 20000)),
+    // The ARI user the switch exposes to Dograh. Dograh asks for it as the
+    // "ARI Username" and "App Password" on its telephony configuration.
+    ariUser: env.DOGRAH_ARI_USER || 'dograh',
+    ariSecret: env.DOGRAH_ARI_SECRET || '',
+  },
+
   // The language model behind grading, campaign suggestions and the operations
   // autopilot. Any OpenAI-compatible gateway works; the key belongs in the
   // vault (Settings → Vault → LLM_API_KEY), the environment is the fallback.
@@ -410,8 +508,62 @@ export const config = {
     baseUrl: (env.LLM_BASE_URL || 'https://gateway.innotel.us/v1').replace(/\/+$/, ''),
     model: env.LLM_MODEL || 'gpt-4o-mini',
     timeoutMs: Math.max(3000, int(env.LLM_TIMEOUT_MS, 30000)),
+    // Voicemail transcription goes to the same gateway's `/audio/transcriptions`,
+    // unless TRANSCRIBE_URL names a speech server of its own (the speaches
+    // instance that already serves TTS does both). A server on the LAN needs no
+    // gateway key, so a keyless gateway scope cannot strand voicemail.
+    transcribeUrl: String(env.TRANSCRIBE_URL || '').trim().replace(/\/+$/, ''),
+    // The model is configurable because a gateway may expose Whisper under a
+    // provider-qualified name (`openrouter/openai/whisper-1`).
+    transcribeModel: env.TRANSCRIBE_MODEL || 'whisper-1',
+    transcribeTimeoutMs: Math.max(10000, int(env.TRANSCRIBE_TIMEOUT_MS, 120000)),
   },
 
+  // The voice agent's write surface. The key is required: with none set, the
+  // endpoints answer 503 rather than becoming an anonymous mail relay.
+  agent: {
+    key: env.AGENT_TOOL_KEY || '',
+    notifyEmail: env.AGENT_NOTIFY_EMAIL || env.ADMIN_EMAIL || '',
+    mailFrom: env.AGENT_MAIL_FROM || '',
+  },
+
+  // Text to speech for voicemail greetings. An OpenAI-compatible endpoint
+  // (speaches, OpenAI, a local server) is used when set; espeak-ng inside the
+  // image is the offline fallback, so a new line always has a greeting.
+  tts: {
+    url: String(env.TTS_URL || '').trim(),
+    model: env.TTS_MODEL || 'speaches-ai/Kokoro-82M-v1.0-ONNX',
+    voice: env.TTS_VOICE || 'af_heart',
+    timeoutMs: Math.max(2000, int(env.TTS_TIMEOUT_MS, 20000)),
+  },
+  // The switch and the app share this volume, so a greeting written here is the
+  // one Asterisk plays without a reload.
+  voicemailSpool: env.ASTERISK_SPOOL_DIR || '/var/spool/asterisk',
+  // Stalwart: the mail server behind the customer mailboxes. The admin API is
+  // what creates them; credentials live in the vault once an operator saves
+  // them in Settings.
+  mail: {
+    url: String(env.STALWART_URL || 'https://mail.innotel.us').replace(/\/+$/, ''),
+    adminUser: env.STALWART_ADMIN_USER || '',
+    adminPassword: env.STALWART_ADMIN_PASSWORD || '',
+    domain: String(env.MAILBOX_DOMAIN || 'telno.tel').toLowerCase(),
+    host: env.MAILBOX_HOST || 'mail.innotel.us',
+    webmailUrl: env.MAILBOX_WEBMAIL_URL || '',
+  },
+  // OnTrak is the family's operations console at ontrak.technology. This
+  // platform reads it and, for the three administrators named in the call-history
+  // policy, makes the same account change the portal's people page makes. The
+  // service token is the portal's own (ONTRAK_SYNC_API_TOKEN) and never leaves
+  // this process; the Continuum ledger is where a write is evidenced.
+  ontrak: {
+    portalUrl: String(env.ONTRAK_PORTAL_URL || 'https://ontrak.technology').replace(/\/+$/, ''),
+    syncUrl: String(env.ONTRAK_SYNC_API_URL || 'https://sync.ontrak.technology').replace(/\/+$/, ''),
+    syncToken: env.ONTRAK_SYNC_API_TOKEN || '',
+    // Empty until the Continuum prototype is staged somewhere this box reaches.
+    continuumUrl: String(env.ONTRAK_CONTINUUM_URL || '').replace(/\/+$/, ''),
+    continuumKey: env.ONTRAK_CONTINUUM_KEY || '',
+    timeoutMs: Math.max(1500, int(env.ONTRAK_TIMEOUT_MS, 8000)),
+  },
   notify: {
     channel: env.NOTIFY_CHANNEL || 'console', // console | twilio | resend
     from: env.NOTIFY_FROM || 'directory@telno.directory',

@@ -3,9 +3,20 @@ import { api, relativeTime } from '../api.js';
 import { Badge, Button, Card, Empty, Icon, Input, Loading, Select, Switch, useToast } from '../ui.jsx';
 import { Link } from '../router.jsx';
 import { useAuth } from '../auth.jsx';
-import { BrandMark } from '../brand.jsx';
+import { BrandMark, useBrand } from '../brand.jsx';
 import { openSoftphoneWindow } from '../softphoneWindow.js';
 import Softphone from './Softphone.jsx';
+import {
+  AgentsTab,
+  CallsTab,
+  ExtensionsTab,
+  FaxTab,
+  MessagesTab,
+  RoutingTab,
+  TrunksTab,
+  VoiceAgentsAddon,
+  VoicemailTab,
+} from './CustomerPanels.jsx';
 
 /**
  * The customer portal.
@@ -25,13 +36,40 @@ const day = (value) =>
     ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(value))
     : '—';
 
-const TABS = [
-  { id: 'home', label: 'My line', icon: 'phone' },
-  { id: 'invoices', label: 'Invoices', icon: 'card' },
+/*
+ * The customer portal's navigation is the telephony half of the operator
+ * console, and nothing else: the switch inventory a customer actually holds
+ * (lines, carriers, routing) plus the tools that act on it. Everything an
+ * operator needs — the number registry, customers, plans, health — stays on
+ * the operator console, because a customer has no use for it and should not
+ * have to read around it.
+ *
+ * Billing, plan and details remain because a subscriber has to be able to see
+ * what they pay for and correct who they are; they are grouped as account
+ * tools rather than mixed into the phone.
+ */
+const TELEPHONY_TABS = [
+  { id: 'home', label: 'Dashboard', icon: 'dashboard' },
+  { id: 'softphone', label: 'Softphone', icon: 'phone' },
+  { id: 'calls', label: 'Call history', icon: 'calls' },
+  { id: 'extensions', label: 'Extensions', icon: 'users' },
+  { id: 'trunks', label: 'Trunks', icon: 'server' },
+  { id: 'routing', label: 'Call routing', icon: 'branch' },
+  { id: 'voicemail', label: 'Voicemail', icon: 'voicemail' },
+  { id: 'fax', label: 'Fax', icon: 'printer' },
+  // The Faxline workspace is its own process, proxied under this session. It is
+  // an anchor, not a portal tab: the router must leave the path alone.
+  { id: 'faxline', label: 'Faxline', icon: 'printer', href: '/faxline/' },
+  { id: 'messages', label: 'Messages', icon: 'message' },
+];
+
+const ACCOUNT_TABS = [
+  { id: 'invoices', label: 'Billing', icon: 'card' },
   { id: 'plan', label: 'Plan', icon: 'tag' },
   { id: 'details', label: 'Details', icon: 'building' },
-  { id: 'softphone', label: 'Softphone', icon: 'mic' },
 ];
+
+const ADDON_TABS = [{ id: 'agents', label: 'Voice agents', icon: 'wave' }];
 
 const LISTING_KINDS = [
   { value: 'business', label: 'A business' },
@@ -170,17 +208,258 @@ function ProfileForm({ profile, submitLabel = 'Save my details', onSaved }) {
   );
 }
 
+/**
+ * App passwords, for the apps that cannot sign in through the identity provider.
+ *
+ * Thunderbird, Outlook and phone mail apps ask for a password; the mailbox's
+ * own sign-in is SSO. The server issues an app password per device and keeps
+ * only its hash, so the secret is shown once, here, and never again.
+ */
+function MailApps({ mailbox }) {
+  const toast = useToast();
+  const [items, setItems] = useState([]);
+  const [settings, setSettings] = useState(null);
+  const [label, setLabel] = useState('');
+  const [secret, setSecret] = useState('');
+  const [busy, setBusy] = useState('');
+
+  const load = async () => {
+    try {
+      const data = await api.get('/me/mailbox/app-passwords');
+      setItems(data.items || []);
+      setSettings(data.settings || null);
+    } catch {
+      // The mailbox may not be on the server yet; the card above already says so.
+    }
+  };
+
+  useEffect(() => {
+    if (mailbox.status === 'active') load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mailbox.status, mailbox.address]);
+
+  const create = async () => {
+    setBusy('create');
+    try {
+      const result = await api.post('/me/mailbox/app-passwords', {
+        description: label.trim() || 'Mail app',
+      });
+      setSecret(result.appPassword.secret);
+      setLabel('');
+      toast.success('App password created', 'Copy it now — the server cannot show it again.');
+      await load();
+    } catch (err) {
+      toast.error('Could not create the app password', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const revoke = async (item) => {
+    setBusy(item.id);
+    try {
+      await api.delete(`/me/mailbox/app-passwords/${item.id}`);
+      toast.success('App password revoked', item.description || 'That device can no longer sign in.');
+      await load();
+    } catch (err) {
+      toast.error('Could not revoke it', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      <span className="tiny dim">Mail apps (IMAP / SMTP)</span>
+      {settings ? (
+        <span className="tiny mono">
+          {settings.host} · IMAP {settings.imapPort} SSL · SMTP {settings.smtpPort} STARTTLS · user {settings.address}
+        </span>
+      ) : null}
+      {items.length ? (
+        <div className="stack" style={{ gap: 4 }}>
+          {items.map((item) => (
+            <div key={item.id} className="row" style={{ gap: 8, alignItems: 'center' }}>
+              <span className="mono tiny">{item.description || 'Mail app'}</span>
+              <Button size="sm" variant="ghost" loading={busy === item.id} onClick={() => revoke(item)}>
+                Revoke
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <span className="tiny dim">No app passwords yet.</span>
+      )}
+      {secret ? (
+        <div className="stack" style={{ gap: 2 }}>
+          <span className="tiny dim">New app password — shown once</span>
+          <span className="tiny mono">{secret}</span>
+        </div>
+      ) : null}
+      <div className="row wrap" style={{ gap: 8, alignItems: 'flex-end' }}>
+        <Input
+          label="What is it for?"
+          value={label}
+          onChange={(event) => setLabel(event.target.value)}
+          placeholder="Phone, Outlook, scanner"
+        />
+        <Button size="sm" loading={busy === 'create'} onClick={create}>
+          Create app password
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The mailbox behind the numbers: one address for the account, every other DID
+ * as an alias, or the customer's own address if they opted out.
+ *
+ * The password is the customer's own credential. It is shown here because they
+ * need it to add the mailbox to a phone or a mail app; it is sealed at rest and
+ * never listed anywhere else.
+ */
+function MailboxCard({ mailbox, onChanged }) {
+  const toast = useToast();
+  const [personal, setPersonal] = useState(mailbox?.personalEmail || '');
+  const [busy, setBusy] = useState('');
+  if (!mailbox) return null;
+
+  const run = async (label, fn) => {
+    setBusy(label);
+    try {
+      await fn();
+      onChanged();
+    } catch (err) {
+      toast.error('That change did not save', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const usePersonal = () =>
+    run('personal', async () => {
+      await api.patch('/me/mailbox', { mode: 'personal', personalEmail: personal });
+      toast.success('Using your own email', 'Voicemail notifications now go to this address.');
+    });
+
+  const useTelno = () =>
+    run('telno', async () => {
+      await api.patch('/me/mailbox', { mode: 'telno' });
+      toast.success('Back on your Telno address');
+    });
+
+  const assign = () =>
+    run('assign', async () => {
+      const result = await api.post('/me/mailbox', {});
+      toast.success(
+        'Mailbox created',
+        result.mailbox.status === 'active'
+          ? `${result.mailbox.address} is ready`
+          : 'Saved — the mail server is not connected yet, so it will be created when it is.'
+      );
+    });
+
+  const active = mailbox.mode === 'telno';
+  return (
+    <Card
+      title="Email for your numbers"
+      subtitle="One mailbox for the account, with every number as an address"
+      actions={
+        <Badge tone={!active ? 'neutral' : mailbox.status === 'active' ? 'success' : mailbox.status === 'error' ? 'danger' : 'warning'}>
+          {!active ? 'Using your own email' : mailbox.status === 'active' ? 'Active' : mailbox.status === 'error' ? 'Needs attention' : 'Pending'}
+        </Badge>
+      }
+    >
+      <div className="stack" style={{ gap: 12 }}>
+        {active ? (
+          <>
+            <div className="stack" style={{ gap: 4 }}>
+              <span className="tiny dim">Your address</span>
+              <strong className="mono">{mailbox.address || 'Add a number to get an address'}</strong>
+              {mailbox.aliases?.length ? (
+                <span className="tiny dim">Also reaches you at {mailbox.aliases.join(', ')}</span>
+              ) : null}
+            </div>
+            {mailbox.password ? (
+              <div className="stack" style={{ gap: 2 }}>
+                <span className="tiny dim">Mailbox password</span>
+                <span className="tiny mono">{mailbox.password}</span>
+              </div>
+            ) : null}
+            {mailbox.status === 'active' ? <MailApps mailbox={mailbox} /> : null}
+            {mailbox.status !== 'active' ? (
+              <div className="row wrap" style={{ gap: 8 }}>
+                <span className="tiny dim">{mailbox.lastError || 'The mailbox is waiting for the mail server.'}</span>
+                <Button size="sm" loading={busy === 'assign'} onClick={assign}>
+                  Create it now
+                </Button>
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <p className="tiny" style={{ margin: 0 }}>
+            Voicemail and account mail go to <strong>{mailbox.personalEmail || 'your account email'}</strong>. You can
+            switch back to a Telno address whenever you like.
+          </p>
+        )}
+
+        {active ? (
+          <div className="stack" style={{ gap: 8 }}>
+            <Input
+              label="Or use your own email instead"
+              type="email"
+              value={personal}
+              onChange={(event) => setPersonal(event.target.value)}
+              placeholder="you@example.com"
+              hint="Opt out of the Telno mailbox. The address is kept in case you return."
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={busy === 'personal'}
+              disabled={!personal.includes('@')}
+              onClick={usePersonal}
+            >
+              Opt out and use my email
+            </Button>
+          </div>
+        ) : (
+          <Button size="sm" loading={busy === 'telno'} onClick={useTelno}>
+            {mailbox.assigned ? 'Use my Telno address again' : 'Create my Telno address'}
+          </Button>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 export default function Customer() {
   const { user, logout } = useAuth();
+  const brand = useBrand();
   const toast = useToast();
   const [tab, setTab] = useState('home');
   const [data, setData] = useState(null);
+  const [activity, setActivity] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  // The line's own history: adding or removing forwarding, voicemail or DND is a
+  // change the customer should be able to see, including one support made for
+  // them. It is a convenience beside the line, so a failure here stays quiet.
+  const loadActivity = async () => {
+    try {
+      const result = await api.get('/me/activity');
+      setActivity(result.items || []);
+    } catch {
+      setActivity([]);
+    }
+  };
 
   const load = async () => {
     try {
       setData(await api.get('/me'));
+      await loadActivity();
     } catch (err) {
       toast.error('Could not load your account', err.message);
     } finally {
@@ -202,6 +481,7 @@ export default function Customer() {
         lines: current.lines.map((line) => (line.id === lineId ? result.line : line)),
       }));
       toast.success('Saved', 'Your line updates on the switch as soon as a call comes in.');
+      loadActivity();
     } catch (err) {
       toast.error('Could not save that', err.message);
     } finally {
@@ -218,6 +498,9 @@ export default function Customer() {
   }
 
   const lines = data?.lines || [];
+  // The add-on unlock: the entitlement decides, not the presence of an agent
+  // row or a tab somebody bookmarked. An unpaid add-on renders the shop window.
+  const voiceAgents = (data?.entitlement?.features || []).includes('voice-agents');
   const open = (data?.invoices || []).filter((invoice) => ['open', 'overdue'].includes(invoice.status));
   const owed = open.reduce((total, invoice) => total + invoice.amount_cents, 0);
   // A customer who has not confirmed their details and stated a directory choice
@@ -229,12 +512,27 @@ export default function Customer() {
     <div className="portal">
       <header className="portal-top">
         <div className="row" style={{ gap: 10, alignItems: 'center', minWidth: 0 }}>
-          <BrandMark />
-          <div style={{ minWidth: 0 }}>
-            <div className="truncate" style={{ fontWeight: 600 }}>
-              {data?.brand?.name || 'Telno'}
-            </div>
-            <div className="tiny dim truncate">{user?.email}</div>
+          <BrandMark brand={brand} />
+        </div>
+
+        {/* The identity a customer checks first: whose account it is, the
+            reference to quote, the number the registry knows, and the login. */}
+        <div className="portal-identity">
+          <div className="portal-identity-item">
+            <span>Account holder</span>
+            <strong className="truncate">{data?.user?.name || data?.profile?.name || '—'}</strong>
+          </div>
+          <div className="portal-identity-item">
+            <span>Account number</span>
+            <strong className="mono">{data?.user?.accountNumber || '—'}</strong>
+          </div>
+          <div className="portal-identity-item">
+            <span>Registered number</span>
+            <strong className="mono">{data?.registeredNumber || '—'}</strong>
+          </div>
+          <div className="portal-identity-item">
+            <span>Email</span>
+            <strong className="truncate">{user?.email || '—'}</strong>
           </div>
         </div>
         <div className="row" style={{ gap: 8, alignItems: 'center' }}>
@@ -265,19 +563,68 @@ export default function Customer() {
       ) : (
         <>
       <nav className="portal-nav" aria-label="Account">
-        {TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`portal-tab${tab === item.id ? ' on' : ''}`}
-            aria-current={tab === item.id}
-            onClick={() => setTab(item.id)}
-          >
-            <Icon name={item.icon} size={15} />
-            {item.label}
-            {item.id === 'invoices' && open.length ? <span className="portal-dot">{open.length}</span> : null}
-          </button>
-        ))}
+        <div className="portal-nav-group">
+          <span className="portal-nav-label">Telephony</span>
+          <div className="portal-tabs telephony-tabs">
+            {TELEPHONY_TABS.map((item) =>
+              item.href ? (
+                <a key={item.id} className="portal-tab" href={item.href}>
+                  <Icon name={item.icon} size={15} />
+                  {item.label}
+                </a>
+              ) : (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`portal-tab${tab === item.id ? ' on' : ''}`}
+                  aria-current={tab === item.id}
+                  onClick={() => setTab(item.id)}
+                >
+                  <Icon name={item.icon} size={15} />
+                  {item.label}
+                </button>
+              )
+            )}
+          </div>
+        </div>
+
+        <div className="portal-nav-group">
+          <span className="portal-nav-label">Add-ons</span>
+          <div className="portal-tabs">
+            {ADDON_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`portal-tab${tab === item.id ? ' on' : ''}`}
+                aria-current={tab === item.id}
+                onClick={() => setTab(item.id)}
+              >
+                <Icon name={item.icon} size={15} />
+                {item.label}
+                {voiceAgents ? null : <span className="portal-addon">Add-on</span>}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="portal-nav-group">
+          <span className="portal-nav-label">Account</span>
+          <div className="portal-tabs">
+            {ACCOUNT_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`portal-tab${tab === item.id ? ' on' : ''}`}
+                aria-current={tab === item.id}
+                onClick={() => setTab(item.id)}
+              >
+                <Icon name={item.icon} size={15} />
+                {item.label}
+                {item.id === 'invoices' && open.length ? <span className="portal-dot">{open.length}</span> : null}
+              </button>
+            ))}
+          </div>
+        </div>
       </nav>
 
       <main className="portal-body">
@@ -346,7 +693,9 @@ export default function Customer() {
                     <Input
                       label="Forward calls to"
                       defaultValue={line.forwardTo}
-                      placeholder="Another number or extension"
+                      placeholder="102 or +1 413 555 0123"
+                      maxLength={32}
+                      hint="An extension, or any phone number — save by leaving the field."
                       onBlur={(event) => saveLine(line.id, { forwardTo: event.target.value })}
                     />
                     <div className="stack" style={{ gap: 10 }}>
@@ -380,7 +729,53 @@ export default function Customer() {
                 </Empty>
               </Card>
             )}
+
+            {activity.length ? (
+              <Card
+                title="Recent line changes"
+                subtitle="Forwarding, voicemail and do-not-disturb changes on your lines"
+              >
+                <div className="stack" style={{ gap: 8 }}>
+                  {activity.map((item) => (
+                    <div
+                      key={item.id}
+                      className="row wrap"
+                      style={{ gap: 10, justifyContent: 'space-between', alignItems: 'baseline' }}
+                    >
+                      <span className="tiny">
+                        {item.text} <span className="dim">· extension {item.extension}</span>
+                      </span>
+                      <span className="tiny dim">
+                        {item.actor === 'you' ? 'You' : 'Support'} · {relativeTime(item.at)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            ) : null}
           </>
+        ) : null}
+
+        {tab === 'calls' ? <CallsTab /> : null}
+
+        {tab === 'extensions' ? <ExtensionsTab lines={lines} /> : null}
+
+        {tab === 'trunks' ? <TrunksTab /> : null}
+
+        {tab === 'routing' ? <RoutingTab /> : null}
+
+        {tab === 'messages' ? <MessagesTab /> : null}
+
+        {tab === 'voicemail' ? <VoicemailTab /> : null}
+
+        {tab === 'fax' ? <FaxTab /> : null}
+
+        {tab === 'agents' ? (
+          voiceAgents ? (
+            <AgentsTab />
+          ) : (
+            <VoiceAgentsAddon plans={data?.addonPlans || []} subscribeUrl={data?.subscribeUrl || '/subscribe'} />
+          )
         ) : null}
 
         {tab === 'invoices' ? (
@@ -516,6 +911,7 @@ export default function Customer() {
             <Card title="Your details" subtitle="What the platform and the public directory know about you">
               <ProfileForm profile={data.profile} submitLabel="Save changes" onSaved={() => load()} />
             </Card>
+            <MailboxCard mailbox={data.mailbox} onChanged={() => load()} />
             <Card title="Directory" subtitle="Whether your number can be looked up">
               <div className="stack">
                 <Badge tone={data.profile?.directoryOptIn ? 'success' : 'neutral'}>

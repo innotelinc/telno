@@ -83,6 +83,11 @@ export default function Billing() {
   const [rent, setRent] = useState(null);
   const [invoiceItems, setInvoiceItems] = useState([]);
   const [lineForm, setLineForm] = useState({ description: '', amount: '' });
+  // A promotion is a negative line on one invoice, so it is recorded rather
+  // than quietly overwriting the amount.
+  const [promoFor, setPromoFor] = useState(null);
+  const [promoPercent, setPromoPercent] = useState('10');
+  const [promoLabel, setPromoLabel] = useState('');
 
   const load = async () => {
     try {
@@ -123,6 +128,47 @@ export default function Billing() {
       );
     } catch (err) {
       toast.error('Could not update the invoice', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const applyPromo = async () => {
+    const percent = Number(promoPercent);
+    if (!promoFor || !Number.isFinite(percent) || percent < 1 || percent > 100) {
+      toast.error('Enter a discount between 1 and 100%');
+      return;
+    }
+    setBusy(`promo:${promoFor.id}`);
+    try {
+      const data = await api.post(`/billing/invoices/${promoFor.id}/promo`, {
+        percent,
+        label: promoLabel,
+      });
+      load();
+      toast.success(
+        'Promotion applied',
+        `${promoFor.invoiceNo} is now ${money(data.invoice.amountCents, data.invoice.currency)}.`
+      );
+      setPromoFor(null);
+      setPromoPercent('10');
+      setPromoLabel('');
+    } catch (err) {
+      toast.error('Could not apply the promotion', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const removeInvoice = async (invoice) => {
+    if (!window.confirm(`Delete ${invoice.invoiceNo}? This cannot be undone.`)) return;
+    setBusy(`delete:${invoice.id}`);
+    try {
+      await api.del(`/billing/invoices/${invoice.id}`);
+      load();
+      toast.success('Invoice deleted', `${invoice.invoiceNo} and its lines are gone.`);
+    } catch (err) {
+      toast.error('Could not delete the invoice', err.message);
     } finally {
       setBusy('');
     }
@@ -953,6 +999,7 @@ export default function Billing() {
                     <td className="tiny">
                       {invoice.accountName}
                       {invoice.email ? <div className="tiny dim">{invoice.email}</div> : null}
+                      {invoice.numbers ? <div className="tiny dim mono">{invoice.numbers}</div> : null}
                     </td>
                     <td className="tiny dim nowrap">{day(invoice.periodStart)} – {day(invoice.periodEnd)}</td>
                     <td className="align-right tiny mono nowrap">
@@ -1024,6 +1071,20 @@ export default function Billing() {
                             Issue
                           </Button>
                         ) : null}
+                        {!['void', 'paid'].includes(invoice.status) ? (
+                          <Button size="sm" variant="ghost" onClick={() => setPromoFor(invoice)}>
+                            Promo
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          icon="trash"
+                          loading={busy === `delete:${invoice.id}`}
+                          onClick={() => removeInvoice(invoice)}
+                        >
+                          Delete
+                        </Button>
                       </div>
                     </td>
                   </tr>
@@ -1249,6 +1310,47 @@ export default function Billing() {
                 <span className="tiny dim">No reminder has been sent for this invoice yet.</span>
               )}
             </div>
+          </div>
+        </Modal>
+      ) : null}
+
+      {promoFor ? (
+        <Modal
+          title={`Promotion for ${promoFor.invoiceNo}`}
+          subtitle={`${promoFor.accountName} · ${money(promoFor.amountCents, promoFor.currency)}`}
+          onClose={() => setPromoFor(null)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setPromoFor(null)}>Cancel</Button>
+              <Button
+                variant="primary"
+                loading={busy === `promo:${promoFor.id}`}
+                onClick={applyPromo}
+              >
+                Apply promotion
+              </Button>
+            </>
+          }
+        >
+          <div className="grid two" style={{ gap: 12 }}>
+            <Input
+              label="Discount %"
+              type="number"
+              min="1"
+              max="100"
+              value={promoPercent}
+              onChange={(event) => setPromoPercent(event.target.value)}
+              hint="Taken off the current total."
+            />
+            <Input
+              label="Reason (optional)"
+              value={promoLabel}
+              onChange={(event) => setPromoLabel(event.target.value)}
+              placeholder="Goodwill, launch offer, service credit"
+            />
+          </div>
+          <div className="tiny dim" style={{ marginTop: 8 }}>
+            This adds a negative discount line, so the total and the reason stay on the record.
           </div>
         </Modal>
       ) : null}

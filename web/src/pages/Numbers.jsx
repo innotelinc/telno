@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, prettyNumber, relativeTime, qs } from '../api.js';
+import { Link } from '../router.jsx';
 import {
   Badge,
   Button,
@@ -201,6 +202,7 @@ export default function Numbers() {
                   <tr>
                     <th>Number</th>
                     <th>Entity</th>
+                    <th>Used by</th>
                     <th>Type</th>
                     <th>Country</th>
                     <th>Status</th>
@@ -218,10 +220,26 @@ export default function Numbers() {
                         <div className="truncate">{row.name || <span className="dim">unlisted</span>}</div>
                         {row.city ? <div className="tiny dim truncate">{row.city}</div> : null}
                       </td>
+                      <td className="tiny">
+                        {row.voiceAgent ? (
+                          <div className="truncate" style={{ maxWidth: 170 }}>
+                            <Badge tone="info">voice agent</Badge> {row.voiceAgent}
+                          </div>
+                        ) : null}
+                        {row.interviewAgent ? (
+                          <div className="truncate" style={{ maxWidth: 170 }}>
+                            <Badge tone="info">interview agent</Badge> {row.interviewAgent}
+                          </div>
+                        ) : null}
+                        {!row.voiceAgent && !row.interviewAgent ? (
+                          <span className="dim">{row.extension ? `extension ${row.extension}` : 'available'}</span>
+                        ) : null}
+                      </td>
                       <td className="tiny muted nowrap">{row.kind || '—'}</td>
                       <td className="tiny muted">{row.country || '—'}</td>
                       <td>
                         <Badge tone={statusTone(row.status)}>{row.status}</Badge>
+                        {row.inUse ? <Badge tone="success">in use</Badge> : null}
                         {row.faxMode && row.faxMode !== 'voice' ? (
                           <Badge tone="info">{row.faxMode === 'auto' ? 'voice + fax' : 'fax'}</Badge>
                         ) : null}
@@ -799,11 +817,21 @@ function NumberDetail({ id, onClose, onChanged }) {
               <dd>{money(data.number.monthlyCostCents, data.number.currency)} / month</dd>
               <dt>Held by</dt>
               <dd>
-                {data.number.releasedAt
-                  ? 'nobody — deleted at the carrier'
-                  : data.number.accountId
-                    ? 'a customer'
-                    : 'nobody — in the pool, still rented'}
+                {data.number.releasedAt ? (
+                  'nobody — deleted at the carrier'
+                ) : data.account ? (
+                  <span className="row wrap" style={{ gap: 6 }}>
+                    <span>{data.account.name || data.account.email}</span>
+                    <Badge tone={data.account.kind === 'customer' ? 'info' : 'neutral'}>
+                      {data.account.kind === 'customer' ? 'customer' : 'staff'}
+                    </Badge>
+                    <Link to={`/customers/${data.account.id}`} className="tiny">
+                      View in Customers →
+                    </Link>
+                  </span>
+                ) : (
+                  'nobody — in the pool, still rented'
+                )}
               </dd>
               <dt>Renews</dt>
               <dd>{data.number.nextBillingAt ? relativeTime(data.number.nextBillingAt) : '—'}</dd>
@@ -817,6 +845,18 @@ function NumberDetail({ id, onClose, onChanged }) {
           ) : null}
             <dt>Extension</dt>
             <dd>{data.extension ? `${data.extension.extension} — ${data.extension.name}` : 'not assigned'}</dd>
+            <dt>Used by</dt>
+            <dd>
+              {data.number.voiceAgent ? (
+                <div><Badge tone="info">voice agent</Badge> {data.number.voiceAgent}</div>
+              ) : null}
+              {data.number.interviewAgent ? (
+                <div><Badge tone="info">interview agent</Badge> {data.number.interviewAgent}</div>
+              ) : null}
+              {!data.number.voiceAgent && !data.number.interviewAgent ? (
+                <span className="dim">no voice or interview agent</span>
+              ) : null}
+            </dd>
           </dl>
 
           {data.charges?.length ? (

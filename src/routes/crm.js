@@ -7,6 +7,7 @@ import {
   addTicketNote,
   createTicket,
   crmOverview,
+  deleteCustomer,
   customerDetail,
   customerRow,
   listCustomers,
@@ -17,6 +18,7 @@ import {
   updateTicket,
 } from '../lib/crm.js';
 import { syncSubscriptionCharges } from '../lib/payments.js';
+import { ensureAccountGreetings } from '../lib/greetings.js';
 import { badRequest } from '../lib/errors.js';
 import * as v from '../lib/validate.js';
 import { db_ } from '../db/index.js';
@@ -68,8 +70,20 @@ export default async function crmRoutes(app) {
 
   app.get('/crm/customers/:id', async (request) => customerDetail(request.params.id));
 
-  app.patch('/crm/customers/:id', { preHandler: requireWrite }, async (request) => ({
-    customer: updateCustomer(request.params.id, request.body || {}, actorOf(request)),
+  app.patch('/crm/customers/:id', { preHandler: requireWrite }, async (request) => {
+    const body = request.body || {};
+    const customer = updateCustomer(request.params.id, body, actorOf(request));
+    // A renamed business changes what a caller should hear. Only default
+    // greetings are refreshed; a customer's own words are left alone.
+    if (body.name !== undefined || body.company !== undefined) {
+      await ensureAccountGreetings(request.params.id, { refreshDefaults: true }).catch(() => []);
+    }
+    return { customer };
+  });
+
+  /** Removing a customer is an operator's cleanup, not a customer's exit. */
+  app.delete('/crm/customers/:id', { preHandler: requireWrite }, async (request) => ({
+    removed: deleteCustomer(request.params.id, actorOf(request)),
   }));
 
   app.post('/crm/customers/:id/notes', { preHandler: requireWrite }, async (request, reply) => {

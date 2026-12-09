@@ -219,6 +219,7 @@ export function searchDirectory({ q = '', country = '', kind = '', domain = '', 
   }
 
   let sql;
+  let mode = 'browse';
   if (looksNumeric) {
     sql = `
       SELECT l.id, l.name, l.kind, l.category, l.city, l.country AS listing_country,
@@ -232,6 +233,7 @@ export function searchDirectory({ q = '', country = '', kind = '', domain = '', 
        LIMIT ? OFFSET ?`;
     params.unshift(`%${digits}%`);
     params.push(safeLimit, safeOffset);
+    mode = 'number';
   } else {
     const terms = String(q)
       .normalize('NFKD')
@@ -240,21 +242,37 @@ export function searchDirectory({ q = '', country = '', kind = '', domain = '', 
       .split(/\s+/)
       .filter(Boolean)
       .slice(0, 6);
-    if (!terms.length) return { results: [], total: 0, mode: 'browse' };
-    const match = terms.map((t) => `"${t.replace(/"/g, '')}"*`).join(' AND ');
-    sql = `
-      SELECT l.id, l.name, l.kind, l.category, l.city, l.country AS listing_country,
-             l.website, l.languages, l.tags, l.verified_at,
-             n.id AS number_id, n.e164, n.country, n.visibility, n.trust_score AS trust,
-             n.line_type, n.carrier
-        FROM listing_search s
-        JOIN listings l ON l.rowid = s.rowid
-        JOIN numbers n ON n.id = l.number_id
-       WHERE listing_search MATCH ? ${PUBLIC_FILTER} ${filters.map((f) => `AND ${f}`).join(' ')}
-       ORDER BY n.trust_score DESC, rank
-       LIMIT ? OFFSET ?`;
-    params.unshift(match);
-    params.push(safeLimit, safeOffset);
+    if (terms.length) {
+      const match = terms.map((t) => `"${t.replace(/"/g, '')}"*`).join(' AND ');
+      sql = `
+        SELECT l.id, l.name, l.kind, l.category, l.city, l.country AS listing_country,
+               l.website, l.languages, l.tags, l.verified_at,
+               n.id AS number_id, n.e164, n.country, n.visibility, n.trust_score AS trust,
+               n.line_type, n.carrier
+          FROM listing_search s
+          JOIN listings l ON l.rowid = s.rowid
+          JOIN numbers n ON n.id = l.number_id
+         WHERE listing_search MATCH ? ${PUBLIC_FILTER} ${filters.map((f) => `AND ${f}`).join(' ')}
+         ORDER BY n.trust_score DESC, rank
+         LIMIT ? OFFSET ?`;
+      params.unshift(match);
+      params.push(safeLimit, safeOffset);
+      mode = 'text';
+    } else {
+      // Browse: with no query, show what is public. A directory that is blank
+      // until somebody guesses a name looks broken on a young registry.
+      sql = `
+        SELECT l.id, l.name, l.kind, l.category, l.city, l.country AS listing_country,
+               l.website, l.languages, l.tags, l.verified_at,
+               n.id AS number_id, n.e164, n.country, n.visibility, n.trust_score AS trust,
+               n.line_type, n.carrier
+          FROM listings l
+          JOIN numbers n ON n.id = l.number_id
+         WHERE 1 = 1 ${PUBLIC_FILTER} ${filters.map((f) => `AND ${f}`).join(' ')}
+         ORDER BY n.trust_score DESC, l.name
+         LIMIT ? OFFSET ?`;
+      params.push(safeLimit, safeOffset);
+    }
   }
 
   let rows;
@@ -268,7 +286,7 @@ export function searchDirectory({ q = '', country = '', kind = '', domain = '', 
   return {
     results: rows.map(publicRow),
     total: rows.length,
-    mode: looksNumeric ? 'number' : 'text',
+    mode,
   };
 }
 

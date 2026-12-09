@@ -11,6 +11,7 @@ import {
   Select,
   Stat,
   Input,
+  Textarea,
   useToast,
 } from '../ui.jsx';
 
@@ -36,6 +37,9 @@ export default function Workflows() {
   const [busy, setBusy] = useState('');
   const [catalog, setCatalog] = useState({ workflows: [], triggers: [], stepTypes: [], agents: [], voices: [], languages: [] });
   const [form, setForm] = useState({ name: '', trigger: 'inbound', steps: [emptyStep()] });
+  const [genOpen, setGenOpen] = useState(false);
+  const [genBusy, setGenBusy] = useState(false);
+  const [genText, setGenText] = useState('');
 
   const load = async () => {
     try {
@@ -106,6 +110,26 @@ export default function Workflows() {
     }
   };
 
+  const generate = async () => {
+    if (genText.trim().length < 10) {
+      toast.error('Describe the workflow', 'Say what should happen, for example "take a message after hours".');
+      return;
+    }
+    setGenBusy(true);
+    try {
+      const data = await api.post('/workflows/generate', { instructions: genText, preview: true });
+      setForm({ name: data.draft.name, trigger: data.draft.trigger, steps: data.draft.steps });
+      setGenOpen(false);
+      setGenText('');
+      setOpen(true);
+      toast.success('Draft ready', 'Review the steps, then create the workflow.');
+    } catch (err) {
+      toast.error('Could not generate the workflow', err.message);
+    } finally {
+      setGenBusy(false);
+    }
+  };
+
   const applyRecipe = (id) => {
     const recipe = (catalog.workflows || []).find((entry) => entry.id === id);
     if (!recipe) return;
@@ -153,7 +177,12 @@ export default function Workflows() {
       <PageHeader
         title="Workflows"
         subtitle="Triggered automations over the same registry and switch — every run is recorded"
-        actions={<Button variant="primary" icon="plus" onClick={() => setOpen(true)}>New workflow</Button>}
+        actions={
+          <div className="row wrap" style={{ gap: 8 }}>
+            <Button variant="ghost" icon="sparkle" onClick={() => setGenOpen(true)}>Generate</Button>
+            <Button variant="primary" icon="plus" onClick={() => setOpen(true)}>New workflow</Button>
+          </div>
+        }
       />
 
       <div className="grid stats">
@@ -240,6 +269,37 @@ export default function Workflows() {
           </Empty>
         )}
       </Card>
+
+      {genOpen ? (
+        <Modal
+          title="Generate a workflow"
+          subtitle="Describe what should happen; the draft lands in the normal editor"
+          onClose={() => setGenOpen(false)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setGenOpen(false)}>Cancel</Button>
+              <Button variant="primary" icon="sparkle" loading={genBusy} onClick={generate}>
+                Draft the steps
+              </Button>
+            </>
+          }
+        >
+          <div className="stack">
+            <Textarea
+              label="What should this workflow do?"
+              rows={7}
+              value={genText}
+              onChange={(event) => setGenText(event.target.value)}
+              placeholder="When an inbound call is missed after hours, text the caller and take a voicemail message."
+              hint="Mention texting, email, voicemail, transfer or a webhook and the draft will include those steps."
+            />
+            <p className="tiny dim">
+              Nothing is created yet. The steps are a starting point copied into the editor, where every target and
+              description can be changed before saving.
+            </p>
+          </div>
+        </Modal>
+      ) : null}
 
       {open ? (
         <Modal

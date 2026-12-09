@@ -127,6 +127,23 @@ export function unreadableSecrets() {
     .map((row) => row.name);
 }
 
+/**
+ * Seal a value the platform needs back — a generated mailbox password — with the
+ * same key that protects the vault. Exported so one cipher protects every
+ * credential rather than a second scheme growing beside it.
+ */
+export const seal = (value) => encrypt(String(value ?? ''));
+
+/** The plaintext, or '' when the value cannot be opened (a rotated key). */
+export const unseal = (blob) => {
+  if (!blob) return '';
+  try {
+    return decrypt(blob);
+  } catch {
+    return '';
+  }
+};
+
 export const hasSecret = (name) => !!getSecret(name);
 
 export function listSecrets() {

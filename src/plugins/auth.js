@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { db_ } from '../db/index.js';
 import { config } from '../config.js';
-import { verifySession, apiKeyHash, signSession } from '../lib/security.js';
+import { verifySession, apiKeyHash, signSession, hashPassword } from '../lib/security.js';
 import { unauthorized, forbidden, paymentRequired, onboardingRequired } from '../lib/errors.js';
 import { entitlementFor } from '../lib/subscriptions.js';
 import { isAllowedWhileOnboarding, needsOnboarding, onboardingState } from '../lib/onboarding.js';
@@ -30,6 +31,39 @@ export const APP_ORIGINS = String(process.env.APP_ORIGINS || '')
 export function crossSiteOrigin(request) {
   const origin = request?.headers?.origin;
   return origin && APP_ORIGINS.includes(origin) ? origin : '';
+}
+
+/**
+ * Whether this request comes from the app rather than from a browser tab.
+ *
+ * The app used to bundle the console and run from capacitor://localhost, so it
+ * was always cross-site and APP_ORIGINS was the only answer. It now loads the
+ * deployment's own console, which makes it same-origin — and the app sign-in
+ * routes refused it, so the Cerulean sheet authenticated and the session was
+ * never minted. Same origin from this host is the app (only a page this server
+ * served can present it), so accept that too.
+ *
+ * This grants nothing a browser could not already do: the routes only redeem a
+ * PKCE code returned to the app's own URL scheme, and a browser that signs in
+ * has already been handed a session by /auth/login.
+ */
+export function appOrigin(request) {
+  const crossSite = crossSiteOrigin(request);
+  if (crossSite) return crossSite;
+  const origin = String(request?.headers?.origin || '').trim();
+  if (!origin) return '';
+  const host = String(request?.headers?.['x-forwarded-host'] || request?.headers?.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (!host) return '';
+  try {
+    const url = new URL(origin);
+    if (url.protocol === 'https:' && url.hostname.toLowerCase() === host.split(':')[0]) return origin;
+  } catch {
+    /* a header that is not a URL is not an origin */
+  }
+  return '';
 }
 
 /**
@@ -76,6 +110,163 @@ function keyFromRequest(request) {
 }
 
 /** Installed directly on the root instance so decorators are visible everywhere. */
+/**
+ * The identity the edge states, and which host may use it.
+ *
+ * Authentik is the only sign-in in the estate: nginx asks oauth2-proxy about
+ * every request and, when it answers yes, its headers name the person and the
+ * groups they are in. A header is only worth the address that set it, so none
+ * of this is read unless the request came from the proxy itself.
+ */
+/** The host the proxy served, as the proxy set it. */
+function requestHost(request) {
+  return String(request.headers.host || request.headers['x-forwarded-host'] || request.hostname || '')
+    .split(',')[0]
+    .split(':')[0]
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Is the caller the proxy itself?
+ *
+ * The immediate peer, not the client: behind nginx the caller's address is in
+ * X-Forwarded-For, so request.ip names the browser and would never match the
+ * proxy. What backs the headers is the connection, not the claim inside it.
+ */
+function trustedProxy(request) {
+  if (!config.sso.enabled) return false;
+  const ip = String(request.socket?.remoteAddress || '')
+    .replace(/^::ffff:/, '')
+    .trim();
+  return config.sso.trustedProxies.includes(ip);
+}
+
+function splitGroups(raw) {
+  if (!raw) return [];
+  return String(raw)
+    .split(/[,|]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/**
+ * The identity the edge proved, read from oauth2-proxy itself.
+ *
+ * nginx generates its `location /` with `include proxy.conf`, and a location
+ * that sets any proxy_set_header inherits none — so a header set in the server
+ * block never reaches the app. The browser's oauth2-proxy cookie does reach
+ * it, so the platform asks the proxy about that cookie. A 202 names the person
+ * and their groups; anything else is not signed in.
+ */
+const ssoSessions = new Map();
+
+async function proxyIdentity(request) {
+  const cookie = request.headers.cookie;
+  if (!cookie) return null;
+  const hit = ssoSessions.get(cookie);
+  if (hit && Date.now() - hit.at < 60_000) return hit.identity;
+  const host = requestHost(request);
+  const scheme = config.isProd ? 'https' : 'http';
+  let response;
+  try {
+    response = await fetch(config.sso.authUrl, {
+      headers: {
+        cookie,
+        'x-original-url': `${scheme}://${host}${request.url}`,
+        'x-forwarded-proto': scheme,
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch {
+    return null;
+  }
+  if (response.status !== 202) {
+    ssoSessions.delete(cookie);
+    return null;
+  }
+  const email = String(response.headers.get('x-auth-request-email') || '').trim().toLowerCase();
+  if (!email) return null;
+  const identity = { email, groups: splitGroups(response.headers.get('x-auth-request-groups')) };
+  // A page of API calls is one question, not twenty; the map bounds itself so
+  // a busy hour cannot grow it without limit.
+  ssoSessions.set(cookie, { identity, at: Date.now() });
+  if (ssoSessions.size > 1000) {
+    const oldest = [...ssoSessions.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) ssoSessions.delete(oldest[0]);
+  }
+  return identity;
+}
+
+/** A trusted proxy may state the identity in headers; otherwise ask the proxy. */
+export async function ssoIdentity(request) {
+  if (!config.sso.enabled) return null;
+  if (trustedProxy(request)) {
+    const email = String(request.headers['x-auth-request-email'] || '').trim().toLowerCase();
+    if (email) return { email, groups: splitGroups(request.headers['x-auth-request-groups']) };
+  }
+  return proxyIdentity(request);
+}
+
+/** The account the edge named, or null. Never a password, never a cookie. */
+export async function ssoAccount(request) {
+  if (!config.sso.enabled) return null;
+  const identity = await ssoIdentity(request);
+  if (!identity) return null;
+  const existing = db_.get('SELECT * FROM accounts WHERE lower(email) = ?', [identity.email]);
+  if (existing) return existing;
+  // An Authentik administrator with no row here gets one: the group is the
+  // class, and a role, an onboarding state and an entitlement need a row to
+  // live on. The password is random and never shown, so nothing can sign in
+  // with it — the edge is the only door.
+  if (!identity.groups.some((group) => config.sso.adminGroups.includes(group))) return null;
+  const id = `acc_${randomBytes(12).toString('hex')}`;
+  try {
+    db_.run(
+      'INSERT INTO accounts (id, email, name, password_hash, role, account_kind) VALUES (?, ?, ?, ?, ?, ?)',
+      [
+        id,
+        identity.email,
+        identity.email.split('@')[0],
+        hashPassword(randomBytes(24).toString('base64url')),
+        'owner',
+        'staff',
+      ]
+    );
+  } catch {
+    // Two requests from the same new administrator raced; the row is there.
+    return db_.get('SELECT * FROM accounts WHERE lower(email) = ?', [identity.email]) || null;
+  }
+  return db_.get('SELECT * FROM accounts WHERE id = ?', [id]) || null;
+}
+
+/**
+ * Which class may stand at this door.
+ *
+ * one.telno.services and estate.telno.services are the administrators' rooms;
+ * my.telno.services is the customer's own. A customer account cannot use the
+ * operator console even if it somehow got a session, and the Authentik group
+ * is checked when the proxy supplies it.
+ */
+function ssoHostDenied(request, account, identity) {
+  if (!trustedProxy(request)) return '';
+  const host = requestHost(request);
+  const groups = identity?.groups || [];
+  const staff = (account.account_kind || 'staff') !== 'customer';
+  if (config.sso.adminHosts.includes(host)) {
+    if (!staff) return 'The operator console is for administrators.';
+    if (groups.length && !groups.some((group) => config.sso.adminGroups.includes(group))) {
+      return `The operator console is limited to the ${config.sso.adminGroups.join(', ')} group.`;
+    }
+  }
+  if (config.sso.customerHosts.includes(host) && !staff && groups.length) {
+    if (!groups.some((group) => config.sso.customerGroups.includes(group))) {
+      return `The customer portal is limited to the ${config.sso.customerGroups.join(', ')} group.`;
+    }
+  }
+  return '';
+}
+
 /**
  * What a customer account is allowed to reach.
  *
@@ -125,15 +316,19 @@ export function installAuth(app) {
   app.addHook('onRequest', async (request) => {
     const path = String(request.url || '').split('?')[0];
     if (!path.startsWith('/api/')) return;
-    const account = app.readSession(request);
-    if (!account || (account.account_kind || 'staff') !== 'customer') return;
+    const account = await app.readSession(request);
+    if (!account) return;
+    const denied = ssoHostDenied(request, account, await ssoIdentity(request));
+    if (denied) throw forbidden(denied);
+    if ((account.account_kind || 'staff') !== 'customer') return;
     if (CUSTOMER_PATHS.some((pattern) => pattern.test(path))) return;
     throw forbidden('That part of the platform is for staff. Your account reaches your own line, plan and invoices.');
   });
 
-  app.decorate('readSession', (request) => {
+  app.decorate('readSession', async (request) => {
     const token = readToken(request);
-    return token ? accountFromToken(token) : null;
+    if (token) return accountFromToken(token);
+    return ssoAccount(request);
   });
 
   /**
@@ -176,7 +371,7 @@ export function installAuth(app) {
   };
 
   app.decorate('authenticate', async (request) => {
-    const account = app.readSession(request);
+    const account = await app.readSession(request);
     if (!account) throw unauthorized();
     // Billing suspension is a lock on the front door, not a filter on a page:
     // a suspended customer cannot read numbers, calls or anything else.
@@ -190,7 +385,7 @@ export function installAuth(app) {
   });
 
   app.decorate('authenticateAny', async (request, scope = 'registry:read') => {
-    const account = app.readSession(request);
+    const account = await app.readSession(request);
     if (account) {
       if (account.suspended_at) {
         throw paymentRequired('This account is suspended for non-payment. Settling the balance restores access automatically.');
@@ -213,7 +408,7 @@ export function installAuth(app) {
   });
 
   app.decorate('requireRole', (...roles) => async (request) => {
-    const account = app.readSession(request);
+    const account = await app.readSession(request);
     if (!account) throw unauthorized();
     if (account.suspended_at) {
       throw paymentRequired('This account is suspended for non-payment. Settling the balance restores access automatically.');

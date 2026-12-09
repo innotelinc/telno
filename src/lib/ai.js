@@ -108,6 +108,54 @@ export async function chatJson(options) {
   }
 }
 
+/**
+ * Speech to text for a recording (a voicemail, or a call's audio).
+ *
+ * The same gateway and key as the chat calls: OpenAI-compatible endpoints
+ * expose `/audio/transcriptions`. A gateway with no transcription provider
+ * enabled answers with its own explanation, which is passed through verbatim
+ * because it names the provider that has to be connected — that is the fix, and
+ * inventing a vaguer message would hide it.
+ *
+ * TRANSCRIBE_URL points this at a speech server of its own instead — the
+ * speaches instance that serves greetings does recognition too. Such a server
+ * sits on the LAN and takes no key, so a gateway key scoped away from speech
+ * does not leave voicemail unreadable.
+ */
+export async function transcribe({ buffer, filename = 'audio.wav', mime = 'audio/wav' } = {}) {
+  if (!config.ai.enabled) return { ok: false, error: 'ai_disabled' };
+  const baseUrl = config.ai.transcribeUrl || config.ai.baseUrl;
+  const key = config.ai.transcribeUrl ? '' : aiKey();
+  if (!config.ai.transcribeUrl && !key) return { ok: false, error: 'ai_not_configured', host: aiStatus().host };
+  if (!Buffer.isBuffer(buffer) || !buffer.length) return { ok: false, error: 'no_audio' };
+
+  const form = new FormData();
+  form.append('file', new Blob([buffer], { type: mime }), filename);
+  form.append('model', config.ai.transcribeModel);
+
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers: key ? { Authorization: `Bearer ${key}` } : {},
+      body: form,
+      signal: AbortSignal.timeout(config.ai.transcribeTimeoutMs),
+    });
+  } catch (err) {
+    return { ok: false, error: err.name === 'TimeoutError' ? 'ai_timeout' : `ai_network: ${err.message}` };
+  }
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    return { ok: false, error: `ai_http_${res.status}${detail ? `: ${detail.slice(0, 240)}` : ''}` };
+  }
+
+  const body = await res.json().catch(() => null);
+  const text = body?.text;
+  if (!text) return { ok: false, error: 'ai_empty_response' };
+  return { ok: true, text: String(text).trim(), model: body?.model || config.ai.transcribeModel };
+}
+
 /** A one-line probe for the Settings screen, so "test" means a real round trip. */
 export async function testAi() {
   if (!config.ai.enabled) return { ok: false, error: 'ai_disabled' };

@@ -15,6 +15,18 @@ import { logEvent } from './audit.js';
  * at all, so a row for each was a link to a timeout. What is left is what an
  * operator can actually open.
  *
+ * The voice engine keeps a row under the name its own screen wears — **Voice
+ * Agent GUI** — because that is the console an operator opens to build a
+ * workflow, read a call run or fix a model key; `/voice` here describes the
+ * personas, and the GUI is where the workflows they run are built.
+ *
+ * Two more rows went with the same rule. **System Control** was the separate
+ * switch console this platform replaced, and its host stopped answering;
+ * **SCIF** was a prototype with its own password, so the row was a second
+ * sign-in for a product this platform already serves as
+ * `/softphone?scif=1`. SCIF is now a page here, signed in with the same Telno
+ * account (and through Authentik on a phone), not a console to link out to.
+ *
  * Rows are defaults, not policy: each is inserted only when missing. Boot
  * never deletes: a row that left this list is removed by an explicit run of
  * `npm run systems:retire` (which skips rows somebody has edited) or by hand
@@ -23,28 +35,40 @@ import { logEvent } from './audit.js';
  */
 export const CONNECTED_SYSTEMS = [
   {
-    id: 'sys_control',
-    name: 'System Control',
-    host: 'https://pbx.innotel.site',
+    id: 'sys_dograh',
+    name: 'Voice Agent GUI',
+    host: 'https://agent.telno.services',
     path: '/',
-    description: 'The switch console: extensions, trunks, call records and the module map, without PHP.',
-    group: 'Telephony',
-    order: 10,
+    description:
+      'The workflow builder behind the voice agents and mock interviews: the workflows themselves, their call runs with transcripts and recordings, and the model keys they use.',
+    group: 'Voice',
+    order: 30,
+    // Paths on the GUI's own console, not on this one. `/workflow` is the
+    // builder and the model-connection page is the one an operator needs first:
+    // a run ends on its first turn when no LLM, STT or TTS provider is
+    // configured, and that page is where it is fixed.
     links: [
-      ['Call records', '/#/cdr'],
-      ['Config & dialplan', '/#/tools'],
-      ['Adapters', '/#/adapters'],
+      ['Workflows', '/workflow'],
+      ['Call runs', '/recordings'],
+      ['Model providers', '/model-configurations'],
     ],
   },
   {
-    id: 'sys_scif',
-    name: 'SCIF',
-    host: 'https://scif.innotel.tech',
+    id: 'sys_terminals',
+    name: 'Telno terminals',
+    host: 'https://estate.telno.services',
     path: '/',
-    description: 'Encrypted conversations and contact lookup between people on this platform.',
-    group: 'Operations',
-    order: 20,
-    links: [],
+    description:
+      'Every desk phone and adapter in the estate: the T54W console, the HT802 and DP750 bases, with provisioning, line state and the inventory row for each device.',
+    group: 'Hardware',
+    order: 40,
+    // Paths on the terminals board, not on this platform. The board keeps one
+    // own sign-in for the family, so the probe reports it as SSO-gated, not down.
+    links: [
+      ['T54W desk phone', '/console/t54w/'],
+      ['HT802 adapter', '/console/ht802/'],
+      ['DP750 DECT base', '/console/dp750/'],
+    ],
   },
 ];
 
@@ -58,6 +82,10 @@ export const CONNECTED_SYSTEMS = [
  * the screen does the same job without the list.
  */
 export const RETIRED_SYSTEMS = [
+  // The separate switch console this platform replaced, and the SCIF prototype
+  // with its own password. SCIF's page lives under /softphone?scif=1 now.
+  'sys_control',
+  'sys_scif',
   'sys_interviews',
   'sys_capstone',
   'sys_workflow',

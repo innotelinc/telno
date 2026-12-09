@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { extname } from 'node:path';
 import { db_, newId, now } from '../db/index.js';
 import { config } from '../config.js';
 import { newDeviceToken } from '../lib/security.js';
@@ -27,8 +29,13 @@ import {
 import { ladder, reminderHistory, runReminderSweep, sendReminderNow } from '../lib/reminders.js';
 import { monthPeriod } from '../lib/rentals.js';
 import { maskPhone, maskText, maskedExtensions, maskedNumberIds } from '../lib/scif.js';
+import { removeSpoolMessage } from '../lib/voicemail-sync.js';
+import { mediaPath, MEDIA_TYPES } from '../lib/media.js';
+import { transcribe } from '../lib/ai.js';
 import { faxStatus, sendFax } from '../lib/fax.js';
 import { presets } from '../lib/presets.js';
+import { dograhConnection, listWorkflows } from '../lib/dograh.js';
+import { voiceDraft, workflowDraft } from '../lib/generators.js';
 import {
   addItem,
   billPlanOnto,
@@ -172,12 +179,34 @@ const faxView = (row) => ({
   subject: row.subject,
   document: row.document,
   body: row.body,
-  attachmentName: row.attachment_name,    attachmentUrl: row.attachment ? `/api/faxes/${row.id}/attachment` : '',
-    // Why a transmission failed, in the switch's own words.
-    error: row.error || '',
-    stationId: row.station_id || '',
+  attachmentName: row.attachment_name,
+  attachmentUrl: row.attachment ? `/api/faxes/${row.id}/attachment` : '',
+  // Why a transmission failed, in the switch's own words.
+  error: row.error || '',
+  stationId: row.station_id || '',
+  archived: !!row.archived_at,
   at: row.at,
 });
+
+/**
+ * The DID a fax from this account goes out on.
+ *
+ * A fax carries the sender's number on its cover page and in the carrier's
+ * caller ID, so it has to be a line the account actually holds: preferring a
+ * fax-only or dual-mode DID, falling back to the first number it owns.
+ */
+function senderNumber(account) {
+  if (!account?.id) return null;
+  return (
+    db_.get(
+      `SELECT * FROM numbers
+        WHERE account_id = ? AND COALESCE(released_at, '') = ''
+        ORDER BY CASE fax_mode WHEN 'fax' THEN 0 WHEN 'auto' THEN 1 ELSE 2 END, e164
+        LIMIT 1`,
+      [account.id],
+    ) || null
+  );
+}
 
 const messageView = (row) => ({
   id: row.id,
@@ -223,6 +252,9 @@ const invoiceView = (row) => ({
   // Which account and which month this bill is for. Both empty on a one-off
   // invoice that is only addressed to an email.
   accountId: row.account_id || null,
+  // The numbers this bill is for, when the account holds any. Empty for a
+  // one-off invoice addressed only to an email.
+  numbers: row.account_numbers || '',
   rentPeriod: row.rent_period || '',
   // How many lines the total is made of. The list shows the count; the detail
   // shows the lines themselves.
@@ -245,7 +277,10 @@ const INVOICE_SELECT = `SELECT i.*,
     (SELECT COUNT(*) FROM invoice_reminders r WHERE r.invoice_id = i.id AND r.status = 'sent') AS reminder_count,
     (SELECT MAX(r.sent_at) FROM invoice_reminders r
       WHERE r.invoice_id = i.id AND r.kind = 'final' AND r.status = 'sent') AS final_notice_at,
-    (SELECT b.state FROM billing_accounts b WHERE b.email = lower(i.email)) AS account_state
+    (SELECT b.state FROM billing_accounts b WHERE b.email = lower(i.email)) AS account_state,
+    -- The numbers this account holds, so the list can name the line a bill is
+    -- for instead of making an operator open the customer record.
+    (SELECT GROUP_CONCAT(n.e164, ', ') FROM numbers n WHERE n.account_id = i.account_id) AS account_numbers
   FROM invoices i`;
 
 /** Device counts are always derived from the inventory, never stored. */
@@ -360,6 +395,22 @@ export default async function workspaceRoutes(app) {
     },
   }));
 
+  /**
+   * The workflows the Voice Agent GUI holds, for the other half of the page.
+   *
+   * A GUI that is down is not a failure of this screen: the local agents are
+   * the point, so the read is reported beside them rather than thrown.
+   */
+  app.get('/voice/workflows', async () => {
+    const connection = dograhConnection();
+    if (!connection.configured) return { configured: false, items: [], error: '' };
+    try {
+      return { configured: true, items: await listWorkflows(connection), error: '' };
+    } catch (err) {
+      return { configured: true, items: [], error: err.message };
+    }
+  });
+
   app.post('/voice/agents', { preHandler: requireWrite }, async (request, reply) => {
     const body = request.body || {};
     const name = v.str(body.name, { name: 'name', max: 80 });
@@ -383,6 +434,41 @@ export default async function workspaceRoutes(app) {
       ]
     );
     logEvent({ actor: request.account.email, action: 'voice.agent_created', subject: name, ip: request.ip });
+    reply.status(201);
+    return {
+      agent: voiceView(
+        db_.get('SELECT a.*, n.e164 FROM voice_agents a LEFT JOIN numbers n ON n.id = a.number_id WHERE a.id = ?', [id])
+      ),
+    };
+  });
+
+  /** A draft voice persona from a use case, with every field editable after. */
+  app.post('/voice/agents/generate', { preHandler: requireWrite }, async (request, reply) => {
+    const body = request.body || {};
+    const draft = voiceDraft(body);
+    let name = draft.name;
+    for (let n = 2; db_.get('SELECT id FROM voice_agents WHERE name = ?', [name]); n += 1) {
+      name = `${draft.name.slice(0, 76)} ${n}`;
+    }
+    const id = newId('vag_');
+    db_.run(
+      `INSERT INTO voice_agents (id, name, voice, language, model, greeting, prompt, number_id, status, record_inbound, record_outbound)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        name,
+        draft.voice,
+        draft.language,
+        draft.model,
+        draft.greeting,
+        draft.prompt,
+        null,
+        draft.status,
+        draft.recordInbound ? 1 : 0,
+        draft.recordOutbound ? 1 : 0,
+      ]
+    );
+    logEvent({ actor: request.account.email, action: 'voice.agent_generated', subject: name, ip: request.ip });
     reply.status(201);
     return {
       agent: voiceView(
@@ -474,6 +560,42 @@ export default async function workspaceRoutes(app) {
     logEvent({ actor: request.account.email, action: 'workflow.created', subject: name, ip: request.ip });
     reply.status(201);
     return { workflow: workflowView(db_.get('SELECT * FROM workflows WHERE id = ?', [id])) };
+  });
+
+  /** Turn a plain-language instruction into an editable draft workflow. */
+  app.post('/workflows/generate', { preHandler: requireWrite }, async (request, reply) => {
+    const body = request.body || {};
+    const draft = workflowDraft(body);
+    let name = draft.name;
+    for (let n = 2; db_.get('SELECT id FROM workflows WHERE name = ?', [name]); n += 1) {
+      name = `${draft.name.slice(0, 76)} ${n}`;
+    }
+    const steps = normalizeSteps(draft.steps);
+    if (!steps.length) throw badRequest('A workflow needs at least one step');
+    // The console asks for a preview first, so the generated steps land in the
+    // ordinary editor where they can be changed before anything is saved.
+    if (body.preview) {
+      return { draft: { name, trigger: draft.trigger || 'inbound', steps, instructions: draft.instructions } };
+    }
+    const id = newId('wfl_');
+    db_.run(`INSERT INTO workflows (id, name, trigger, status, steps) VALUES (?, ?, ?, 'draft', ?)`, [
+      id,
+      name,
+      v.oneOf(draft.trigger || 'inbound', ['inbound', 'outbound', 'schedule', 'webhook', 'manual'], 'trigger'),
+      JSON.stringify(steps),
+    ]);
+    logEvent({
+      actor: request.account.email,
+      action: 'workflow.generated',
+      subject: name,
+      detail: `${steps.length} step(s) from instructions`,
+      ip: request.ip,
+    });
+    reply.status(201);
+    return {
+      workflow: workflowView(db_.get('SELECT * FROM workflows WHERE id = ?', [id])),
+      instructions: draft.instructions,
+    };
   });
 
   app.patch('/workflows/:id', { preHandler: requireWrite }, async (request) => {
@@ -594,9 +716,63 @@ export default async function workspaceRoutes(app) {
     return { voicemail: voicemailView(fresh) };
   });
 
+  /**
+   * Turn a stored recording into text, through the same gateway as the model.
+   *
+   * A voicemail nobody can read is a voicemail nobody checks, so the transcript
+   * is written back onto the row and the console shows it under the player. The
+   * failure is returned with the gateway's own words: "no credentials for
+   * provider: openai" names the thing to fix, and a generic message would not.
+   */
+  app.post('/voicemails/:id/transcribe', { preHandler: requireWrite }, async (request, reply) => {
+    const row = db_.get('SELECT * FROM voicemails WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Voicemail not found');
+    if (!row.recording) throw badRequest('This message has no audio to transcribe');
+
+    let buffer;
+    try {
+      buffer = readFileSync(mediaPath(row.recording));
+    } catch {
+      throw notFound('The recording is no longer on disk');
+    }
+
+    const result = await transcribe({
+      buffer,
+      filename: row.recording,
+      mime: MEDIA_TYPES[extname(row.recording).toLowerCase()] || 'audio/wav',
+    });
+    if (!result.ok) {
+      // A recording of room tone is not a failure of the speech server: it
+      // heard the audio and found no words. Saying so is the difference between
+      // an operator retrying and an operator calling the customer back.
+      if (result.error === 'ai_empty_response') {
+        reply.status(422);
+        return {
+          ok: false,
+          error: { code: 'no_speech', message: 'Nobody spoke on this recording, so there is nothing to transcribe.' },
+        };
+      }
+      reply.status(result.error === 'ai_not_configured' ? 503 : 502);
+      return { ok: false, error: { code: 'transcription_failed', message: result.error } };
+    }
+
+    db_.run('UPDATE voicemails SET transcript = ? WHERE id = ?', [result.text, row.id]);
+    logEvent({
+      actor: request.account.email,
+      action: 'voicemail.transcribed',
+      subject: row.extension || row.id,
+      detail: result.model,
+      ip: request.ip,
+    });
+    return { ok: true, voicemail: voicemailView(db_.get('SELECT * FROM voicemails WHERE id = ?', [row.id])) };
+  });
+
   app.delete('/voicemails/:id', { preHandler: requireWrite }, async (request) => {
     const row = db_.get('SELECT * FROM voicemails WHERE id = ?', [request.params.id]);
     if (!row) throw notFound('Voicemail not found');
+    // The switch's copy goes first: a row deleted while the file stayed would be
+    // found by the next sweep and put straight back.
+    removeSpoolMessage(row.id);
     db_.run('DELETE FROM voicemails WHERE id = ?', [row.id]);
     logEvent({ actor: request.account.email, action: 'voicemail.deleted', subject: row.extension || row.id, ip: request.ip });
     return { ok: true };
@@ -611,6 +787,10 @@ export default async function workspaceRoutes(app) {
       where.push('direction = ?');
       params.push(v.oneOf(direction, ['inbound', 'outbound'], 'direction'));
     }
+    // Archived documents are a separate view, not part of the history the
+    // screen opens on — but they are a view, so the file stays reachable.
+    const archived = String(request.query?.archived || '') === '1';
+    where.push(archived ? "archived_at <> ''" : "archived_at = ''");
     const items = db_
       .all(
         `SELECT * FROM faxes ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY at DESC LIMIT 100`,
@@ -620,10 +800,11 @@ export default async function workspaceRoutes(app) {
     return {
       items,
       summary: {
-        inbound: count("SELECT COUNT(*) AS n FROM faxes WHERE direction = 'inbound'"),
-        outbound: count("SELECT COUNT(*) AS n FROM faxes WHERE direction = 'outbound'"),
-        queued: count("SELECT COUNT(*) AS n FROM faxes WHERE status IN ('queued','sending')"),
-        failed: count("SELECT COUNT(*) AS n FROM faxes WHERE status = 'failed'"),
+        inbound: count("SELECT COUNT(*) AS n FROM faxes WHERE direction = 'inbound' AND archived_at = ''"),
+        outbound: count("SELECT COUNT(*) AS n FROM faxes WHERE direction = 'outbound' AND archived_at = ''"),
+        queued: count("SELECT COUNT(*) AS n FROM faxes WHERE status IN ('queued','sending') AND archived_at = ''"),
+        failed: count("SELECT COUNT(*) AS n FROM faxes WHERE status = 'failed' AND archived_at = ''"),
+        archived: count("SELECT COUNT(*) AS n FROM faxes WHERE archived_at <> ''"),
       },
     };
   });
@@ -631,13 +812,18 @@ export default async function workspaceRoutes(app) {
   app.post('/faxes', { preHandler: requireWrite }, async (request, reply) => {
     const body = request.body || {};
     const to = resolveNumber(v.str(body.to, { name: 'to', max: 40 }), { source: 'platform' });
+    // The sender is the signed-in account's own Did, never a typed caller ID:
+    // the carrier answers 503 to a number it cannot verify, and a history row
+    // with no sender is a fax nobody can call back.
+    const sender = senderNumber(request.account);
     const id = newId('fax_');
     db_.run(
       `INSERT INTO faxes (id, direction, number_id, from_e164, to_e164, pages, status, subject, body, document)
-       VALUES (?, 'outbound', ?, '', ?, ?, 'queued', ?, ?, ?)`,
+       VALUES (?, 'outbound', ?, ?, ?, ?, 'queued', ?, ?, ?)`,
       [
         id,
-        to.id,
+        sender ? sender.id : to.id,
+        sender ? sender.e164 : '',
         to.e164,
         v.integer(body.pages, { name: 'pages', min: 1, max: 500, required: false, fallback: 1 }),
         v.str(body.subject, { name: 'subject', max: 120, required: false }),
@@ -646,14 +832,66 @@ export default async function workspaceRoutes(app) {
       ]
     );
     logEvent({ actor: request.account.email, action: 'fax.queued', subject: to.e164, ip: request.ip });
+
+    // An attached document is uploaded to its own row after the insert, so that
+    // flow queues and the console sends once the file is there. Anything else
+    // is transmitted now: a fax that waits for a second button press is a fax
+    // the operator believes was sent.
+    if (body.queue) {
+      reply.status(201);
+      return { fax: faxView(db_.get('SELECT * FROM faxes WHERE id = ?', [id])) };
+    }
+    const result = await sendFax(id, request.account.email);
+    if (!result.ok) {
+      reply.status(result.statusCode || 400);
+      return { error: { code: 'fax_not_sent', message: result.error }, fax: faxView(db_.get('SELECT * FROM faxes WHERE id = ?', [id])) };
+    }
     reply.status(201);
-    return { fax: faxView(db_.get('SELECT * FROM faxes WHERE id = ?', [id])) };
+    return { fax: faxView(result.fax) };
   });
 
   app.patch('/faxes/:id', { preHandler: requireWrite }, async (request) => {
     const row = db_.get('SELECT * FROM faxes WHERE id = ?', [request.params.id]);
     if (!row) throw notFound('Fax not found');
     const body = request.body || {};
+
+    // A queued fax is still a draft: the compose form stays editable until the
+    // switch picks it up, so a wrong digit costs a correction rather than a
+    // whole document. Anything already on the wire is history and is not.
+    const edits = ['to', 'subject', 'body', 'pages'].filter((field) => body[field] !== undefined);
+    if (edits.length) {
+      if (row.direction !== 'outbound' || row.status !== 'queued') {
+        throw conflict('Only a queued outbound fax can be edited');
+      }
+      const patch = {};
+      if (body.to !== undefined) {
+        patch.to_e164 = resolveNumber(v.str(body.to, { name: 'to', max: 40 }), { source: 'platform' }).e164;
+      }
+      if (body.subject !== undefined) {
+        patch.subject = v.str(body.subject, { name: 'subject', max: 120, required: false });
+      }
+      if (body.body !== undefined) {
+        patch.body = v.str(body.body, { name: 'body', max: 4000, required: false });
+      }
+      if (body.pages !== undefined) {
+        patch.pages = v.integer(body.pages, { name: 'pages', min: 1, max: 500, required: false, fallback: 1 });
+      }
+      // Older queued rows were written with no sender at all; saving one now
+      // gives it the number this account sends from.
+      const sender = senderNumber(request.account);
+      if (sender) {
+        patch.number_id = sender.id;
+        patch.from_e164 = sender.e164;
+      }
+      const columns = Object.keys(patch);
+      db_.run(
+        `UPDATE faxes SET ${columns.map((column) => `${column} = ?`).join(', ')} WHERE id = ?`,
+        [...columns.map((column) => patch[column]), row.id]
+      );
+      logEvent({ actor: request.account.email, action: 'fax.edited', subject: row.id, ip: request.ip });
+      return { fax: faxView(db_.get('SELECT * FROM faxes WHERE id = ?', [row.id])) };
+    }
+
     const cast = { status: (value) => v.oneOf(value, ['queued', 'sending', 'sent', 'received', 'failed'], 'status') };
     const fresh = patchRow(
       'faxes',
@@ -663,6 +901,38 @@ export default async function workspaceRoutes(app) {
       { actor: request.account.email, action: 'fax.status', subject: row.id, ip: request.ip, cast, touch: false }
     );
     return { fax: faxView(fresh) };
+  });
+
+  /** File a document away, or bring it back. The page record stays put. */
+  app.post('/faxes/:id/archive', { preHandler: requireWrite }, async (request) => {
+    const row = db_.get('SELECT * FROM faxes WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Fax not found');
+    const archived = request.body?.archived !== false;
+    const at = archived ? now() : '';
+    db_.run('UPDATE faxes SET archived_at = ? WHERE id = ?', [at, row.id]);
+    logEvent({
+      actor: request.account.email,
+      action: archived ? 'fax.archived' : 'fax.unarchived',
+      subject: row.id,
+      ip: request.ip,
+    });
+    return { fax: faxView(db_.get('SELECT * FROM faxes WHERE id = ?', [row.id])) };
+  });
+
+  /**
+   * Delete a document for good. A fax the switch is still dialling stays where
+   * it is: removing the row under a live transmission would leave res_fax
+   * writing a receipt for a fax that no longer exists.
+   */
+  app.delete('/faxes/:id', { preHandler: requireWrite }, async (request) => {
+    const row = db_.get('SELECT * FROM faxes WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Fax not found');
+    if (row.status === 'sending' || row.status === 'queued') {
+      throw conflict('A fax that is queued or sending cannot be deleted');
+    }
+    db_.run('DELETE FROM faxes WHERE id = ?', [row.id]);
+    logEvent({ actor: request.account.email, action: 'fax.deleted', subject: row.id, ip: request.ip });
+    return { ok: true, at: now() };
   });
 
   /**
@@ -870,6 +1140,19 @@ export default async function workspaceRoutes(app) {
         ? 0
         : v.integer(body.amountCents, { name: 'amountCents', min: 0, max: 100_000_000_00, required: true });
 
+    // The number(s) the bill is for go in the notes as well as on the row: the
+    // note survives export to an email or a PDF, where the account join does not.
+    const accountNumbers = account
+      ? db_
+          .all('SELECT e164 FROM numbers WHERE account_id = ? ORDER BY e164', [account.id])
+          .map((number) => number.e164)
+          .join(', ')
+      : '';
+    let notes = v.str(body.notes, { name: 'notes', max: 500, required: false });
+    if (accountNumbers && !notes.includes(accountNumbers)) {
+      notes = `${notes ? `${notes}\n` : ''}Numbers: ${accountNumbers}`.slice(0, 500);
+    }
+
     const id = newId('inv_');
     const invoiceNo = nextInvoiceNumber();
     try {
@@ -892,7 +1175,7 @@ export default async function workspaceRoutes(app) {
           status === 'draft' ? null : now(),
           dueAt,
           status === 'paid' ? now() : null,
-          v.str(body.notes, { name: 'notes', max: 500, required: false }),
+          notes,
         ]
       );
     } catch (err) {
@@ -1065,6 +1348,81 @@ export default async function workspaceRoutes(app) {
     if (patch.status === 'void') releaseRentFromInvoice(row.id);
     logEvent({ actor: request.account.email, action: 'billing.invoice_updated', subject: row.invoice_no, ip: request.ip });
     return { invoice: invoiceDetail(db_.get(`${INVOICE_SELECT} WHERE i.id = ?`, [row.id])) };
+  });
+
+  /**
+   * Apply a promotion as a negative line.
+   *
+   * The discount is stored like any other line, so the total is still the sum of
+   * what the invoice shows and a customer can see exactly what was taken off.
+   * It is refused once the bill is settled or void: neither can change now.
+   */
+  app.post('/billing/invoices/:id/promo', { preHandler: requireWrite }, async (request) => {
+    const row = db_.get('SELECT * FROM invoices WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Invoice not found');
+    if (row.status === 'void') throw conflict('A void invoice cannot take a promotion');
+    if (row.status === 'paid') throw conflict('This invoice is already settled');
+    const body = request.body || {};
+    const percent =
+      body.percent === undefined
+        ? null
+        : v.integer(body.percent, { name: 'percent', min: 1, max: 100, required: true });
+    const requested =
+      body.amountCents === undefined
+        ? null
+        : v.integer(body.amountCents, { name: 'amountCents', min: 1, max: 100_000_000_00, required: true });
+    if (!percent && !requested) throw badRequest('Give a discount percentage or an amount');
+    const before = Number(row.amount_cents || 0);
+    if (before <= 0) throw badRequest('This invoice has nothing left to discount');
+    const discount = Math.min(requested ?? Math.round((before * percent) / 100), before);
+    if (discount <= 0) throw badRequest('That promotion is worth nothing');
+    // An invoice with no lines is one typed amount. Represent it as a line first,
+    // otherwise the discount would become the whole total when the invoice is
+    // recalculated from its items.
+    if (!itemsFor(row.id).length) {
+      addItem(row.id, {
+        kind: 'charge',
+        description: 'Invoice amount',
+        quantity: 1,
+        amountCents: before,
+      });
+    }
+    const label = v.str(body.label, { name: 'label', max: 120, required: false });
+    const item = addItem(row.id, {
+      kind: 'discount',
+      description: label || (percent ? `Promotion — ${percent}% off` : 'Promotion'),
+      amountCents: -discount,
+    });
+    logEvent({
+      actor: request.account.email,
+      action: 'billing.promo_applied',
+      subject: row.invoice_no,
+      detail: `$${(discount / 100).toFixed(2)} off: ${item.description}`,
+      ip: request.ip,
+    });
+    return {
+      invoice: invoiceDetail(db_.get(`${INVOICE_SELECT} WHERE i.id = ?`, [row.id])),
+      discountCents: discount,
+      item,
+    };
+  });
+
+  /** Delete a bill outright. Its lines and reminders cascade with it. */
+  app.delete('/billing/invoices/:id', { preHandler: requireWrite }, async (request) => {
+    const row = db_.get('SELECT * FROM invoices WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Invoice not found');
+    // A deleted bill cannot keep a month of rent marked invoiced: the charge goes
+    // back to the ledger so the month can be billed again if it still is owed.
+    releaseRentFromInvoice(row.id);
+    db_.run('DELETE FROM invoices WHERE id = ?', [row.id]);
+    logEvent({
+      actor: request.account.email,
+      action: 'billing.invoice_deleted',
+      subject: row.invoice_no,
+      detail: row.account_name,
+      ip: request.ip,
+    });
+    return { ok: true, deleted: row.invoice_no };
   });
 
   app.post('/billing/invoices/:id/resend', { preHandler: requireWrite }, async (request) => {

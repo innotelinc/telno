@@ -78,3 +78,13 @@ test('the browser endpoint offers only audio the gateway leg can bridge', () => 
   // call.
   assert.equal(audio.includes('opus'), false, 'no opus without codec_opus in the image');
 });
+
+test('both legs of an extension may send the identity the dialplan asserts', () => {
+  const sectionsByName = sections(generateConfigs()['pjsip.conf']);
+  for (const name of ['101', 'webrtc-101']) {
+    assert.ok(
+      sectionsByName.get(name)?.includes('send_pai=yes'),
+      `${name} allows P-Asserted-Identity through, or chan_pjsip drops the header the dialplan sets`
+    );
+  }
+});

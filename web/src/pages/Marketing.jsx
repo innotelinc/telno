@@ -40,6 +40,15 @@ const OUTCOMES = [
 
 const gradeTone = (grade) => (grade >= 70 ? 'success' : grade >= 40 ? 'warning' : 'danger');
 
+// The server lets a call older than its ring and outbound windows be worked
+// again, so the button follows the same three minutes instead of staying dead.
+const CALL_IN_FLIGHT_MS = 3 * 60 * 1000;
+const callInFlight = (contact) => {
+  if (contact.status !== 'calling') return false;
+  const started = Date.parse(contact.calledAt || '');
+  return Number.isFinite(started) && Date.now() - started < CALL_IN_FLIGHT_MS;
+};
+
 export default function Marketing() {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
@@ -50,6 +59,7 @@ export default function Marketing() {
   const [busy, setBusy] = useState('');
   const [form, setForm] = useState({ name: '', template: 'renewal', goal: '', script: '', agentId: '', dialerExtension: '' });
   const [importText, setImportText] = useState('');
+  const [person, setPerson] = useState({ name: '', number: '' });
   const [disposition, setDisposition] = useState(null);
   const [outcomeForm, setOutcomeForm] = useState({ outcome: 'interested', transcript: '', durationSec: 0 });
   const [reportEmail, setReportEmail] = useState('');
@@ -115,7 +125,8 @@ export default function Marketing() {
         template: form.template,
         goal: form.goal || template?.goal,
         script: form.script || template?.script,
-        agentId: form.agentId || undefined,
+        agentId: form.agentId && form.agentId !== 'none' ? form.agentId : undefined,
+        createAgent: form.agentId !== 'none',
         dialerExtension: form.dialerExtension || undefined,
       });
       setCreating(false);
@@ -147,6 +158,80 @@ export default function Marketing() {
       loadOverview();
     } catch (err) {
       toast.error('Could not import the list', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const addContact = async () => {
+    if (!detail || !person.number.trim()) return;
+    setBusy('person');
+    try {
+      const text = [person.name.trim(), person.number.trim()].filter(Boolean).join(', ');
+      const data = await api.post(`/marketing/campaigns/${detail.campaign.id}/contacts`, { text });
+      const { added, duplicates, invalid } = data.report;
+      if (added) toast.success('Contact added', person.number.trim());
+      else toast.error('Contact not added', duplicates ? 'Already on the list' : invalid ? 'That number is not readable' : 'Nothing to add');
+      if (added) setPerson({ name: '', number: '' });
+      loadDetail(detail.campaign.id);
+      loadOverview();
+    } catch (err) {
+      toast.error('Could not add the contact', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const removeContact = async (contact) => {
+    if (!detail) return;
+    if (!window.confirm(`Remove ${contact.name || contact.number} from this campaign?`)) return;
+    setBusy(`remove-${contact.id}`);
+    try {
+      await api.del(`/marketing/contacts/${contact.id}`);
+      toast.success('Contact removed');
+      loadDetail(detail.campaign.id);
+      loadOverview();
+    } catch (err) {
+      toast.error('Could not remove the contact', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const callContact = async (contact) => {
+    if (!detail) return;
+    setBusy(`call-${contact.id}`);
+    try {
+      const data = await api.post(`/marketing/contacts/${contact.id}/call`, {});
+      if (data.ok === false) {
+        toast.error('Call not placed', data.error);
+        return;
+      }
+      toast.success(
+        `Calling ${contact.name || contact.number}`,
+        `${data.dialing.dialer} rings first — answer to connect.`
+      );
+      loadDetail(detail.campaign.id);
+      loadOverview();
+    } catch (err) {
+      toast.error('Could not place the call', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const removeCampaign = async () => {
+    if (!campaign) return;
+    if (!window.confirm(`Delete "${campaign.name}"? Its contacts and reports go with it.`)) return;
+    setBusy('delete');
+    try {
+      await api.del(`/marketing/campaigns/${campaign.id}`);
+      setSelected(null);
+      setDetail(null);
+      await loadOverview();
+      toast.success('Campaign deleted');
+    } catch (err) {
+      toast.error('Could not delete the campaign', err.message);
     } finally {
       setBusy('');
     }
@@ -350,10 +435,41 @@ export default function Marketing() {
                       <option value="paused">Paused</option>
                       <option value="completed">Completed</option>
                     </Select>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon="trash"
+                      loading={busy === 'delete'}
+                      onClick={removeCampaign}
+                      aria-label="Delete campaign"
+                    >
+                      Delete
+                    </Button>
                   </div>
                 }
               >
                 <div className="stack">
+                  <div className="grid two">
+                    <Input
+                      label="Campaign name"
+                      defaultValue={campaign.name}
+                      onBlur={(event) => {
+                        const value = event.target.value.trim();
+                        if (value && value !== campaign.name) patch(campaign.id, { name: value }, 'Campaign renamed');
+                      }}
+                      hint="Saved when you leave the field."
+                    />
+                    <Input
+                      label="Goal"
+                      defaultValue={campaign.goal}
+                      onBlur={(event) => {
+                        const value = event.target.value;
+                        if (value !== campaign.goal) patch(campaign.id, { goal: value }, 'Goal saved');
+                      }}
+                      hint="What a good call achieves. The grader reads this."
+                    />
+                  </div>
+
                   <div className="row wrap" style={{ gap: 14 }}>
                     <span className="tiny dim">{campaign.counts.total} contacts</span>
                     <span className="tiny dim">{campaign.counts.queued} queued</span>
@@ -452,6 +568,32 @@ export default function Marketing() {
                     </Button>
                   </div>
 
+                  <div className="row wrap" style={{ gap: 8, alignItems: 'flex-end' }}>
+                    <Input
+                      label="Name"
+                      value={person.name}
+                      onChange={(event) => setPerson({ ...person, name: event.target.value })}
+                      placeholder="Dana Reed"
+                      style={{ maxWidth: 200 }}
+                    />
+                    <Input
+                      label="Number"
+                      value={person.number}
+                      onChange={(event) => setPerson({ ...person, number: event.target.value })}
+                      placeholder="(415) 555-0132"
+                      style={{ maxWidth: 200 }}
+                    />
+                    <Button
+                      size="sm"
+                      icon="plus"
+                      loading={busy === 'person'}
+                      disabled={!person.number.trim()}
+                      onClick={addContact}
+                    >
+                      Add one contact
+                    </Button>
+                  </div>
+
                   {detail?.contacts?.length ? (
                     <div className="table-wrap">
                       <table className="table">
@@ -484,21 +626,48 @@ export default function Marketing() {
                                 )}
                               </td>
                               <td>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  icon="edit"
-                                  onClick={() => {
-                                    setDisposition(contact);
-                                    setOutcomeForm({
-                                      outcome: contact.outcome || 'interested',
-                                      transcript: contact.transcript || '',
-                                      durationSec: contact.durationSec || 0,
-                                    });
-                                  }}
-                                >
-                                  Record
-                                </Button>
+                                <div className="row" style={{ gap: 2, justifyContent: 'flex-end' }}>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    icon="phone"
+                                    loading={busy === `call-${contact.id}`}
+                                    disabled={contact.status === 'do_not_call' || callInFlight(contact)}
+                                    onClick={() => callContact(contact)}
+                                    title={
+                                      callInFlight(contact)
+                                        ? 'This call is in progress. If nobody answered, it can be tried again in a few minutes.'
+                                        : contact.status === 'calling'
+                                          ? 'That call ended without an outcome: calling again is allowed.'
+                                          : `Ring the dialer line, then call ${contact.number}`
+                                    }
+                                  >
+                                    Call
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    icon="edit"
+                                    onClick={() => {
+                                      setDisposition(contact);
+                                      setOutcomeForm({
+                                        outcome: contact.outcome || 'interested',
+                                        transcript: contact.transcript || '',
+                                        durationSec: contact.durationSec || 0,
+                                      });
+                                    }}
+                                  >
+                                    Record
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    icon="trash"
+                                    loading={busy === `remove-${contact.id}`}
+                                    onClick={() => removeContact(contact)}
+                                    aria-label={`Remove ${contact.name || contact.number}`}
+                                  />
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -660,7 +829,8 @@ export default function Marketing() {
             />
             <div className="grid two">
               <Select label="Voice agent" value={form.agentId} onChange={(event) => setForm({ ...form, agentId: event.target.value })}>
-                <option value="">No agent (manual)</option>
+                <option value="">Create one for this campaign</option>
+                <option value="none">No agent (manual)</option>
                 {overview?.agents?.map((agent) => (
                   <option key={agent.id} value={agent.id}>
                     {agent.name}

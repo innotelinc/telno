@@ -11,6 +11,7 @@ import { writeConfigs } from './telephony/provision.js';
 import { startReminderSweep } from './lib/reminders.js';
 import { startRentalSweep } from './lib/rentals.js';
 import { startMonthlyInvoicing } from './lib/invoicing.js';
+import { startInterviewGrading } from './lib/interview-grader.js';
 import { applyStagedRestore, startBackupSchedule, setRestoreHandler } from './lib/backup.js';
 import { seedCommerce } from './lib/subscriptions.js';
 import { seedBrand } from './lib/brand.js';
@@ -130,6 +131,7 @@ let stopReminders = () => {};
 let stopBackups = () => {};
 let stopRentals = () => {};
 let stopInvoicing = () => {};
+let stopInterviewGrading = () => {};
 
 try {
   await app.listen({ port: config.port, host: config.host });
@@ -145,6 +147,10 @@ try {
   stopInvoicing = startMonthlyInvoicing();
   // Backups too, and for the same reason. The first one waits a full interval.
   stopBackups = startBackupSchedule();
+  // Mock interviews are graded from the switch's own runs. The sweep starts on
+  // its own so a call that ended a minute ago gets a report without anyone
+  // pressing a button — and an incomplete call is graded too.
+  stopInterviewGrading = startInterviewGrading();
   console.log(
     `[telno] ${config.isProd ? 'production' : 'development'} on http://${config.host}:${config.port} ` +
       `(${config.directory.domains.length} directory hosts, telephony ${config.telephony.simulate ? 'simulated' : 'AMI'})`
@@ -163,6 +169,7 @@ const shutdown = async (signal) => {
   stopRentals();
   stopInvoicing();
   stopBackups();
+  stopInterviewGrading();
   try {
     await app.close();
   } catch (err) {

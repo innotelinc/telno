@@ -14,6 +14,24 @@ Install:  open https://<your host>/softphone?window=1&scif=1
 The installed app opens with `scif=1`, arms the line on first connect, and keeps
 one SIP registration while you use the console or any other tab.
 
+## Signing in
+
+SCIF holds no account of its own, so there is no second password to keep. It
+opens on the **Telno account**:
+
+- the web page (`/softphone?scif=1`) uses the session the browser already has,
+  and on the edge-gated hosts (`one.`, `estate.`, `my.telno.services`) that
+  session is proved by **Authentik** before the request reaches the platform;
+- the installable/native app runs the authorization-code flow against Authentik
+  itself (public client `telno-ios`, PKCE, `ScifSso` → `POST /auth/sso/start`
+  then `/auth/sso/finish`), and the platform mints the session for the same
+  `accounts` row the console uses.
+
+The **Connected systems** screen does not list SCIF as a separate console: the
+old `scif.innotel.tech` prototype had its own login, which was the multiple
+sign-in this replaces. SCIF is a page of this platform (`SCIF` under *In this
+platform*).
+
 ## What SCIF actually enforces
 
 | Promise | Where it is enforced | What it means |

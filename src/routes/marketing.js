@@ -15,10 +15,14 @@ import {
   rebuildPdf,
   reportRow,
   reportView,
+  pickDialer,
   ruleGrade,
   templateById,
 } from '../lib/marketing.js';
 import * as v from '../lib/validate.js';
+import { voiceDraft } from '../lib/generators.js';
+import { ami } from '../telephony/ami.js';
+import { lineIsUp, registeredAors } from './telephony.js';
 
 /**
  * Marketing: campaigns over the voice agents.
@@ -32,6 +36,10 @@ import * as v from '../lib/validate.js';
  */
 
 const CAMPAIGN_STATUSES = ['draft', 'running', 'paused', 'completed'];
+
+// Longer than the generated context's ring (25s) plus the outbound leg (60s): a
+// contact still marked `calling` past this has no call in progress.
+const STALE_CALL_MS = 3 * 60 * 1000;
 const OUTCOMES = [
   'interested',
   'callback',
@@ -129,9 +137,36 @@ export default async function marketingRoutes(app) {
     }
     const template = body.template ? templateById(body.template) : null;
     if (body.template && !template) throw badRequest('Unknown template');
-    const agent = body.agentId
+    const goal = v.str(body.goal || template?.goal, { name: 'goal', max: 400, required: false });
+    const script = v.str(body.script || template?.script, { name: 'script', max: 8000, required: false });
+    let agent = body.agentId
       ? db_.get('SELECT * FROM voice_agents WHERE id = ?', [String(body.agentId)]) || null
       : null;
+    // A campaign without a named agent gets its own outbound persona. That is
+    // the value of the marketing add-on: every campaign is callable the moment
+    // it is created, instead of waiting for somebody to build an agent by hand.
+    if (!agent && body.createAgent !== false) {
+      const baseName = `${name} — outbound`.slice(0, 80);
+      let agentName = baseName;
+      for (let n = 2; db_.get('SELECT id FROM voice_agents WHERE name = ?', [agentName]); n += 1) {
+        agentName = `${baseName.slice(0, 76)} ${n}`;
+      }
+      const draft = voiceDraft({ type: 'sales', business: name });
+      const agentId = newId('vag_');
+      const prompt = [
+        `You are the outbound voice agent for the "${name}" campaign.`,
+        goal ? `Goal: ${goal}` : 'Goal: qualify the contact and agree a clear next step.',
+        `Open with: ${draft.greeting}`,
+        script ? `Script to follow:\n${script}` : 'Introduce the reason for the call, ask permission to continue, qualify the contact and offer a clear next step.',
+        'If the person asks not to be called, acknowledge it, end the call politely and record the refusal.',
+      ].join('\n\n').slice(0, 2000);
+      db_.run(
+        `INSERT INTO voice_agents (id, name, voice, language, model, greeting, prompt, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')`,
+        [agentId, agentName, draft.voice, draft.language, draft.model, draft.greeting, prompt]
+      );
+      agent = db_.get('SELECT * FROM voice_agents WHERE id = ?', [agentId]);
+    }
     const dialer = v.str(body.dialerExtension, { name: 'dialerExtension', max: 12, required: false });
 
     const id = newId('cmp_');
@@ -142,10 +177,10 @@ export default async function marketingRoutes(app) {
       [
         id,
         name,
-        v.str(body.goal || template?.goal, { name: 'goal', max: 400, required: false }),
+        goal,
         template?.id || '',
         agent?.id || null,
-        v.str(body.script || template?.script, { name: 'script', max: 8000, required: false }),
+        script,
         v.integer(body.dailyLimit ?? 50, { name: 'dailyLimit', min: 1, max: 1000 }),
         v.integer(body.gradeThreshold ?? 60, { name: 'gradeThreshold', min: 0, max: 100 }),
         dialer,
@@ -315,6 +350,113 @@ export default async function marketingRoutes(app) {
         simulate: config.telephony.simulate,
         dialerExtension: campaign.dialer_extension || '',
       },
+    };
+  });
+
+  /**
+   * Call one contact now.
+   *
+   * The line that works the campaign rings first; the contact is dialled only
+   * after somebody answers, so a missed click never reaches a customer. The
+   * switch owns the call — the console does not need a softphone open — and the
+   * contact is marked `calling` so two operators cannot ring the same person.
+   */
+  app.post('/marketing/contacts/:id/call', { preHandler: requireWrite }, async (request, reply) => {
+    const contact = db_.get('SELECT * FROM campaign_contacts WHERE id = ?', [request.params.id]);
+    if (!contact) throw notFound('Contact not found');
+    const campaign = db_.get('SELECT * FROM campaigns WHERE id = ?', [contact.campaign_id]);
+    if (!campaign) throw notFound('Campaign not found');
+    if (contact.status === 'do_not_call') throw conflict('This contact asked not to be called');
+    // A call that was never answered and never dispositioned would otherwise
+    // hold the contact in `calling` forever, and the Call button would refuse
+    // for good. A call older than the ring window is over: let it be worked again.
+    if (contact.status === 'calling') {
+      const started = Date.parse(contact.called_at || '');
+      const stale = Number.isFinite(started) && Date.now() - started > STALE_CALL_MS;
+      if (!stale) throw conflict('This contact is already being called');
+    }
+    const digits = String(contact.e164 || '').replace(/\D/g, '');
+    if (digits.length < 10) throw badRequest('This contact has no dialable number');
+
+    // The lowest extension is only a good default if nobody says otherwise: a
+    // campaign without a dialer line should ring a handset that is actually up,
+    // not whichever extension sorts first and happens to be a switched-off desk
+    // phone. When the switch cannot say what is registered, keep the old order.
+    const up = await registeredAors();
+    const lines = db_.all(
+      `SELECT e.extension FROM extensions e JOIN numbers n ON n.id = e.number_id
+        WHERE e.enabled = 1 ORDER BY e.extension`
+    );
+    const dialer =
+      campaign.dialer_extension ||
+      (up.live ? pickDialer(lines, (extension) => lineIsUp(up.users, extension)) : '') ||
+      lines[0]?.extension ||
+      '';
+    if (!dialer) throw badRequest('Assign a number to a line before calling a campaign contact');
+    // The generated context exists only for a line with a number of its own, so
+    // checking the row here is what keeps an originate from naming nothing.
+    const line = db_.get(
+      `SELECT e.extension, n.e164 FROM extensions e JOIN numbers n ON n.id = e.number_id
+        WHERE e.extension = ? AND e.enabled = 1`,
+      [dialer]
+    );
+    if (!line || !line.e164) throw badRequest(`${dialer} has no number assigned, so it cannot call out`);
+    // A line with nothing registered still accepts the originate: the Local
+    // channel is created, the dialplan runs and the ring finds no device, so the
+    // console said "Calling…" while nothing rang anywhere and the call died 25
+    // seconds later. Ask the switch which lines are up before promising a call.
+    if (up.live && !lineIsUp(up.users, dialer)) {
+      reply.status(409);
+      return {
+        ok: false,
+        error: `${dialer} has no phone registered, so nobody would answer. Open the softphone on ${dialer}, plug in the handset, or give this campaign a dialer line that is up.`,
+      };
+    }
+    if (!ami().connected) {
+      reply.status(503);
+      return { ok: false, error: 'The switch is not connected over AMI, so the call was not placed' };
+    }
+
+    let response;
+    try {
+      response = await ami().send('Originate', {
+        Channel: `Local/s@marketing-${dialer}`,
+        Variable: `TELNO_CONTACT=${digits}`,
+        CallerID: `"${String(campaign.name).replace(/["<>]/g, '').slice(0, 40)}" <${dialer}>`,
+        Async: 'true',
+        ActionID: `campaign-${contact.id.slice(-8)}-${Date.now()}`,
+      });
+    } catch (err) {
+      reply.status(502);
+      return { ok: false, error: `The switch refused the call: ${err.message}` };
+    }
+    if (!response) {
+      reply.status(503);
+      return { ok: false, error: 'The switch did not answer the originate request' };
+    }
+    if (response.Response === 'Error') {
+      reply.status(502);
+      return { ok: false, error: response.Message || 'The switch refused the call' };
+    }
+
+    const stamp = now();
+    db_.run(
+      "UPDATE campaign_contacts SET status = 'calling', attempts = attempts + 1, called_at = ? WHERE id = ?",
+      [stamp, contact.id]
+    );
+    db_.run('UPDATE campaigns SET last_run_at = ?, updated_at = ? WHERE id = ?', [stamp, stamp, campaign.id]);
+    logEvent({
+      actor: request.account.email,
+      action: 'marketing.contact_called',
+      subject: contact.e164,
+      detail: `from ${dialer}`,
+      ip: request.ip,
+    });
+    return {
+      ok: true,
+      contact: contactView(db_.get('SELECT * FROM campaign_contacts WHERE id = ?', [contact.id])),
+      campaign: campaignFor(campaign.id),
+      dialing: { dialer, number: contact.e164 },
     };
   });
 

@@ -11,7 +11,7 @@
  * The client reads the lockout counter first and never spends a password attempt
  * on a device that is counting.
  */
-import { Ht802 } from '../src/lib/ata/ht802.js';
+import { AtaDevice } from '../src/lib/ata/device.js';
 
 const asJson = process.argv.includes('--json');
 const host = process.env.ATA_HOST || '';
@@ -21,9 +21,15 @@ if (!host) {
   process.exit(2);
 }
 
-const device = new Ht802({
+// The unit picks its own protocol: AtaDevice probes 443 for the TLS console and
+// falls back to the mini_httpd one. Driving Ht802 directly from here answered
+// "did not open a session for that password" for a DP750 that accepts that very
+// password on 443 — a wrong answer about a working credential, which is worse
+// than saying nothing at all.
+const device = new AtaDevice({
   host,
   port: Number(process.env.ATA_PORT || 80),
+  username: process.env.ATA_USER || 'admin',
   password: process.env.ATA_PASSWORD || '',
   timeoutMs: Number(process.env.ATA_TIMEOUT_MS || 6000),
 });
@@ -51,8 +57,21 @@ line('Serial', view.identity?.serial);
 line('MAC', view.identity?.mac);
 line('Uptime', view.identity?.uptime);
 line('Voice image', view.system?.voiceImage);
-for (const port of view.ports) {
-  line(`FXS ${port.port}`, [port.hook, port.registration].filter(Boolean).join(' / ') || 'no state reported');
+if (view.accounts?.length) {
+  // A TLS unit has SIP accounts, not analog ports. Printing these rows as "FXS"
+  // described a DECT base as if it had jacks it does not have.
+  for (const account of view.accounts) {
+    line(
+      `Line ${account.port}`,
+      [`user ${account.user}`, account.name ? `name "${account.name}"` : null, account.registration]
+        .filter(Boolean)
+        .join(' / ')
+    );
+  }
+} else {
+  for (const port of view.ports) {
+    line(`FXS ${port.port}`, [port.hook, port.registration].filter(Boolean).join(' / ') || 'no state reported');
+  }
 }
 line('Probe time', `${view.tookMs} ms`);
 for (const note of view.notes) console.log(`\n! ${note}`);

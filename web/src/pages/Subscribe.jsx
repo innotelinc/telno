@@ -90,7 +90,10 @@ export default function Subscribe({ locked = null, user = null }) {
     );
   }
 
-  const plans = pricing?.plans || [];
+  // Add-ons are plans too, but they are bought on top of service: they get
+  // their own strip instead of appearing as another "choose a plan" card.
+  const plans = (pricing?.plans || []).filter((plan) => plan.audience !== 'addon');
+  const addons = pricing?.addonPlans || [];
 
   return (
     <div className="public-shell">
@@ -114,7 +117,7 @@ export default function Subscribe({ locked = null, user = null }) {
               Sign out ({user.email})
             </Button>
           ) : (
-            <Button variant="ghost" size="sm" onClick={() => navigate('/login')}>
+            <Button variant="ghost" size="sm" onClick={() => { window.location.href = 'https://my.telno.services/'; }}>
               Sign in
             </Button>
           )}
@@ -144,7 +147,7 @@ export default function Subscribe({ locked = null, user = null }) {
                 : 'Your account is ready. Sign in with the email and password you just chose.'}
             </p>
           </div>
-          <Button size="sm" variant="primary" onClick={() => navigate('/login')}>
+          <Button size="sm" variant="primary" onClick={() => { window.location.href = 'https://my.telno.services/'; }}>
             Sign in
           </Button>
         </div>
@@ -219,6 +222,48 @@ export default function Subscribe({ locked = null, user = null }) {
       })}
       {!plans.length ? <p className="muted">No plans are on sale yet.</p> : null}
 
+      {addons.length ? (
+        <section className="plan-group">
+          <div className="plan-group-head">
+            <h2>Add-ons</h2>
+            <p className="tiny dim">
+              Extra capability for a line you already hold. Add-ons are billed with your plan and can be cancelled on
+              their own.
+            </p>
+          </div>
+          <div className="pricing-grid">
+            {addons.map((plan) => (
+              <div key={plan.id} className="price-card">
+                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+                  <h3>{plan.name}</h3>
+                  <Badge tone="warning">Add-on</Badge>
+                </div>
+                <div className="price-row">
+                  <strong>{money(plan.priceCents, plan.currency)}</strong>
+                  <span className="tiny dim">/{plan.interval}</span>
+                </div>
+                <p className="tiny muted">{plan.tagline}</p>
+                <ul className="plan-features">
+                  {plan.features.map((feature) => (
+                    <li key={feature.key}>
+                      <Icon name="check" size={13} /> {feature.label}
+                    </li>
+                  ))}
+                </ul>
+                <Button
+                  onClick={() => {
+                    setChosen(plan);
+                    setError('');
+                  }}
+                >
+                  Add {plan.name}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       <footer className="public-foot">
         <span>
           {pricing?.product || 'Telno'} · {pricing?.vendor || 'Innotel Labs'}
@@ -275,8 +320,9 @@ export default function Subscribe({ locked = null, user = null }) {
               error={error || undefined}
             />
             <p className="tiny dim" style={{ margin: 0 }}>
-              Already have an account? Enter its password and the subscription is added to it. A staff console
-              account cannot be turned into a customer one — use a different address.
+              {chosen?.audience === 'addon'
+                ? 'Add-ons attach to an active plan. Sign in with the account that already pays for the line and this is added to it, without changing your calling plan.'
+                : 'Already have an account? Enter its password and the subscription is added to it. A staff console account cannot be turned into a customer one — use a different address.'}
             </p>
           </div>
         </Modal>

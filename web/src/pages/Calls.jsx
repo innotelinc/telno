@@ -2,13 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import { api, clockTime, duration, relativeTime } from '../api.js';
 import { Badge, Button, Card, Empty, Icon, Loading, PageHeader, Stat, statusTone } from '../ui.jsx';
 
-export default function Calls() {
+export default function Calls({ embedded = false }) {
   const [items, setItems] = useState([]);
   const [stats, setStats] = useState(null);
   const [direction, setDirection] = useState('');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [retention, setRetention] = useState(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const debounce = useRef();
+  const filters = `limit=60${direction ? `&direction=${direction}` : ''}${query ? `&q=${encodeURIComponent(query)}` : ''}`;
 
   useEffect(() => {
     const load = async () => {
@@ -18,7 +22,9 @@ export default function Calls() {
           api.get('/calls/stats'),
         ]);
         setItems(calls.items);
+        setHasMore(!!calls.hasMore);
         setStats(statsData);
+        setRetention(calls.retention || null);
       } catch {
         /* surfaced by the empty state */
       } finally {
@@ -34,12 +40,44 @@ export default function Calls() {
     };
   }, [direction, query]);
 
+  const loadOlder = async () => {
+    setLoadingMore(true);
+    try {
+      const calls = await api.get(`/calls?${filters}&offset=${items.length}`);
+      setItems((list) => {
+        const seen = new Set(list.map((call) => call.id));
+        return [...list, ...calls.items.filter((call) => !seen.has(call.id))];
+      });
+      setHasMore(!!calls.hasMore);
+    } catch {
+      /* the button stays available to try again */
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   const last24 = stats?.last24h || { total: 0, answered: 0, missed: 0, avgTalk: 0 };
   const rate = last24.total ? Math.round((last24.answered / last24.total) * 100) : 0;
 
   return (
     <>
-      <PageHeader title="Call history" subtitle="Ingested from the switch over AMI; idempotent on call id" />
+      {embedded ? null : <PageHeader title="Call history" subtitle="Ingested from the switch over AMI; idempotent on call id" />}
+
+      {retention ? (
+        <div className="inline-notice" style={{ marginBottom: 14, alignItems: 'flex-start' }}>
+          <Icon name="shield" size={16} />
+          <div>
+            <strong style={{ fontSize: '0.8125rem' }}>Call history is retained evidence.</strong>
+            <p className="tiny dim" style={{ margin: '2px 0 0' }}>
+              Customers, users and staff cannot delete a call or its recording. Only{' '}
+              {retention.primaryAdmin}’s admin identities can authorize a recording replacement.
+              {retention.canRemove
+                ? ' Your account is on that list; a replacement is written to the audit trail.'
+                : ` The primary admin is ${retention.primaryEmail}.`}
+            </p>
+          </div>
+        </div>
+      ) : null}
 
       <div className="grid stats">
         <Stat label="Last 24h" value={last24.total} foot="All directions" />
@@ -123,6 +161,7 @@ export default function Calls() {
                           src={call.audioUrl}
                           style={{ width: 190, height: 30 }}
                           aria-label={`Recording of the call with ${call.from || call.to}`}
+                          title="Call recordings are retained evidence."
                         />
                       ) : (
                         <span className="tiny dim">—</span>
@@ -141,6 +180,13 @@ export default function Calls() {
             The platform writes a row per leg from AMI events. Place a test call, or run the seed for demo data.
           </Empty>
         )}
+        {hasMore ? (
+          <div className="row" style={{ justifyContent: 'center', padding: 12 }}>
+            <Button size="sm" variant="ghost" loading={loadingMore} onClick={loadOlder}>
+              Load older calls
+            </Button>
+          </div>
+        ) : null}
       </Card>
     </>
   );

@@ -117,6 +117,7 @@ Always `{ "ok": true }`, whether or not the number was listed.
 |---|---|---|---|
 | POST | `/auth/login` | `{ email, password }` | 10/min per IP, sets cookie, returns token + user |
 | POST | `/auth/logout` | — | bumps the token version (all sessions invalid) |
+| GET | `/auth/signout` | — | browser sign-out: drops the session and redirects through the edge's gates, ending at `https://telno.services/`. `?from=<console host>` starts the walk at a console that has no API of its own (the Voice Agent GUI) |
 | GET | `/auth/me` | — | current user; an owner also gets `firstRun` (`pending`, `file`) — whether the password first boot generated is still on the volume |
 | POST | `/auth/password` | `{ currentPassword, newPassword }` | invalidates old sessions, returns a new token, and removes the generated first-run password file |
 
@@ -248,6 +249,7 @@ for a live device — only a real check-in moves them.
 | Method | Path | Purpose |
 |---|---|---|
 | GET/POST | `/voice/agents` | personas: voice, language, greeting, script, optional DID |
+| GET | `/voice/workflows` | the workflows the Voice Agent GUI holds right now: id, name, status, run count |
 | PATCH/DELETE | `/voice/agents/:id` | edit the script or voice, `draft → active → paused`, `recordInbound`/`recordOutbound`; delete |
 | GET/POST | `/workflows` | triggered automations; steps validated against the known set |
 | PATCH/DELETE | `/workflows/:id` | activate, pause, rename, replace steps |
@@ -381,11 +383,17 @@ Client → server: `state` (`idle`, `ringing`, `dialing`, `incall`, `away` + `pe
 
 ## Connected systems
 
-The external consoles this platform fronts — System Control (the switch console) and SCIF.
+The external consoles this platform fronts — the Voice Agent GUI (`https://agent.telno.services`,
+the workflow builder behind the voice agents and interview agents) and Telno terminals
+(`https://estate.telno.services`, the desk-phone and adapter board).
 Each row is a host plus a landing path and a module catalog, with a live probe. A console earns
 a row only if it is a separate product with its own admin surface; a module this platform
-serves itself (interviews, operations, voice agents, workflows, fax, health) is a page, not a
-link, and FreePBX/AvantFAX are not listed because this platform is their replacement.
+serves itself (SCIF, interviews, operations, voice agents, workflows, fax, health) is a page,
+not a link, and FreePBX/AvantFAX are not listed because this platform is their replacement.
+System Control's row was retired with its host; SCIF's row was retired because the secure line
+is `/softphone?scif=1` on this platform, signed in with the same Telno account. A probe that
+answers with a sign-in redirect reports `auth` rather than `up`; that is health, not failure,
+and the screen shows it green as **Behind SSO**.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -523,6 +531,13 @@ Plans and features are rows: the admin edits them and the public page at
 | GET | `/portal/status` | session | entitlement, subscription and plans for the signed-in account |
 | GET | `/me/profile` | customer | their confirmed details, the directory answer and each number with its `visibility` and whether it is `listed` |
 | POST | `/me/profile` | customer | `{ name, company?, address?, city?, country?, website?, kind?, directoryOptIn }`; `directoryOptIn` is required. Opting in publishes their numbers and writes the listing; opting out hides the numbers and removes only listings carrying their own email. `profile.confirmedAt` is what the portal uses to show the step once |
+| GET | `/me/calls` | customer | calls that touched their own numbers and lines, with `audioUrl` when a recording was kept |
+| GET | `/me/messages` | customer | texts to and from their numbers |
+| GET | `/me/voicemail` | customer | voicemail on their extensions and numbers, with transcript and `audioUrl` |
+| GET | `/me/fax` | customer | faxes sent to and from their numbers; `attachmentUrl` opens the pages |
+| POST | `/me/fax` | customer | `{ to, subject?, body?, pages?, queue? }`; sends at once unless `queue` is set, in which case the fax waits for an attachment at `PUT /me/fax/:id/attachment` and is transmitted by `POST /me/fax/:id/send` |
+| GET | `/me/agents` | customer | voice agents answering their numbers |
+| PATCH | `/me/agents/:id` | customer | `{ greeting?, status? }`; `status` is `active` or `paused`. The prompt, model and number stay staff-only |
 | GET | `/plans` | operator | plans, feature catalog, subscriptions, mirror status |
 | POST | `/plans` | operator | create; `features` is a list of feature keys |
 | PATCH | `/plans/:id` | operator | price, interval, seats, included minutes, features, on sale |

@@ -1,19 +1,25 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '../auth.jsx';
 import { BrandMark, useBrand } from '../brand.jsx';
 import { navigate } from '../router.jsx';
 import { Button, Icon, Input } from '../ui.jsx';
+import { productName } from '../product.js';
 import { nativeSso } from '../native.js';
 
+// Hosts whose door is the edge's sign-in, and the one that is simply the
+// customer's own front door.
+const SSO_HOSTS = ['my.telno.services', 'one.telno.services', 'estate.telno.services'];
+
 const POINTS = [
-  ['shield', 'One identity across PBX, numbers and directory'],
-  ['numbers', 'Every number normalized to E.164 and de-duplicated'],
-  ['globe', 'Six public hostnames served by the same registry'],
+  ['shield', 'One identity'],
+  ['numbers', 'Every number'],
+  ['globe', 'You are in the registry'],
 ];
 
 export default function Login() {
   const { login, loginWithSso } = useAuth();
   const brand = useBrand();
+  const product = productName();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   // Inside the app there is no edge to bounce through: the WebView loads from
@@ -47,6 +53,75 @@ export default function Login() {
     }
   };
 
+  // The hosts behind the edge have no password form: the browser is handed to
+  // Authentik and comes back signed in, and a second visit within a few seconds
+  // means this identity has no account here, so say that instead of bouncing
+  // forever. The public front door is not gated that way — telno.services keeps
+  // the form below and signs in against this platform's own accounts.
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const edgeSignIn = SSO_HOSTS.includes(host);
+  const [unprovisioned, setUnprovisioned] = useState(false);
+
+  useEffect(() => {
+    if (!edgeSignIn) return;
+    let cancelled = false;
+    const decide = async () => {
+      // Ask the platform who it sees. Landing back on this page twice only
+      // means "no account" when the server agrees: the edge can bounce a
+      // signed-in browser here, and telling somebody their account is missing
+      // when it is not sends them to an administrator for nothing.
+      let signedIn = false;
+      try {
+        const answer = await fetch('/api/auth/me', {
+          credentials: 'include',
+          headers: { accept: 'application/json' },
+        });
+        signedIn = answer.ok;
+      } catch {
+        /* the platform did not answer: fall through to the edge's sign-in */
+      }
+      if (cancelled) return;
+      if (signedIn) {
+        navigate('/');
+        return;
+      }
+      let last = 0;
+      try {
+        last = Number(window.sessionStorage.getItem('telno-sso-bounce') || 0);
+        window.sessionStorage.setItem('telno-sso-bounce', String(Date.now()));
+      } catch {
+        /* storage blocked: redirect once, no record needed */
+      }
+      if (Date.now() - last < 20000) {
+        setUnprovisioned(true);
+        return;
+      }
+      window.location.replace(`/oauth2/start?rd=${encodeURIComponent('/')}`);
+    };
+    decide();
+    return () => {
+      cancelled = true;
+    };
+  }, [edgeSignIn]);
+
+  if (unprovisioned) {
+    return (
+      <div className="auth-shell" style={{ placeItems: 'center' }}>
+        <p className="tiny dim">
+          You are signed in, but this account has no Telno account yet. Ask an administrator to add it.
+        </p>
+      </div>
+    );
+  }
+
+  if (edgeSignIn) {
+    return (
+      <div className="auth-shell" style={{ placeItems: 'center' }}>
+        <p className="tiny dim">Signing you in…</p>
+      </div>
+    );
+  }
+
   // Both doors in the app: the Cerulean sheet, and the platform account the
   // line was created with. Hiding the second one is how a phone that cannot
   // finish the Authentik round trip had no way in at all.
@@ -74,7 +149,12 @@ export default function Login() {
         </div>
 
         <div>
-          <h1>Telephony, numbers and directory in one place.</h1>
+          <h1>{product ? product.name : 'Telephony, numbers and directory in one place.'}</h1>
+          {product ? (
+            <p className="tiny dim" style={{ marginTop: 4 }}>
+              {product.tagline} · one sign-in
+            </p>
+          ) : null}
           <div className="auth-points">
             {POINTS.map(([icon, text]) => (
               <div key={text}>
@@ -86,18 +166,14 @@ export default function Login() {
         </div>
 
         <p className="tiny dim">
-          {brand.vendor}: switch, control API and the worldwide phonebook registry in one database and one
-          container.
+          Copyright © {new Date().getFullYear()} {brand.vendor}. All rights reserved.
         </p>
       </aside>
 
       <div className="auth-form-wrap">
         <form className="auth-form" onSubmit={submit} noValidate>
           <div>
-            <h2>Sign in</h2>
-            <p className="tiny dim" style={{ marginTop: 2 }}>
-              Operator access to the control plane.
-            </p>
+            <h2>{sso ? 'Sign in' : 'Customer Portal'}</h2>
           </div>
 
           {sso ? (
@@ -143,11 +219,6 @@ export default function Login() {
             Sign in
           </Button>
 
-          <p className="tiny dim" style={{ marginTop: 6 }}>
-            First boot creates an owner account — its password is written to the data volume, or set with
-            <span className="mono"> ADMIN_PASSWORD</span>. Change it under <span className="mono">Account</span>
-            once you are in.
-          </p>
         </form>
       </div>
     </div>

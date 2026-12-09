@@ -151,7 +151,7 @@ export default function Plans() {
       const result = await api.post(`/plans/${plan.id}/sync`, {});
       if (result.magnate.ok) toast.success('Mirrored', 'The subscriber system has the new catalog.');
       else toast.error('Not mirrored', result.magnate.error === 'magnate_not_configured'
-        ? 'Add MAGNATE_WEBHOOK_URL in Settings → Vault to mirror automatically.'
+        ? 'Add MAGNATE_API_URL and MAGNATE_API_TOKEN in Settings → Vault to mirror automatically.'
         : result.magnate.error);
     } catch (err) {
       toast.error('Could not sync', err.message);
@@ -314,9 +314,9 @@ export default function Plans() {
                   {plan.isDefault ? <Badge tone="neutral">Default</Badge> : null}
                 </div>
                 <div className="row wrap" style={{ gap: 6 }}>
-                  <Badge tone={plan.audience === 'residential' ? 'neutral' : 'accent'}>{
-                    plan.audience === 'residential' ? 'Home' : 'Business'
-                  }</Badge>
+                  <Badge tone={plan.audience === 'residential' ? 'neutral' : 'accent'}>
+                    {plan.audience === 'residential' ? 'Home' : plan.audience === 'addon' ? 'Add-on' : 'Business'}
+                  </Badge>
                   <span className="tiny dim">
                     {plan.minutesUnlimited ? 'Unlimited minutes' : `${plan.includedMinutes.toLocaleString()} minutes`}
                   </span>
@@ -572,6 +572,7 @@ export default function Plans() {
               >
                 <option value="business">Business</option>
                 <option value="residential">Home</option>
+                <option value="addon">Add-on</option>
               </Select>
               <label className="field">
                 <span className="label">Minutes</span>

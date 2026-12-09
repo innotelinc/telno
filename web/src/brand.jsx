@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
+import { productName } from './product.js';
 
 /**
  * White-label branding, fetched once and applied everywhere.
@@ -28,6 +29,19 @@ const FALLBACK = {
 
 let cache = null;
 let pending = null;
+
+/**
+ * The brand with this hostname's product name on top.
+ *
+ * The configured brand is the deployment's — one name for the software. A host
+ * that is its own front door (the public site, Telno One, My Telno) has a name
+ * of its own, and that is the one a visitor should read in the tab and the
+ * wordmark, without renaming the product everywhere else.
+ */
+function withProduct(brand) {
+  const product = productName();
+  return product ? { ...brand, name: product.name } : brand;
+}
 
 const hexToRgb = (hex) => {
   const value = String(hex || '').replace('#', '');
@@ -63,7 +77,7 @@ function applyBrand(brand) {
 }
 
 export function useBrand() {
-  const [brand, setBrand] = useState(cache || FALLBACK);
+  const [brand, setBrand] = useState(() => withProduct(cache || FALLBACK));
 
   useEffect(() => {
     if (cache) {
@@ -74,7 +88,7 @@ export function useBrand() {
       pending = api
         .get('/public/brand')
         .then((data) => {
-          cache = { ...FALLBACK, ...(data.brand || {}) };
+          cache = withProduct({ ...FALLBACK, ...(data.brand || {}) });
           return cache;
         })
         .catch(() => FALLBACK);

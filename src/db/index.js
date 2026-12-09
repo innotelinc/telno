@@ -31,6 +31,57 @@ function migrate(db) {
   const schema = readFileSync(resolve(here, 'schema.sql'), 'utf8');
   db.exec(schema);
 
+  // v-latest: plans can be add-ons. SQLite cannot alter a CHECK constraint, so
+  // the table is rebuilt once. Child tables reference `plans` by name and keep
+  // their rows: foreign keys are off for the swap and the new table takes the
+  // same name before they come back on.
+  const plansSql =
+    db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'plans'").get()?.sql || '';
+  if (plansSql.includes("audience IN ('business', 'residential')")) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec('BEGIN');
+    db.exec(`
+      CREATE TABLE plans_addon (
+        id                TEXT PRIMARY KEY,
+        slug              TEXT NOT NULL UNIQUE,
+        name              TEXT NOT NULL,
+        tagline           TEXT NOT NULL DEFAULT '',
+        description       TEXT NOT NULL DEFAULT '',
+        price_cents       INTEGER NOT NULL DEFAULT 0 CHECK (price_cents >= 0),
+        currency          TEXT NOT NULL DEFAULT 'USD',
+        interval          TEXT NOT NULL DEFAULT 'month' CHECK (interval IN ('month', 'year')),
+        seats             INTEGER NOT NULL DEFAULT 1,
+        included_minutes  INTEGER NOT NULL DEFAULT 0,
+        minutes_unlimited INTEGER NOT NULL DEFAULT 1,
+        audience          TEXT NOT NULL DEFAULT 'business'
+                          CHECK (audience IN ('business', 'residential', 'addon')),
+        stripe_price_id   TEXT NOT NULL DEFAULT '',
+        stripe_product_id TEXT NOT NULL DEFAULT '',
+        is_default        INTEGER NOT NULL DEFAULT 0,
+        active            INTEGER NOT NULL DEFAULT 1,
+        sort_order        INTEGER NOT NULL DEFAULT 100,
+        created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      )
+    `);
+    db.exec(`
+      INSERT INTO plans_addon
+        (id, slug, name, tagline, description, price_cents, currency, interval, seats,
+         included_minutes, minutes_unlimited, audience, stripe_price_id, stripe_product_id,
+         is_default, active, sort_order, created_at, updated_at)
+      SELECT
+        id, slug, name, tagline, description, price_cents, currency, interval, seats,
+        included_minutes, minutes_unlimited, audience, stripe_price_id, stripe_product_id,
+        is_default, active, sort_order, created_at, updated_at
+      FROM plans
+    `);
+    db.exec('DROP TABLE plans');
+    db.exec('ALTER TABLE plans_addon RENAME TO plans');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_plans_active ON plans (active, sort_order)');
+    db.exec('COMMIT');
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+
   // v2: a site's device count became a real inventory table. Drop the counter
   // column from older databases so nothing can read a number that no longer
   // describes what is actually installed at the site.
@@ -91,6 +142,9 @@ function migrate(db) {
     // minutes_unlimited to 1 stamps the plans that already exist.
     ['plans', 'minutes_unlimited', 'INTEGER NOT NULL DEFAULT 1'],
     ['plans', 'audience', "TEXT NOT NULL DEFAULT 'business'"],
+    // v-mail: the comped staff plan. An internal plan is unlimited and carries
+    // every feature, but is never sold, so the commerce queries filter it out.
+    ['plans', 'internal', 'INTEGER NOT NULL DEFAULT 0'],
     // v12: a line belongs to somebody. Extensions and numbers carry the account
     // that holds them, so a customer's portal can show their own line — and so
     // the softphone can refuse to mint a session for a line that is not theirs.
@@ -150,23 +204,100 @@ function migrate(db) {
     ['numbers', 'fax_mode', "TEXT NOT NULL DEFAULT 'voice'"],
     ['faxes', 'error', "TEXT NOT NULL DEFAULT ''"],
     // The switch's own file for a fax: the TIFF staged for a send, or the
-    // document a receive produced, so the row points at the artefact.
+    // document a receive produced, so the row points at the artifact.
     ['faxes', 'station_id', "TEXT NOT NULL DEFAULT ''"],
     // The Faxline workspace names its own fax when it hands one over, so a
     // retry after a restart finds the row the first attempt made instead of
     // dialling the recipient a second time.
     ['faxes', 'client_ref', "TEXT NOT NULL DEFAULT ''"],
+    // A received document someone has finished with. Empty means it is still
+    // in the history the Fax screen opens on; a timestamp moves it to the
+    // archived view instead of deleting the page record and its file.
+    ['faxes', 'archived_at', "TEXT NOT NULL DEFAULT ''"],
     // Registering is a property of the trunk, not of its usefulness: a carrier
     // account that another endpoint holds the binding for can still place calls
     // from here, and the routing document still allows outbound because the
     // trunk stays enabled. Existing trunks keep registering, as they did.
     ['trunks', 'register', 'INTEGER NOT NULL DEFAULT 1'],
+    // A graded interview that is finished with moves out of the working list
+    // without losing the only record of the call it grades.
+    ['interviews', 'archived', 'INTEGER NOT NULL DEFAULT 0'],
+    // A graded report keeps the audio it was written from and the state whose
+    // notice was played, so the record of the call is not only the transcript.
+    ['interviews', 'recording_url', "TEXT NOT NULL DEFAULT ''"],
+    ['interviews', 'consent_state', "TEXT NOT NULL DEFAULT ''"],
+    // The notice the caller heard, as it appears in the transcript, so a report
+    // keeps saying what was said even after the agent's wording changes.
+    ['interviews', 'disclaimer', "TEXT NOT NULL DEFAULT ''"],
+    // An interview may be recorded, but only after the caller has been told —
+    // and, in an all-party state, has agreed. The notice is stored with the
+    // agent so the report can show what was actually said, not what the law
+    // would have said in a template.
+    ['interview_agents', 'record_calls', 'INTEGER NOT NULL DEFAULT 0'],
+    ['interview_agents', 'consent_state', "TEXT NOT NULL DEFAULT ''"],
+    ['interview_agents', 'disclaimer', "TEXT NOT NULL DEFAULT ''"],
+    // The caller's own answer to "where are you?", which is what the law
+    // follows; the area code only suggests it.
+    ['interviews', 'caller_location', "TEXT NOT NULL DEFAULT ''"],
+    ['interviews', 'confirmed_state', "TEXT NOT NULL DEFAULT ''"],
+    // A per-agent choice for an all-party "no": close the call, or run the
+    // interview without recording it. Dograh cannot stop mid-run, so the second
+    // means recording is off for this agent from the start.
+    ['interview_agents', 'decline_action', "TEXT NOT NULL DEFAULT 'end'"],
+    // What the workflow last sent to Dograh does after a refusal. The agent's
+    // own option and the platform-wide switch are resolved at sync time, so a
+    // report can say which decision kept the recording rather than reading the
+    // switch long after the call and guessing.
+    ['interview_agents', 'override_applied', 'INTEGER NOT NULL DEFAULT 0'],
+    ['interview_agents', 'override_scope', "TEXT NOT NULL DEFAULT ''"],
+    ['interview_agents', 'override_actor', "TEXT NOT NULL DEFAULT ''"],
+    ['interview_agents', 'override_at', "TEXT NOT NULL DEFAULT ''"],
+    // The override in force when the recorded call was graded, copied onto the
+    // report so the document names the decision and the operator who made it.
+    ['interviews', 'override_applied', 'INTEGER NOT NULL DEFAULT 0'],
+    ['interviews', 'override_scope', "TEXT NOT NULL DEFAULT ''"],
+    ['interviews', 'override_actor', "TEXT NOT NULL DEFAULT ''"],
+    ['interviews', 'override_at', "TEXT NOT NULL DEFAULT ''"],
+    // A caller should hear who they reached. The greeting is text on the line,
+    // spoken into the mailbox's own WAV files; an existing install gets the
+    // columns and its next regeneration fills them.
+    ['extensions', 'greeting_unavail', "TEXT NOT NULL DEFAULT ''"],
+    ['extensions', 'greeting_busy', "TEXT NOT NULL DEFAULT ''"],
+    ['extensions', 'greeting_voice', "TEXT NOT NULL DEFAULT ''"],
+    ['extensions', 'greeting_updated_at', 'TEXT'],
+    // Voice agents are included on every service as a value-added default, with
+    // an opt-out. The flag lives on the account because the agent answers the
+    // account's numbers, not one handset.
+    ['accounts', 'voice_agents_opt_out', 'INTEGER NOT NULL DEFAULT 0'],
+    // An uploaded recording wins over the spoken text, and a later rename or
+    // number change must not replace it with a generated voice.
+    ['extensions', 'greeting_unavail_upload', 'INTEGER NOT NULL DEFAULT 0'],
+    ['extensions', 'greeting_busy_upload', 'INTEGER NOT NULL DEFAULT 0'],
+    // A default that was saved into the text column is not a custom greeting.
+    // The flag is what lets a rename refresh the platform's own words without
+    // touching what a customer wrote.
+    ['extensions', 'greeting_unavail_custom', 'INTEGER NOT NULL DEFAULT 0'],
+    ['extensions', 'greeting_busy_custom', 'INTEGER NOT NULL DEFAULT 0'],
   ];
   for (const [table, column, type] of additions) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
+
+  // Existing rows predate the custom flag. A greeting that is the platform's
+  // own two-sentence default is marked not-custom, so it can be refreshed;
+  // anything else was written or recorded by somebody and is kept.
+  db.exec(`
+    UPDATE extensions SET greeting_unavail_custom = 1
+     WHERE greeting_unavail <> ''
+       AND greeting_unavail NOT LIKE 'You have reached %Please leave a message after the tone.'
+  `);
+  db.exec(`
+    UPDATE extensions SET greeting_busy_custom = 1
+     WHERE greeting_busy <> ''
+       AND greeting_busy NOT LIKE 'The line for % is busy. Please leave a message after the tone.'
+  `);
 
   // Two retries of the same Faxline submission must not both dial. A lookup in
   // the route cannot promise that; the index can. Rows written before it
@@ -203,6 +334,35 @@ function migrate(db) {
         WHERE account_id IS NULL AND id IN (SELECT number_id FROM extensions WHERE number_id IS NOT NULL)`
     ).run(inventoryOwner.id);
   }
+
+  // Customer mailboxes: one row per account, named after the number held, with
+  // every other number as an alias. Created here as well as in schema.sql so a
+  // database from before mailboxes existed gets them on the next boot.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mail_accounts (
+      id              TEXT PRIMARY KEY,
+      account_id      TEXT NOT NULL UNIQUE REFERENCES accounts (id) ON DELETE CASCADE,
+      address         TEXT NOT NULL UNIQUE,
+      local_part      TEXT NOT NULL,
+      domain          TEXT NOT NULL,
+      mode            TEXT NOT NULL DEFAULT 'telno' CHECK (mode IN ('telno', 'personal')),
+      personal_email  TEXT NOT NULL DEFAULT '',
+      status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('none', 'pending', 'active', 'error')),
+      password_cipher TEXT NOT NULL DEFAULT '',
+      provider_id     TEXT NOT NULL DEFAULT '',
+      last_error      TEXT NOT NULL DEFAULT '',
+      created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mail_aliases (
+      address         TEXT PRIMARY KEY,
+      mail_account_id TEXT NOT NULL REFERENCES mail_accounts (id) ON DELETE CASCADE,
+      number_id       TEXT REFERENCES numbers (id) ON DELETE SET NULL,
+      created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )
+  `);
 
   // Ownership lookups are per account and happen on every portal load. Created
   // here, after the columns above, so an upgrade never indexes a column that

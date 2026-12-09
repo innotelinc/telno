@@ -296,7 +296,7 @@ export default function Softphone() {
   useEffect(() => {
     (async () => {
       try {
-        const [statusData, extData] = await Promise.all([
+        const [statusData, extData, meData] = await Promise.all([
           api.get('/softphone/status'),
           // A customer has no reach into the switch inventory, so the console's
           // extension list is not theirs to read; their own lines come from the
@@ -313,16 +313,28 @@ export default function Softphone() {
               })),
             };
           }),
+          // Which of those lines belong to the person signing in.
+          api.get('/me').catch(() => null),
         ]);
         setStatus(statusData);
         const enabled = (extData.items || []).filter((row) => row.enabled !== false);
         setExtensions(enabled);
-        // Keep the remembered extension when it still exists; otherwise fall
-        // back to the first one so the screen is usable on a fresh browser.
+        // Whose extensions those are: for staff the list above is the whole
+        // switch, so its first row is somebody else's desk phone. The account's
+        // own line is the one this browser registers unless one is remembered.
+        const own = new Set((meData?.lines || []).map((line) => String(line.extension)));
         const remembered = readLine().extension;
-        const stillThere = enabled.some((row) => String(row.extension) === String(remembered));
-        if (stillThere) setExtension(String(remembered));
-        else if (enabled[0]) setExtension(String(enabled[0].extension));
+        // The account’s own line wins over a remembered one: the list above is
+        // the whole switch for staff, so a browser that once registered another
+        // desk phone must not keep registering it just because it remembers it.
+        const ownRemembered = enabled.find(
+          (row) => own.has(String(row.extension)) && String(row.extension) === String(remembered),
+        );
+        const pick = ownRemembered
+          || enabled.find((row) => own.has(String(row.extension)))
+          || enabled.find((row) => String(row.extension) === String(remembered))
+          || enabled[0];
+        if (pick) setExtension(String(pick.extension));
       } catch (err) {
         toast.error('Could not load the softphone', err.message);
       }
@@ -748,7 +760,15 @@ export default function Softphone() {
           },
           onInvite: (invitation) => {
             attach(invitation);
-            setCall({ state: 'ringing', direction: 'inbound', peer: invitation.remoteIdentity?.uri?.user || 'unknown' });
+            // The dialplan asserts the caller's name alongside the number, so a
+            // handoff reads as the reason it was passed over — not as a bare
+            // number the operator has to guess at.
+            setCall({
+              state: 'ringing',
+              direction: 'inbound',
+              peer: invitation.remoteIdentity?.uri?.user || 'unknown',
+              peerName: invitation.remoteIdentity?.displayName || '',
+            });
             setIncoming(true);
             startRingtone();
             sendPresence('ringing', invitation.remoteIdentity?.uri?.user || '');
@@ -1490,7 +1510,7 @@ export default function Softphone() {
                 <div className="panel" style={{ padding: 12, borderColor: 'var(--accent)' }}>
                   <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
                     <div>
-                      <strong>Incoming call</strong>
+                      <strong>{call?.peerName || 'Incoming call'}</strong>
                       <p className="tiny dim">{prettyNumber(call?.peer) || call?.peer}</p>
                     </div>
                     <div className="row" style={{ gap: 6 }}>

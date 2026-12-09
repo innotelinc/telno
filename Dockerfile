@@ -95,8 +95,14 @@ RUN apt-get update \
       libssl3 libedit2 libxml2 libsqlite3-0 libjansson4 libsrtp2-1 \
       libcap2 libuuid1 zlib1g \
       # res_fax_spandsp's runtime library, and ghostscript, which turns a PDF,
-      # a scan or a typed page into the TIFF the fax engine transmits.
-      libspandsp2 ghostscript \
+      # a scan or a typed page into the TIFF the fax engine transmits. libtiff's
+      # tiff2pdf goes the other way for a received page: ghostscript cannot read
+      # a TIFF, so without it an inbound fax has no viewable form.
+      libspandsp2 ghostscript libtiff-tools \
+      # Voicemail greetings are spoken, not recorded: espeak-ng is the offline
+      # voice and sox normalises whatever a TTS endpoint returns to the 8 kHz
+      # mono WAV Asterisk's voicemail plays.
+      espeak-ng sox \
  && rm -rf /var/lib/apt/lists/* \
  # One unprivileged account owns the database, the switch configuration and the
  # spool. Nothing in this image needs root: every port it listens on is above
