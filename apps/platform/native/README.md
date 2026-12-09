@@ -85,7 +85,7 @@ npm run open                                 # Xcode
 
 `cap add ios` writes an empty template; everything SCIF needs is applied by the
 last three commands rather than by clicking through Xcode, because the same
-steps run in CI ([.github/workflows/ios.yml](../.github/workflows/ios.yml)) and a
+steps run in CI ([.github/workflows/ios.yml](../../../.github/workflows/ios.yml)) and a
 step that only exists in someone's memory is a step that gets missed:
 
 | Applied | By |
