@@ -6,6 +6,9 @@ import { logEvent } from './audit.js';
 import { checkoutForSubscription, fetchStripeSubscription } from './payments.js';
 import { publicBrand } from './brand.js';
 import { sendWelcome } from './onboarding.js';
+import { ensureCustomerIdentity, authentikReady } from './authentik.js';
+import { sendEmail } from './channels.js';
+import { customerLoginEmail } from './mail.js';
 
 /**
  * Plans, features and subscriptions.
@@ -35,10 +38,12 @@ const STARTER_FEATURES = [
   ['sms', 'SMS and messaging', 'Text on your business numbers', 'messaging', 0, 40],
   ['video-calling', 'Video calling', 'Encrypted video in the browser and on a handset', 'calling', 0, 50],
   ['encrypted-media', 'Encrypted media', 'DTLS-SRTP on every call, both directions', 'security', 0, 60],
+  ['scif', 'SCIF secure calling', 'The secure calling platform: encrypted media, withheld identity and no recording', 'security', 0, 65],
   ['secure-messaging', 'Secure internal messaging', 'Signed, encrypted messaging between staff lines', 'security', 0, 70],
   ['voice-agents', 'Voice agents', 'AI personas that answer and place calls', 'ai', 1, 80],
   ['ai-grading', 'Campaign grading', 'Every marketing call graded against its goal', 'ai', 1, 90],
   ['campaigns', 'Outbound campaigns', 'Dialing queues, dispositions and reports', 'marketing', 1, 100],
+  ['marketing-autopilot', 'Marketing autopilot', 'A voice agent created with every campaign, plus grading and reports', 'marketing', 1, 105],
   ['rostering', 'Estate inventory', 'Sites, handsets and gateways with check-ins', 'operations', 1, 110],
   ['recording', 'Call recording', 'Kept per direction, per agent', 'compliance', 1, 120],
 ];
@@ -76,7 +81,6 @@ const STARTER_PLANS = [
       'video-calling',
       'encrypted-media',
       'secure-messaging',
-      'voice-agents',
       'campaigns',
       'ai-grading',
     ],
@@ -91,7 +95,8 @@ const STARTER_PLANS = [
     description: 'Everything in Business plus site inventory, per-agent recording and the marketing pipeline with graded reports.',
     price_cents: 19900,
     interval: 'month',
-    features: STARTER_FEATURES.map((feature) => feature[0]),
+    // Add-ons are bought on top of a plan, never bundled into one.
+    features: STARTER_FEATURES.filter((feature) => !feature[4]).map((feature) => feature[0]),
     sort_order: 30,
   },
   {
@@ -132,10 +137,90 @@ const STARTER_PLANS = [
       'sms',
       'fax',
       'secure-messaging',
-      'voice-agents',
       'recording',
     ],
     sort_order: 130,
+  },
+];
+
+/*
+ * The internal plan staff accounts are comped onto: unlimited calling and every
+ * feature, including the ones customers buy as add-ons. `audience: 'staff'`
+ * keeps it off every pricing page and out of the signup ladder — it exists to be
+ * assigned from the console, not sold.
+ */
+const STAFF_PLAN = {
+  slug: 'staff',
+  name: 'Staff',
+  audience: 'business',
+  internal: 1,
+  tagline: 'Unlimited everything, internal use.',
+  description: 'A comped internal plan: unlimited calling and every feature, including the add-ons.',
+  price_cents: 0,
+  interval: 'month',
+  features: STARTER_FEATURES.map((feature) => feature[0]),
+  sort_order: 900,
+};
+
+/*
+ * A grant, not a shelf: every service on the platform (voice, fax, voice agents,
+ * voicemail, SMS, video calling and SCIF secure calling) for one account, at no
+ * charge. `internal` keeps it off the public pricing page, so a promotion is
+ * assigned from the console instead of being signed up for by anybody who finds
+ * the URL.
+ */
+const PROMOTION_PLAN = {
+  slug: 'promotion',
+  name: 'Promotion',
+  audience: 'business',
+  internal: 1,
+  tagline: 'Every service, on the house, for a limited promotion.',
+  description: 'Voice, fax, voice agents, voicemail, SMS, video calling and the SCIF secure calling platform — the whole estate, granted to one account.',
+  price_cents: 0,
+  interval: 'month',
+  features: [
+    'calling',
+    'voicemail',
+    'fax',
+    'sms',
+    'video-calling',
+    'encrypted-media',
+    'scif',
+    'secure-messaging',
+    'voice-agents',
+  ],
+  sort_order: 40,
+};
+
+/*
+ * Add-ons are plans too: the same checkout, the same subscription rows, the
+ * same entitlement check. `audience: 'addon'` is what keeps them out of the
+ * base ladders and off the "choose a plan" grid, and what makes the platform
+ * union their features into an existing customer rather than replace it.
+ */
+const STARTER_ADDON_PLANS = [
+  {
+    slug: 'voice-agents',
+    name: 'Voice agents',
+    audience: 'addon',
+    tagline: 'An AI agent answers your line and takes a message.',
+    description: 'Adds voice agents to the numbers you already hold: they answer, greet callers and take messages, and you can edit the greeting and pause them from your portal.',
+    price_cents: 2900,
+    interval: 'month',
+    features: ['voice-agents'],
+    sort_order: 200,
+  },
+  {
+    slug: 'marketing',
+    name: 'Marketing',
+    audience: 'addon',
+    tagline: 'A voice agent for every campaign.',
+    description:
+      'Adds marketing autopilot to a Business plan: each campaign gets its own outbound voice agent, with campaign grading and reports. Priced per account, not per campaign.',
+    price_cents: 4900,
+    interval: 'month',
+    features: ['campaigns', 'ai-grading', 'marketing-autopilot', 'voice-agents'],
+    sort_order: 210,
   },
 ];
 
@@ -148,13 +233,13 @@ export function seedCommerce() {
       [key, label, description, category, addon, sortOrder]
     );
   }
-  for (const plan of STARTER_PLANS) {
+  for (const plan of [...STARTER_PLANS, ...STARTER_ADDON_PLANS, STAFF_PLAN, PROMOTION_PLAN]) {
     if (db_.get('SELECT id FROM plans WHERE slug = ?', [plan.slug])) continue;
     const id = newId('pln_');
     db_.run(
       `INSERT INTO plans (id, slug, name, tagline, description, price_cents, currency, interval,
-                          seats, included_minutes, minutes_unlimited, audience, is_default, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, 1, 0, 1, ?, ?, ?)`,
+                          seats, included_minutes, minutes_unlimited, audience, internal, is_default, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, 1, 0, 1, ?, ?, ?, ?)`,
       [
         id,
         plan.slug,
@@ -164,12 +249,49 @@ export function seedCommerce() {
         plan.price_cents,
         plan.interval,
         plan.audience,
+        plan.internal || 0,
         plan.is_default || 0,
         plan.sort_order,
       ]
     );
     for (const key of plan.features) {
       db_.run("INSERT OR IGNORE INTO plan_features (plan_id, feature_key, mode) VALUES (?, ?, 'included')", [id, key]);
+    }
+  }
+  ensureAddonCatalog();
+}
+
+/**
+ * Voice agents ship with every service, and are still priced as an add-on.
+ *
+ * This is the deliberate inversion of an upsell: agents are our niche and the
+ * best thing on the platform, so a customer gets them unless they opt out —
+ * never the other way around. The add-on plan remains in the catalogue so the
+ * price is visible and a stand-alone add-on can still be sold, but the feature
+ * is attached to every base plan here rather than stripped from it.
+ *
+ * Enforced on boot so an install that predates this decision gains the agents
+ * on its next start, not only on a fresh database.
+ */
+export function ensureAddonCatalog() {
+  db_.run("UPDATE features SET addon = 1 WHERE key = 'voice-agents'");
+  const base = db_.all("SELECT id FROM plans WHERE COALESCE(audience, 'business') <> 'addon'");
+  for (const plan of base) {
+    db_.run(
+      "INSERT OR IGNORE INTO plan_features (plan_id, feature_key, mode) VALUES (?, 'voice-agents', 'included')",
+      [plan.id]
+    );
+  }
+  // The staff plan is defined as "every feature". A capability added after the
+  // plan was first seeded (SCIF, today) would otherwise be the one thing staff
+  // did not have until somebody ticked a box by hand.
+  const staff = db_.get("SELECT id FROM plans WHERE slug = 'staff'");
+  if (staff) {
+    for (const feature of db_.all('SELECT key FROM features WHERE active = 1')) {
+      db_.run(
+        "INSERT OR IGNORE INTO plan_features (plan_id, feature_key, mode) VALUES (?, ?, 'included')",
+        [staff.id, feature.key]
+      );
     }
   }
 }
@@ -203,6 +325,7 @@ export const planView = (row, features = []) => ({
   // watches; the flag travels with the plan so every page agrees.
   minutesUnlimited: !!row.minutes_unlimited,
   audience: row.audience || 'business',
+  internal: !!row.internal,
   isDefault: !!row.is_default,
   active: !!row.active,
   sortOrder: row.sort_order,
@@ -403,47 +526,84 @@ export function deleteFeature(key) {
 /**
  * Mirror a plan into the subscriber system of record.
  *
- * Magnate owns the commercial catalog; this platform owns service. When a
- * plan changes, the change is pushed rather than waiting for a human to retype
- * it. A push that fails is logged and does not block the edit: the public page
- * here has already changed, and a retry is the admin's call.
+ * Magnate owns the commercial catalog; this platform owns service. Its catalog
+ * is written through the admin API — `POST /api/admin/plans` creates one and
+ * `PUT /api/admin/plans/:id` re-prices or retires it — behind a standing admin
+ * key (`Authorization: Bearer mag_admin_…`). The plan is filed under
+ * `service: 'telno'` so it stays in this service's funnel and never becomes a
+ * platform-wide price on Magnate's own storefront.
+ *
+ * A push that fails is logged and does not block the edit: the public page here
+ * has already changed, and a retry is the admin's call.
  */
-export const magnateUrl = () =>
-  getSecret('MAGNATE_WEBHOOK_URL') || process.env.MAGNATE_WEBHOOK_URL || '';
+export const magnateUrl = () => {
+  const raw = getSecret('MAGNATE_API_URL') || process.env.MAGNATE_API_URL ||
+    getSecret('MAGNATE_WEBHOOK_URL') || process.env.MAGNATE_WEBHOOK_URL || '';
+  // Accept an origin or a URL that still carries the old webhook path: the
+  // catalog lives at /api/admin/plans on that same host.
+  return raw.trim().replace(/\/+$/, '').replace(/\/api\/(admin\/plans|webhook)$/, '');
+};
 
-export async function syncPlanToMagnate(plan, action = 'upsert') {
-  const url = magnateUrl();
-  if (!url) return { ok: false, error: 'magnate_not_configured' };
-  const token = getSecret('MAGNATE_API_TOKEN') || process.env.MAGNATE_API_TOKEN || '';
+const magnateToken = () => getSecret('MAGNATE_API_TOKEN') || process.env.MAGNATE_API_TOKEN || '';
+
+/** One Telno plan in the shape Magnate's admin API accepts. */
+function magnatePlanBody(plan) {
+  const price = Number(plan.price_cents) || 0;
+  const yearly = plan.interval === 'year';
+  return {
+    name: String(plan.name || plan.slug).slice(0, 64),
+    slug: String(plan.slug).slice(0, 64),
+    // The tagline is the one-line pitch Magnate's pricing card shows.
+    description: String(plan.tagline || plan.description || '').slice(0, 300) || null,
+    // A monthly plan has no annual price here, and vice versa: a figure the
+    // operator never set must not become one something can be billed against.
+    priceMonthlyCents: yearly ? 0 : price,
+    priceYearlyCents: yearly ? price : 0,
+    // Magnate prints these beside the price; a feature key would read as jargon.
+    features: featuresForPlan(plan.id).map((feature) => feature.description || feature.label).slice(0, 12),
+    highlighted: !!plan.is_default,
+    addon: (plan.audience || 'business') === 'addon',
+    active: !!plan.active,
+    sortOrder: Number(plan.sort_order) || 0,
+    service: 'telno',
+  };
+}
+
+export async function syncPlanToMagnate(plan) {
+  const base = magnateUrl();
+  if (!base) return { ok: false, error: 'magnate_not_configured' };
+  const token = magnateToken();
+  if (!token) return { ok: false, error: 'magnate_token_missing' };
+
+  const headers = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+  const body = magnatePlanBody(plan);
+  const signal = AbortSignal.timeout(10_000);
+
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        action,
-        source: 'telno',
-        product: 'telno',
-        plan: {
-          id: plan.id,
-          slug: plan.slug,
-          name: plan.name,
-          tagline: plan.tagline,
-          priceCents: plan.price_cents,
-          currency: plan.currency,
-          interval: plan.interval,
-          seats: plan.seats,
-          includedMinutes: plan.included_minutes,
-          active: !!plan.active,
-        },
-        features: featuresForPlan(plan.id).map((feature) => feature.key),
-      }),
-      signal: AbortSignal.timeout(10_000),
+    // Magnate has no upsert: find the plan this one is (same slug, this
+    // service) and update it, or create it. A slug is unique per service, so
+    // the lookup is the identity the two catalogs share.
+    let existingId = null;
+    const listed = await fetch(`${base}/api/admin/plans`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal,
     });
-    if (!res.ok) return { ok: false, error: `http_${res.status}` };
-    return { ok: true };
+    if (listed.status === 401) return { ok: false, error: 'magnate_unauthorized' };
+    if (listed.ok) {
+      const { plans = [] } = await listed.json();
+      const match = plans.find((row) => row.slug === body.slug && (!row.service || row.service === 'telno'));
+      if (match) existingId = match.id;
+    }
+
+    const res = existingId === null
+      ? await fetch(`${base}/api/admin/plans`, { method: 'POST', headers, body: JSON.stringify(body), signal })
+      : await fetch(`${base}/api/admin/plans/${existingId}`, { method: 'PUT', headers, body: JSON.stringify(body), signal });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      return { ok: false, error: `http_${res.status}${detail ? ` ${detail.slice(0, 120)}` : ''}` };
+    }
+    const data = await res.json().catch(() => ({}));
+    return { ok: true, id: data.plan?.id ?? existingId, action: existingId === null ? 'created' : 'updated' };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -495,34 +655,61 @@ export function invoiceSubscriptionId(invoice) {
   return '';
 }
 
+const planForSubscription = (row) =>
+  (row?.plan_id ? db_.get('SELECT * FROM plans WHERE id = ?', [row.plan_id]) : null);
+
+const subscriptionIsLive = (row, at = Date.now()) =>
+  LIVE_STATUSES.includes(row.status) &&
+  !(row.current_period_end && new Date(row.current_period_end).getTime() < at);
+
 /**
  * The whole access decision, in one place.
  *
+ * A customer may hold more than one live subscription: a base plan and one or
+ * more add-ons. Access needs a live base plan, and the features are the union
+ * of every live row's plan — so buying the voice-agent add-on unlocks the
+ * agent tools without replacing the line the customer already pays for.
+ *
  * A staff account is never gated: the owner locking themselves out of their own
- * platform because the commerce side hiccuped is not a feature. A customer
- * account needs a live subscription whose period has not lapsed.
+ * platform because the commerce side hiccuped is not a feature.
  */
 export function entitlementFor(account) {
   if (!account) return { active: false, reason: 'no_account' };
   if ((account.account_kind || 'staff') !== 'customer') {
     return { active: true, reason: 'staff', features: null };
   }
-  const row = subscriptionForAccount(account.id);
-  if (!row) return { active: false, reason: 'no_subscription', features: [] };
-  if (!LIVE_STATUSES.includes(row.status)) {
-    return { active: false, reason: row.status, subscription: subscriptionView(row), features: [] };
+  const rows = db_.all('SELECT * FROM subscriptions WHERE account_id = ? ORDER BY created_at DESC', [account.id]);
+  if (!rows.length) return { active: false, reason: 'no_subscription', features: [] };
+
+  const at = Date.now();
+  const live = rows.filter((row) => subscriptionIsLive(row, at));
+  const base = live.filter((row) => (planForSubscription(row)?.audience || 'business') !== 'addon');
+  if (!base.length) {
+    // An add-on on its own is not service: there is no line for the agent to
+    // answer. Report the newest row's own reason so the portal can explain it.
+    const newest = rows[0];
+    const reason = !LIVE_STATUSES.includes(newest.status)
+      ? newest.status
+      : newest.current_period_end && new Date(newest.current_period_end).getTime() < at
+        ? 'period_ended'
+        : 'addon_only';
+    return { active: false, reason, subscription: subscriptionView(newest), features: [] };
   }
-  if (row.current_period_end && new Date(row.current_period_end).getTime() < Date.now()) {
-    // Stripe has not sent a renewal yet. Lapsed is lapsed: the next event
-    // renews it, and access returns then.
-    return { active: false, reason: 'period_ended', subscription: subscriptionView(row), features: [] };
-  }
-  const plan = row.plan_id ? db_.get('SELECT * FROM plans WHERE id = ?', [row.plan_id]) : null;
-  const features = plan ? featuresForPlan(plan.id).map((feature) => feature.key) : [];
+
+  const primary = base[0];
+  const features = [
+    ...new Set(
+      live.flatMap((row) => {
+        const plan = planForSubscription(row);
+        return plan ? featuresForPlan(plan.id).map((feature) => feature.key) : [];
+      })
+    ),
+  ].filter((key) => !(account.voice_agents_opt_out && key === 'voice-agents'));
+  const plan = planForSubscription(primary);
   return {
     active: true,
     reason: 'subscribed',
-    subscription: subscriptionView(row),
+    subscription: subscriptionView(primary),
     plan: plan ? planView(plan) : null,
     features,
   };
@@ -569,7 +756,9 @@ export async function startSubscription({ account, plan, origin, actor = 'custom
 
 /** The plan a customer would land on with no subscription: the default one. */
 export const defaultPlan = () =>
-  db_.get('SELECT * FROM plans WHERE active = 1 ORDER BY is_default DESC, sort_order LIMIT 1') || null;
+  db_.get(
+    "SELECT * FROM plans WHERE active = 1 AND COALESCE(audience, 'business') <> 'addon' AND COALESCE(internal, 0) = 0 ORDER BY is_default DESC, sort_order LIMIT 1"
+  ) || null;
 
 /**
  * A completed Checkout Session for a subscription. Called from the webhook, so
@@ -717,6 +906,31 @@ export function listSubscriptions({ status = '' } = {}) {
  * kind of account: it holds a subscription and is gated on it. Staff created by
  * the owner are never customers.
  */
+/**
+ * Give a new customer a Cerulean identity and the credential to use it.
+ *
+ * Fire and forget: a signup must not fail because the identity provider is
+ * briefly unreachable, and the platform row (the thing billing is keyed to)
+ * already exists. A failure is logged with the address so it can be re-run.
+ */
+function provisionCustomer(account) {
+  if (!authentikReady()) return;
+  ensureCustomerIdentity(account.email, account.name)
+    .then(async (result) => {
+      if (!result.ok || !result.created) return;
+      const message = customerLoginEmail({
+        account,
+        password: result.password,
+        signInUrl: config.authentik.signInUrl,
+      });
+      const sent = await sendEmail({ to: account.email, ...message });
+      if (!sent.delivered) {
+        console.warn(`[authentik] credential for ${account.email} not delivered: ${sent.error || sent.provider}`);
+      }
+    })
+    .catch((err) => console.warn(`[authentik] could not provision ${account.email}: ${err.message}`));
+}
+
 export function createCustomerAccount({ email, name, password }) {
   const existing = db_.get('SELECT * FROM accounts WHERE email = ?', [email]);
   if (existing) {
@@ -735,12 +949,14 @@ export function createCustomerAccount({ email, name, password }) {
   // must not fail because one is misconfigured: sent after the row exists, never
   // awaited, with the reason in the log when it does not go out.
   sendWelcome(account).catch((err) => console.warn(`[welcome] could not send: ${err.message}`));
+  provisionCustomer(account);
   return { ok: true, account };
 }
 
 /** The public pricing page's data: plans, features and what the portal needs. */
 export function publicPricing() {
-  const plans = listPlans({ activeOnly: true });
+  // The staff plan is comped, not sold: it never reaches a pricing page.
+  const plans = listPlans({ activeOnly: true }).filter((plan) => !plan.internal);
   const brand = publicBrand();
   return {
     // Kept for compatibility with the first shape; the `brand` block is what a
@@ -752,6 +968,9 @@ export function publicPricing() {
     addons: db_
       .all('SELECT * FROM features WHERE active = 1 AND addon = 1 ORDER BY sort_order')
       .map((row) => featureView(row)),
+    // What an add-on costs: a plan with `audience: 'addon'`, listed on the
+    // subscribe page beside the base ladders rather than inside them.
+    addonPlans: plans.filter((plan) => plan.audience === 'addon'),
     subscribeUrl: config.subscribeUrl || '',
   };
 }

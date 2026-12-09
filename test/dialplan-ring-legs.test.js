@@ -55,3 +55,13 @@ test('the generic extension pattern is guarded the same way', () => {
   assert.match(generic, /PJSIP_DIAL_CONTACTS\(\$\{EXTEN\}\)/, generic);
   assert.equal(/Dial\(PJSIP\/\$\{EXTEN\}&/.test(generic), false, generic);
 });
+
+test('an idle line is not asked to ring an endpoint that is not there', () => {
+  for (const line of dialLines()) {
+    assert.match(
+      line,
+      /ExecIf\(\$\["\$\{PJSIP_DIAL_CONTACTS\(101\)\}\$\{PJSIP_DIAL_CONTACTS\(webrtc-101\)\}" != ""\]\?Dial\(/,
+      'the dial itself is skipped when neither endpoint has a contact'
+    );
+  }
+});

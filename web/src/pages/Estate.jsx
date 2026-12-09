@@ -45,6 +45,8 @@ export default function Estate() {
   const [busy, setBusy] = useState('');
   const [form, setForm] = useState(BLANK_SITE);
   const [deviceForm, setDeviceForm] = useState(BLANK_DEVICE);
+  // Empty for a new row; the device's id when the same form is editing one.
+  const [editingDevice, setEditingDevice] = useState('');
 
   const load = async () => {
     try {
@@ -116,19 +118,50 @@ export default function Estate() {
     }
   };
 
-  const addDevice = async () => {
+  // One dialog for both: a device is a row, and the row is editable — the
+  // check-in token is the only part of it that is written once.
+  const openDevice = (device, siteId = '') => {
+    setEditingDevice(device?.id || '');
+    setDeviceForm(
+      device
+        ? {
+            name: device.name,
+            siteId: device.siteId || '',
+            kind: device.kind,
+            model: device.model || '',
+            mac: device.mac || '',
+            ip: device.ip || '',
+            extension: device.extension || '',
+            status: device.status,
+          }
+        : { ...BLANK_DEVICE, siteId }
+    );
+    setDeviceOpen(true);
+  };
+
+  const saveDevice = async () => {
     setBusy('device');
+    const body = {
+      name: deviceForm.name,
+      siteId: deviceForm.siteId,
+      kind: deviceForm.kind,
+      model: deviceForm.model,
+      mac: deviceForm.mac,
+      ip: deviceForm.ip,
+      extension: deviceForm.extension,
+      status: deviceForm.status,
+    };
     try {
-      const data = await api.post('/estate/devices', {
-        name: deviceForm.name,
-        siteId: deviceForm.siteId,
-        kind: deviceForm.kind,
-        model: deviceForm.model,
-        mac: deviceForm.mac,
-        ip: deviceForm.ip,
-        extension: deviceForm.extension,
-        status: deviceForm.status,
-      });
+      if (editingDevice) {
+        const data = await api.patch(`/estate/devices/${editingDevice}`, body);
+        setDevices((list) => list.map((item) => (item.id === editingDevice ? data.device : item)));
+        load();
+        setDeviceOpen(false);
+        setEditingDevice('');
+        toast.success('Device updated', `${data.device.name} is ${data.device.status}.`);
+        return;
+      }
+      const data = await api.post('/estate/devices', body);
       setDevices((list) => [...list, data.device]);
       load();
       setDeviceOpen(false);
@@ -137,7 +170,7 @@ export default function Estate() {
       if (data.token) setTokenInfo({ device: data.device, token: data.token, checkInSec: data.checkInSec });
       else toast.success('Device added', `${data.device.name} is ${data.device.status}.`);
     } catch (err) {
-      toast.error('Could not add the device', err.message);
+      toast.error(editingDevice ? 'Could not update the device' : 'Could not add the device', err.message);
     } finally {
       setBusy('');
     }
@@ -207,7 +240,12 @@ export default function Estate() {
 
       <div className="grid stats">
         <Stat label="Sites" value={summary?.sites ?? '—'} foot="Across all regions" />
-        <Stat label="Devices" value={summary?.devices ?? '—'} foot="Real inventory rows" />
+        <Stat
+          label="Devices"
+          value={summary?.devices ?? '—'}
+          foot={summary?.unassigned ? `${summary.unassigned} not on a site` : 'Real inventory rows'}
+          tone={summary?.unassigned ? 'var(--warning)' : undefined}
+        />
         <Stat label="Online" value={summary?.online ?? '—'} foot="Reporting in" />
         <Stat
           label="Attention"
@@ -269,10 +307,7 @@ export default function Estate() {
                   <Button
                     size="sm"
                     icon="plus"
-                    onClick={() => {
-                      setDeviceForm({ ...BLANK_DEVICE, siteId: site.id });
-                      setDeviceOpen(true);
-                    }}
+                    onClick={() => openDevice(null, site.id)}
                   >
                     Device
                   </Button>
@@ -304,13 +339,13 @@ export default function Estate() {
         subtitle="Handsets, gateways, ATAs and door phones — one row per box on a wall"
         bodyClass="tight"
         actions={
-          <div className="row" style={{ gap: 10 }}>
+          <div className="row wrap" style={{ gap: 10 }}>
             <Tabs
               value={tab}
               onChange={setTab}
               tabs={[{ value: '', label: 'All' }, ...KINDS.map((kind) => ({ value: kind, label: kind }))]}
             />
-            <Button size="sm" icon="plus" onClick={() => { setDeviceForm(BLANK_DEVICE); setDeviceOpen(true); }}>
+            <Button size="sm" icon="plus" onClick={() => openDevice()}>
               Add device
             </Button>
           </div>
@@ -374,6 +409,14 @@ export default function Estate() {
                       <Button
                         size="sm"
                         variant="ghost"
+                        icon="edit"
+                        onClick={() => openDevice(device)}
+                        title="Edit this device"
+                        aria-label={`Edit ${device.name}`}
+                      />
+                      <Button
+                        size="sm"
+                        variant="ghost"
                         icon="download"
                         loading={busy === device.id}
                         onClick={() => provisionDevice(device)}
@@ -407,7 +450,7 @@ export default function Estate() {
           <Empty
             icon="server"
             title="No devices in the inventory"
-            action={<Button variant="primary" onClick={() => setDeviceOpen(true)}>Add the first device</Button>}
+            action={<Button variant="primary" onClick={() => openDevice()}>Add the first device</Button>}
           >
             A device only exists once it is recorded here — counts are derived from these rows.
           </Empty>
@@ -449,19 +492,30 @@ export default function Estate() {
 
       {deviceOpen ? (
         <Modal
-          title="Add device"
-          subtitle="One row per handset, gateway or door phone"
-          onClose={() => setDeviceOpen(false)}
+          title={editingDevice ? 'Edit device' : 'Add device'}
+          subtitle={editingDevice ? 'Change what this row says about the box' : 'One row per handset, gateway or door phone'}
+          onClose={() => {
+            setDeviceOpen(false);
+            setEditingDevice('');
+          }}
           footer={
             <>
-              <Button variant="ghost" onClick={() => setDeviceOpen(false)}>Cancel</Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setDeviceOpen(false);
+                  setEditingDevice('');
+                }}
+              >
+                Cancel
+              </Button>
               <Button
                 variant="primary"
                 loading={busy === 'device'}
-                disabled={!deviceForm.name.trim() || !deviceForm.siteId}
-                onClick={addDevice}
+                disabled={!deviceForm.name.trim() || (!editingDevice && !deviceForm.siteId)}
+                onClick={saveDevice}
               >
-                Add device
+                {editingDevice ? 'Save device' : 'Add device'}
               </Button>
             </>
           }

@@ -101,12 +101,30 @@ export async function buildApp(opts = {}) {
 
   installAuth(app);
 
+  // A directory hostname is its own front door. The edge redirects most of
+  // them, but a host added to DIRECTORY_DOMAINS without an edge rule still
+  // needs the root to be the directory rather than the console's shop window.
+  const directoryHosts = new Set(config.directory.domains);
+  app.addHook('onRequest', async (request, reply) => {
+    if (request.method !== 'GET' && request.method !== 'HEAD') return;
+    const host = String(request.hostname || '').replace(/:\d+$/, '').toLowerCase();
+    if (!directoryHosts.has(host)) return;
+    const path = (request.raw.url || '/').split('?')[0];
+    if (path === '/') return reply.redirect(`/d/${host}`, 302);
+  });
+
   // Baseline security headers. CSP is applied only for the built SPA so the
   // Vite dev server and its HMR websocket keep working.
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
-    reply.header('X-Frame-Options', 'DENY');
+    // Neither directive can affect connectivity or sign-in; both close small
+    // cross-domain metadata leaks without changing how any client reaches us.
+    reply.header('X-Permitted-Cross-Domain-Policies', 'none');
+    reply.header('X-DNS-Prefetch-Control', 'off');
+    // A route may allow its own document to be shown in the console's preview
+    // frame; everything else stays unframeable.
+    if (!reply.hasHeader('x-frame-options')) reply.header('X-Frame-Options', 'DENY');
     // The softphone needs the microphone and camera, and neither leaves the
     // page: geolocation stays off.
     reply.header('Permissions-Policy', 'geolocation=(), microphone=(self), camera=(self), display-capture=(self)');
@@ -189,7 +207,7 @@ export async function buildApp(opts = {}) {
     await app.register(
       async (scoped) => {
         scoped.addHook('preHandler', async (request) => {
-          const account = app.readSession(request);
+          const account = await app.readSession(request);
           if (account) {
             // Deliberately not the console's onboarding gate: fetching the
             // installer is how a second machine gets set up, and an operator

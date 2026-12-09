@@ -209,8 +209,13 @@ export class AmiClient extends EventEmitter {
     // `pjsip reload` was removed in Asterisk 20; the module reload is the
     // command that actually exists. Sending the old one returns "No such
     // command" and leaves the running switch on its previous configuration.
+    // `voicemail reload` is not optional: a mailbox only exists once
+    // voicemail.conf has been read, and the file is rewritten on every apply.
+    // Without it a call to a line saved a moment ago rang, reached the
+    // voicemail priority, and hung up with "No entry in voicemail config file"
+    // — measured 2026-12-05 on a line whose box had just been created.
     const commands = {
-      all: ['dialplan reload', 'module reload res_pjsip.so'],
+      all: ['dialplan reload', 'module reload res_pjsip.so', 'voicemail reload'],
       dialplan: ['dialplan reload'],
       pjsip: ['module reload res_pjsip.so'],
     }[what] || ['dialplan reload'];
@@ -248,14 +253,25 @@ export class AmiClient extends EventEmitter {
   }
 }
 
-function parseBlock(block) {
+/**
+ * One AMI block as an object.
+ *
+ * A `Command` action answers with one `Output:` field per line of the command's
+ * own text — `module show like res_fax` sends the header, each module and the
+ * count that way. Overwriting on a repeated key kept only the last line ("2
+ * modules loaded"), so nothing downstream ever saw `res_fax.so` and the Fax
+ * screen reported a switch with the fax modules loaded as having none.
+ */
+export function parseBlock(block) {
   const out = {};
   for (const line of block.split('\r\n')) {
     const index = line.indexOf(':');
     if (index === -1) continue;
     const key = line.slice(0, index).trim();
     const value = line.slice(index + 1).trim();
-    if (key) out[key] = value;
+    if (!key) continue;
+    if (key === 'Output' && out.Output) out.Output += `\n${value}`;
+    else out[key] = value;
   }
   return out;
 }

@@ -39,6 +39,39 @@ const PSEUDO_EXTEN = new Set(['s', 'h', 'i', 't', 'T', 'e', 'o', 'a', 'fax', 'pa
 // which dialplan context the call is handed to next.
 const EDGE_ENDPOINT = 'cantus-edge';
 
+/**
+ * What a hanging-up leg says happened.
+ *
+ * The cause code alone is not the answer. chan_pjsip reports `No route to
+ * destination` for the branch of a Dial whose AOR has no device, so a call that
+ * rang a desk phone for 25 seconds and was never picked up came out as a
+ * failure — the operator sees a red row for a customer who simply did not
+ * answer. `rang` is the one fact that separates the two: somebody's phone actually
+ * rang, so the call was missed, not broken. When the cause itself says nobody
+ * answered (19, "User alerting, no answer") there is nothing to infer.
+ */
+// Causes that mean the far end was rung and nobody took the call: 16 is a normal
+// clearing during the ring, 19 is the switch's own "User alerting, no answer".
+const RUNG_CAUSES = new Set(['16', '19']);
+const rungCauseText = (value) => /no answer|user alerting/i.test(String(value ?? ''));
+
+export function dispositionForHangup({ answered = false, billsec = 0, cause = '', rang = false }) {
+  if (answered) return billsec > 0 ? 'answered' : 'no-answer';
+  if (rang || RUNG_CAUSES.has(String(cause))) return 'no-answer';
+  return 'failed';
+}
+
+/**
+ * The CDR's verdict, corrected by the same rule: a record that says FAILED on a
+ * call whose line rang is a missed call.
+ */
+export function dispositionForCdr(disposition, { rang = false, cause = '' } = {}) {
+  const verdict = DISPOSITIONS[disposition] || 'unknown';
+  if (verdict !== 'failed') return verdict;
+  if (rang || RUNG_CAUSES.has(String(cause)) || rungCauseText(cause)) return 'no-answer';
+  return verdict;
+}
+
 const rank = (table, value) => (value in table ? table[value] : -1);
 
 const number = (value) => {
@@ -173,16 +206,59 @@ export function directionFor(context, channel = '') {
 }
 
 /**
- * Asterisk writes `YYYY-MM-DD HH:MM:SS` with no zone. The generated
- * cdr_manager.conf asks for GMT, so it is read as UTC rather than as whatever
- * the container's clock happens to be set to.
+ * Asterisk writes `YYYY-MM-DD HH:MM:SS` with no zone, in the switch's own
+ * clock. `usegmtime` is a cdr_csv option, not a cdr_manager one: asking for it
+ * changed nothing, and the record kept saying 22:19 for a call placed at 22:19
+ * in New York. Reading that as UTC put every CDR-derived time five hours early,
+ * which is why a call from ten minutes ago showed 5:19pm.
+ *
+ * `zone` is the switch's zone (`telephony.timezone`). A value that carries its
+ * own zone is already absolute and is used as written; without a zone the old
+ * reading is kept, because a switch whose clock is UTC writes UTC.
  */
-export function asteriskTime(value) {
+export function asteriskTime(value, zone = '') {
   const text = String(value ?? '').trim();
   if (!text || text === '(null)' || text === 'None') return null;
-  const zoned = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(text) ? text : `${text.replace(' ', 'T')}Z`;
-  const date = new Date(zoned);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(text)) {
+    const date = new Date(text);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+  // The wall clock read as if it were UTC, which is the instant to correct.
+  const wall = new Date(`${text.replace(' ', 'T')}Z`);
+  if (Number.isNaN(wall.getTime())) return null;
+  if (!zone) return wall.toISOString();
+  try {
+    // What that same instant reads in the switch's zone. The difference from
+    // the wall clock is the offset to remove, and it follows the date, so a
+    // summer record is read on daylight time and a winter one on standard.
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: zone,
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+        .formatToParts(wall)
+        .map(({ type, value: part }) => [type, part])
+    );
+    const seen = Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour),
+      Number(parts.minute),
+      Number(parts.second)
+    );
+    return new Date(wall.getTime() - (seen - wall.getTime())).toISOString();
+  } catch {
+    // An unknown zone name must not drop the record: the timestamp is still a
+    // timestamp, and the old reading is the best that can be said about it.
+    return wall.toISOString();
+  }
 }
 
 /**

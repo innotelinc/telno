@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { Badge, Button, Icon, Input, Loading, useToast } from '../ui.jsx';
 import { useAuth } from '../auth.jsx';
+import { navigate } from '../router.jsx';
 
 /**
  * The required first login.
@@ -543,7 +544,13 @@ export default function Onboarding() {
           <>
             <div className="row wrap" style={{ gap: 12, alignItems: 'center' }}>
               <Badge tone="success">Setup complete</Badge>
-              <Button variant="primary" onClick={() => refresh()}>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  refresh();
+                  navigate('/', { replace: true });
+                }}
+              >
                 Open the console
               </Button>
               <Button

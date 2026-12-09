@@ -113,7 +113,7 @@ export const LANGUAGES = [
 ];
 
 /**
- * Voice-agent presets. Each one is a working persona: greeting, behaviour,
+ * Voice-agent presets. Each one is a working persona: greeting, behavior,
  * boundaries and where it hands off. The script is written to be edited — it is
  * a starting paragraph, not a template full of placeholders.
  */

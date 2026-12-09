@@ -117,6 +117,7 @@ Always `{ "ok": true }`, whether or not the number was listed.
 |---|---|---|---|
 | POST | `/auth/login` | `{ email, password }` | 10/min per IP, sets cookie, returns token + user |
 | POST | `/auth/logout` | — | bumps the token version (all sessions invalid) |
+| GET | `/auth/signout` | — | browser sign-out: drops the session and redirects through the edge's gates, ending at `https://telno.services/`. `?from=<console host>` starts the walk at a console that has no API of its own (the Voice Agent GUI) |
 | GET | `/auth/me` | — | current user; an owner also gets `firstRun` (`pending`, `file`) — whether the password first boot generated is still on the volume |
 | POST | `/auth/password` | `{ currentPassword, newPassword }` | invalidates old sessions, returns a new token, and removes the generated first-run password file |
 
@@ -248,6 +249,7 @@ for a live device — only a real check-in moves them.
 | Method | Path | Purpose |
 |---|---|---|
 | GET/POST | `/voice/agents` | personas: voice, language, greeting, script, optional DID |
+| GET | `/voice/workflows` | the workflows the Voice Agent GUI holds right now: id, name, status, run count |
 | PATCH/DELETE | `/voice/agents/:id` | edit the script or voice, `draft → active → paused`, `recordInbound`/`recordOutbound`; delete |
 | GET/POST | `/workflows` | triggered automations; steps validated against the known set |
 | PATCH/DELETE | `/workflows/:id` | activate, pause, rename, replace steps |
@@ -260,6 +262,8 @@ for a live device — only a real check-in moves them.
 | POST | `/faxes/:id/send` | **transmit it**: the switch dials the trunk and runs `SendFax` (res_fax; T.38 when the carrier negotiates it, G.711 passthrough when it does not). No carrier fax API and no per-page fee. A PDF or image is rasterised to TIFF with ghostscript (a typed body is typeset first); a refusal is written to the row's `error` |
 | GET | `/fax/engine` | what this install can actually do: `modules.resFax`, `modules.spandsp`, `ghostscript`, `transport`, `stationId`, and a sentence saying what is missing |
 | GET/PUT/DELETE | `/faxes/:id/attachment` | download, upload (PDF/PNG/JPEG/TIFF) or clear the document |
+| POST | `/faxline/outbound` | the Faxline workspace's outbox, authenticated with `x-faxline-token` instead of a session: creates the row here, saves an optional base64 document, and transmits it with res_fax — so a fax composed in the workspace takes the same path as one composed in the console and appears in both histories. A refusal leaves the row `queued` with the reason in `error`, exactly as **Send now** does. `ref` is the workspace's own id for the fax: posting it again answers `200` with the row the first attempt made (`existing: true`) instead of dialling a second time |
+| GET | `/faxline/outbound/:id` | the same token: the workspace follows the switch's own result (`queued`/`sending`/`delivered`/`failed`) instead of settling the transmission itself |
 | — | inbound fax | a number set to `faxMode: "fax"` answers as a machine; `"auto"` rings the line first and treats an unanswered call as a fax. `ReceiveFax` writes to the data volume, the switch's fax status event names the file and the page count, and a sweep claims any document an event could not report — including one that arrived while the API was down |
 | GET | `/messages?channel=` | SMS/MMS/web threads — carrier messages, which are metered |
 | GET/POST | `/secure-messages` | **internal** messages between people on this platform: no carrier, no per-message cost, body sealed with AES-256-GCM before it is stored. `GET /secure-messages/recipients` lists who is addressable; `POST /secure-messages/:id/read` marks one read. Each end sees only its own copy |
@@ -379,8 +383,17 @@ Client → server: `state` (`idle`, `ringing`, `dialing`, `incall`, `away` + `pe
 
 ## Connected systems
 
-The external consoles this platform fronts (Capstone dashboard, Capstone workflow, FreePBX,
-AvantFAX, Zeus). Each row is a host plus a landing path and a module catalog, with a live probe.
+The external consoles this platform fronts — the Voice Agent GUI (`https://agent.telno.services`,
+the workflow builder behind the voice agents and interview agents) and Telno terminals
+(`https://estate.telno.services`, the desk-phone and adapter board).
+Each row is a host plus a landing path and a module catalog, with a live probe. A console earns
+a row only if it is a separate product with its own admin surface; a module this platform
+serves itself (SCIF, interviews, operations, voice agents, workflows, fax, health) is a page,
+not a link, and FreePBX/AvantFAX are not listed because this platform is their replacement.
+System Control's row was retired with its host; SCIF's row was retired because the secure line
+is `/softphone?scif=1` on this platform, signed in with the same Telno account. A probe that
+answers with a sign-in redirect reports `auth` rather than `up`; that is health, not failure,
+and the screen shows it green as **Behind SSO**.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -389,10 +402,34 @@ AvantFAX, Zeus). Each row is a host plus a landing path and a module catalog, wi
 | PATCH | `/systems/:id` | operator | rename, re-point, regroup or disable |
 | DELETE | `/systems/:id` | operator | remove from the front door (nothing is deleted at the far end) |
 
+Boot inserts any default that is missing and deletes nothing; `npm run systems:retire` is the
+one-time step that removes the untouched retired defaults, and `DELETE /systems/:id` from the screen
+does the same for one row. A row with an edit is never removed by either.
+
 Probes are `GET`, do not follow redirects, time out after 4 s and refuse private or loopback hosts.
 A console that answers with a sign-in redirect — `302` to Authentik, `307` to `/login` — is reported
 as `auth`, not as down; only a transport failure or a `5xx` counts as `down`. The summary object
 always carries `total`, `up`, `auth` and `down`.
+
+## Interviews
+
+Graded mock interviews, absorbed from the Capstone dashboard. One row per graded call: track,
+prospect, phone, score, verdict, per-dimension evidence, strengths, improvements and transcript.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/interviews?track=&verdict=&q=` | session or key | reports plus `summary` (total, deleted, hireReady, median, tracks, lastGradedAt) and `ingestConfigured` |
+| DELETE | `/interviews/:id` | operator | soft delete — the row is kept and restorable |
+| POST | `/interviews/:id/restore` | operator | clear the soft delete |
+| POST | `/public/interviews/reports` | `x-interview-key` or staff session | the Interview Grader's ingest: one report, `201` for a new row and `200` when `runId` replaces its own |
+
+The ingest body is the grader's own shape — `track`, `prospect`, `phone`, `score`, `verdict`,
+`summary`, `strengths[]`, `improvements[]` (or `concerns[]`), `dimensions[{name, score, evidence}]`,
+`transcript`, `runId`, `gradedAt`. Verdicts are normalised to `strong_hire`, `hire`, `maybe`,
+`no_hire` or `unknown`. The key comes from `INTERVIEW_INGEST_KEY`; with it unset the endpoint
+answers `503` rather than accepting anonymous writes of a candidate's transcript. A report with
+neither `prospect` nor `runId` is refused with `422 blank_report` — an empty body is not a graded
+interview, and writing one would leave a row nobody can attribute or re-grade.
 
 ## System
 
@@ -494,6 +531,13 @@ Plans and features are rows: the admin edits them and the public page at
 | GET | `/portal/status` | session | entitlement, subscription and plans for the signed-in account |
 | GET | `/me/profile` | customer | their confirmed details, the directory answer and each number with its `visibility` and whether it is `listed` |
 | POST | `/me/profile` | customer | `{ name, company?, address?, city?, country?, website?, kind?, directoryOptIn }`; `directoryOptIn` is required. Opting in publishes their numbers and writes the listing; opting out hides the numbers and removes only listings carrying their own email. `profile.confirmedAt` is what the portal uses to show the step once |
+| GET | `/me/calls` | customer | calls that touched their own numbers and lines, with `audioUrl` when a recording was kept |
+| GET | `/me/messages` | customer | texts to and from their numbers |
+| GET | `/me/voicemail` | customer | voicemail on their extensions and numbers, with transcript and `audioUrl` |
+| GET | `/me/fax` | customer | faxes sent to and from their numbers; `attachmentUrl` opens the pages |
+| POST | `/me/fax` | customer | `{ to, subject?, body?, pages?, queue? }`; sends at once unless `queue` is set, in which case the fax waits for an attachment at `PUT /me/fax/:id/attachment` and is transmitted by `POST /me/fax/:id/send` |
+| GET | `/me/agents` | customer | voice agents answering their numbers |
+| PATCH | `/me/agents/:id` | customer | `{ greeting?, status? }`; `status` is `active` or `paused`. The prompt, model and number stay staff-only |
 | GET | `/plans` | operator | plans, feature catalog, subscriptions, mirror status |
 | POST | `/plans` | operator | create; `features` is a list of feature keys |
 | PATCH | `/plans/:id` | operator | price, interval, seats, included minutes, features, on sale |

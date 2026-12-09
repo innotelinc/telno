@@ -1,6 +1,6 @@
 import { db_, newId, now } from '../db/index.js';
 import { logEvent } from './audit.js';
-import { badRequest, notFound } from './errors.js';
+import { badRequest, forbidden, notFound } from './errors.js';
 import { formatNumber } from './e164.js';
 import { itemsFor } from './invoicing.js';
 import { entitlementFor, subscriptionForAccount } from './subscriptions.js';
@@ -136,7 +136,11 @@ const customerView = (row) => ({
  */
 export function listCustomers({ q = '', state = '', plan = '', sort = 'attention', limit = 25, offset = 0 } = {}) {
   const at = now();
-  const where = ["c.account_kind = 'customer'"];
+  // Staff accounts are listed beside customers. A staff line's number is held by
+  // a real account, and that account has to be findable here: a Numbers screen
+  // that names a holder the Customers screen does not contain is two screens
+  // disagreeing about the same row.
+  const where = ['1 = 1'];
   const params = [];
   if (q) {
     const like = `%${q}%`;
@@ -528,6 +532,27 @@ export function updateCustomer(accountId, patch = {}, actor = '') {
     detail: Object.keys(patch).filter((key) => key in fields).join(', '),
   });
   return customerRow(row.id);
+}
+
+/**
+ * Remove a customer account.
+ *
+ * The account is the identity; its lines and its subscription are rows that point
+ * at it and mean nothing once it is gone, so they go with it. Numbers stay — they
+ * are the estate's property and their owner column clears itself — and invoices
+ * and calls stay as history: removing a customer is not a reason to rewrite what
+ * was already sent or what already happened.
+ */
+export function deleteCustomer(accountId, actor = '') {
+  const row = db_.get('SELECT id, email, account_kind FROM accounts WHERE id = ?', [String(accountId)]);
+  if (!row) throw notFound('Customer not found');
+  if ((row.account_kind || 'staff') !== 'customer') {
+    throw forbidden('Only a customer account can be removed here');
+  }
+  db_.run('DELETE FROM extensions WHERE account_id = ?', [row.id]);
+  db_.run('DELETE FROM accounts WHERE id = ?', [row.id]);
+  logEvent({ actor, action: 'crm.customer_removed', subject: row.email });
+  return { id: row.id, email: row.email };
 }
 
 /** A private note about the customer: not a job, but worth remembering. */

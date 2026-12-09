@@ -8,6 +8,8 @@ import { logEvent } from '../lib/audit.js';
 import { syncNumberToListing } from '../lib/profile.js';
 import { applyAfterChange } from '../telephony/index.js';
 import * as voipms from '../lib/carriers/voipms.js';
+import { assignNumberBilling, releaseNumberBilling } from '../lib/number-lifecycle.js';
+import { syncMailboxNumbers } from '../lib/mail-accounts.js';
 import {
   chargesForNumber,
   daysUntil,
@@ -42,6 +44,7 @@ const numberCostView = (row) => ({
   status: row.status,
   source: row.source,
   accountId: row.account_id || '',
+  accountEmail: row.account_email || '',
   ...numberViewCost(row),
   // Renews in N days is what an operator acts on; the date itself is the proof.
   renewsInDays: daysUntil(row.next_billing_at),
@@ -78,7 +81,11 @@ export default async function carrierRoutes(app) {
     const status = await voipms.providerStatus();
     const period = monthPeriod();
     const held = db_.all(
-      "SELECT * FROM numbers WHERE provider = 'voipms' AND released_at IS NULL ORDER BY e164"
+      `SELECT n.*, a.email AS account_email
+         FROM numbers n
+         LEFT JOIN accounts a ON a.id = n.account_id
+        WHERE n.provider = 'voipms' AND n.released_at IS NULL
+        ORDER BY n.e164`
     );
     const costs = rentalCosts({ period });
     const account = v.str(request.query?.account, { name: 'account', max: 160, required: false });
@@ -89,11 +96,16 @@ export default async function carrierRoutes(app) {
         })()
       : null;
 
+    const live = held.filter((row) => !row.released_at);
     return {
       ...status,
       period,
       held: held.length,
       heldNumbers: held.map(numberCostView),
+      // The pool is the point of release: live DIDs with no customer, ready to
+      // be put on somebody else's account without a trip to the carrier.
+      pool: live.filter((row) => !row.account_id).map(numberCostView),
+      assigned: live.filter((row) => !!row.account_id).map(numberCostView),
       // What the platform pays this month for numbers, and who carries it.
       costs: {
         period: costs.period,
@@ -263,6 +275,9 @@ export default async function carrierRoutes(app) {
       ordered.push({ ...numberCostView(row), charges: chargesForNumber(row.id, 3) });
     }
 
+    // A number bought for a customer is a mailbox: the first one names the
+    // address, the rest become aliases, and the match is already greeted.
+    if (account?.id && ordered.length) await syncMailboxNumbers(account.id);
     const applied = await applyAfterChange(request);
     reply.status(ordered.length ? 201 : 400);
     return {
@@ -311,16 +326,14 @@ export default async function carrierRoutes(app) {
     // is "free" in the console while their phone still answers it — and the next
     // customer's line would fight with theirs over the same DID.
     const detached = db_.run('UPDATE extensions SET number_id = NULL WHERE number_id = ?', [row.id]);
-    // The customer keeps the month they had the line, and the months after it
-    // stop being theirs — but they are still ours to pay. Voiding them would
-    // erase the platform's own cost AND, because the unique key is per number
-    // per month, stop the sweep ever recording those months again; handing them
-    // to nobody puts them in the unassigned bucket where a pooled line's rent
-    // belongs.
-    const moved = db_.run(
-      "UPDATE number_charges SET account_id = NULL WHERE number_id = ? AND status = 'pending' AND period > ?",
-      [row.id, monthPeriod()]
-    );
+    // The rent follows the line off the account: this month and later stop
+    // being billed to the customer, and an unpaid invoice that already carries
+    // the line loses it. What the platform owes the carrier stays in the ledger,
+    // unassigned — a pooled number is still our cost until it is deleted.
+    const billing = releaseNumberBilling(row.id);
+    // The number has left the account, so its mailbox alias leaves with it: a
+    // released DID must not keep delivering mail to the customer who let it go.
+    if (heldBy) await syncMailboxNumbers(heldBy);
 
     logEvent({
       actor: request.account?.email || request.apiKey?.label || 'api',
@@ -329,7 +342,8 @@ export default async function carrierRoutes(app) {
       detail: JSON.stringify({
         heldBy: heldBy || null,
         extensionsDetached: detached.changes ?? 0,
-        futureChargesMovedToPlatform: moved.changes ?? 0,
+        rentMovedToPlatform: billing.charges,
+        invoiceLinesRemoved: billing.invoiceLines,
       }),
       ip: request.ip,
     });
@@ -339,7 +353,8 @@ export default async function carrierRoutes(app) {
       number: numberCostView(fresh),
       releasedFromCustomer: true,
       stillHeldAtCarrier: true,
-      futureChargesMovedToPlatform: moved.changes ?? 0,
+      billing,
+      futureChargesMovedToPlatform: billing.charges,
       applied: applied || null,
     };
   });
@@ -364,6 +379,14 @@ export default async function carrierRoutes(app) {
     if (row.account_id) {
       throw conflict(`${row.e164} is still on a customer's account — release it first, then delete it at the carrier`);
     }
+    // An interview agent's DID is its endpoint. Cancelling it at the carrier
+    // would take a working agent off the air with no route left to rebuild.
+    const agent = db_.get('SELECT name FROM interview_agents WHERE number_id = ?', [row.id]);
+    if (agent) {
+      throw conflict(
+        `${row.e164} is the endpoint for interview agent ${agent.name} — attach a different number to the agent before deleting this one`
+      );
+    }
 
     const comment = v.str(request.body?.comment, { name: 'comment', max: 200, required: false });
     // cancelDID is sent for the digits in this row, so a row whose digits drifted
@@ -387,18 +410,27 @@ export default async function carrierRoutes(app) {
         WHERE id = ?`,
       [stamp, stamp, row.id]
     );
+    // Deleting at the carrier is the only action that gives the DID up. Just as
+    // on release, nothing the customer has not paid is left on their bill.
+    const billing = releaseNumberBilling(row.id);
     const voided = voidFutureCharges(row.id);
 
     logEvent({
       actor: request.account?.email || request.apiKey?.label || 'api',
       action: 'provider.number_deleted_at_carrier',
       subject: row.e164,
-      detail: JSON.stringify({ voided }),
+      detail: JSON.stringify({ voided, invoiceLinesRemoved: billing.invoiceLines }),
       ip: request.ip,
     });
     const applied = await applyAfterChange(request);
     const fresh = db_.get('SELECT * FROM numbers WHERE id = ?', [row.id]);
-    return { number: numberCostView(fresh), deletedAtCarrier: true, voidedCharges: voided, applied: applied || null };
+    return {
+      number: numberCostView(fresh),
+      deletedAtCarrier: true,
+      voidedCharges: voided,
+      billing,
+      applied: applied || null,
+    };
   });
 
   /**
@@ -423,6 +455,115 @@ export default async function carrierRoutes(app) {
         .filter((row) => row.released_at && providerSet.has(row.e164))
         .map(numberCostView),
       checkedAt: now(),
+    };
+  });
+
+  /**
+   * Import the numbers the carrier already bills us for.
+   *
+   * A DID bought in the provider's own portal, or before this platform was
+   * pointed at it, is ours and costs money but has no row here — so it cannot
+   * be assigned, routed or billed. Import reads the provider's inventory and
+   * creates the missing rows with their renewal date and rent. It is
+   * idempotent: numbers already recorded are reported as skipped, never
+   * duplicated or repriced.
+   *
+   * The import lands in the pool (no account). Putting a number on a customer
+   * is a separate, deliberate act, and `PATCH /numbers/:id` moves its rent with
+   * it.
+   */
+  app.post('/provider/voipms/inventory/import', { preHandler: requireWrite }, async (request) => {
+    voipms.assertConfigured();
+    const actor = request.account?.email || request.apiKey?.label || 'api';
+    const body = request.body || {};
+    const monthlyCostCents =
+      body.monthlyCostCents === undefined
+        ? config.voipms.monthlyCostCents
+        : v.integer(body.monthlyCostCents, {
+            name: 'monthlyCostCents',
+            min: 0,
+            max: 10_000_00,
+            required: false,
+          });
+
+    const provider = await voipms.inventory();
+    const known = new Set(db_.all('SELECT e164 FROM numbers').map((row) => row.e164));
+    const imported = [];
+    const skipped = [];
+    const failed = [];
+    const stamp = now();
+
+    for (const item of provider) {
+      if (!item?.e164) continue;
+      if (known.has(item.e164)) {
+        skipped.push({ e164: item.e164, reason: 'already recorded' });
+        continue;
+      }
+      try {
+        const resolved = resolveNumber(item.e164, {
+          source: 'voipms',
+          status: 'active',
+          carrier: 'voip.ms',
+          lineType: 'voip',
+          region: item.description || '',
+          // A line we hold is a customer's private number until they list it.
+          visibility: 'unlisted',
+        });
+        const nextBilling = parseBillingDate(item.nextBillingAt) || `${nextPeriod()}-01T00:00:00.000Z`;
+        db_.run(
+          `UPDATE numbers
+              SET provider = 'voipms', provider_ref = ?, status = 'active',
+                  monthly_cost_cents = ?, cost_currency = ?, rented_at = ?, next_billing_at = ?,
+                  carrier = 'voip.ms', updated_at = ?
+            WHERE id = ?`,
+          [
+            voipms.providerDid(item.e164),
+            monthlyCostCents,
+            config.voipms.currency,
+            stamp,
+            nextBilling,
+            stamp,
+            resolved.id,
+          ]
+        );
+        const row = db_.get('SELECT * FROM numbers WHERE id = ?', [resolved.id]);
+        // The month it is held in is rent that is already owed, unassigned.
+        recordRentalCharge(row, { period: monthPeriod() });
+        imported.push(numberCostView(row));
+        known.add(item.e164);
+      } catch (err) {
+        failed.push({ e164: item.e164, error: err.message });
+      }
+    }
+
+    if (imported.length) {
+      const applied = await applyAfterChange(request);
+      logEvent({
+        actor,
+        action: 'provider.numbers_imported',
+        subject: `${imported.length} number(s)`,
+        detail: JSON.stringify({ provider: provider.length, imported: imported.length, skipped: skipped.length }),
+        ip: request.ip,
+      });
+      return {
+        imported,
+        skipped,
+        failed,
+        applied: applied || null,
+        checkedAt: now(),
+        message: `${imported.length} number(s) imported into the pool`,
+      };
+    }
+
+    return {
+      imported,
+      skipped,
+      failed,
+      applied: null,
+      checkedAt: now(),
+      message: provider.length
+        ? 'Every number the carrier holds is already recorded'
+        : 'The carrier reports no numbers on this account',
     };
   });
 

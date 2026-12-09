@@ -23,6 +23,24 @@ const argv = process.argv.slice(2);
 const apply = argv.includes('--apply');
 const file = argv.find((arg) => !arg.startsWith('--')) || process.env.DB_PATH || '/data/telno.db';
 
+// Call history is retained evidence. This repair is the only script that
+// rewrites it, and it must be deliberately run by the named administrator.
+// Refusing without the matching identity keeps an ordinary ops shell from
+// collapsing rows by accident.
+if (apply) {
+  const actor = String(process.env.CALL_HISTORY_ADMIN || '').trim().toLowerCase();
+  const primary = String(process.env.CALL_HISTORY_PRIMARY || 'darnelhunter@gmail.com')
+    .trim()
+    .toLowerCase();
+  if (actor !== primary) {
+    console.error(
+      'Refusing to modify retained call history. Set CALL_HISTORY_ADMIN to the ' +
+        `primary administrator (${primary}) and rerun with --apply.`
+    );
+    process.exit(1);
+  }
+}
+
 const LEG = /^(.*)\.(\d+)$/;
 const SEEDED = /^seed-/;
 

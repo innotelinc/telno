@@ -67,8 +67,12 @@ export const invoiceCoveredCents = (invoiceId) =>
  * rewritten by this module.
  */
 export function recalcInvoice(invoiceId) {
+  // Called only after a line changed. An invoice that never had lines keeps the
+  // amount an operator typed, because nothing here is invoked for it; one whose
+  // last line was removed genuinely owes nothing, and must say so rather than
+  // keep asking for a line the customer can no longer see.
   const row = db_.get('SELECT COUNT(*) AS n FROM invoice_items WHERE invoice_id = ?', [invoiceId]);
-  if (!row?.n) return null;
+  if (!row) return null;
   const total = Math.max(0, invoiceTotalCents(invoiceId));
   db_.run('UPDATE invoices SET amount_cents = ? WHERE id = ?', [total, invoiceId]);
   return total;

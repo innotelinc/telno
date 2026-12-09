@@ -190,7 +190,9 @@ export function welcomeEmail(account, { line = {}, signInUrl = '', brand = 'Teln
     'Install the SCIF app (or add the softphone to your home screen) to keep the line registered while you work in other tabs.',
   ];
 
-  const subject = `Welcome to ${brand} — here is what to do first`;
+  // ASCII only: a provider that reads the subject as Latin-1 delivers an em
+  // dash as three mangled characters, which is the first thing anyone sees.
+  const subject = `Welcome to ${brand}: here is what to do first`;
 
   const html = `<!doctype html>
 <html lang="en">
@@ -270,6 +272,31 @@ export function welcomeEmail(account, { line = {}, signInUrl = '', brand = 'Teln
  * The invoice a customer receives: who it is for, what period it covers, the
  * total and — the part people actually look for — when it is due.
  */
+/**
+ * The message that makes a new customer real: where to sign in, and the
+ * password the platform just set for them in Cerulean Authentik. One-time and
+ * temporary; the portal's account screen changes it.
+ */
+export function customerLoginEmail({ account, password, signInUrl }) {
+  const name = account?.name || account?.email || 'there';
+  const url = signInUrl || 'https://my.telno.services/';
+  return {
+    subject: 'Your Telno customer portal login',
+    text:
+      `Hello ${name},\n\n` +
+      `Your Telno account is ready. Sign in at ${url}\n\n` +
+      `Email: ${account.email}\n` +
+      `Temporary password: ${password}\n\n` +
+      `Change the password after signing in. If you did not create this account, ignore this message.`,
+    html:
+      `<p>Hello ${name},</p>` +
+      `<p>Your Telno account is ready. <a href="${url}">Sign in to the customer portal</a>.</p>` +
+      `<p><strong>Email:</strong> ${account.email}<br /><strong>Temporary password:</strong> ` +
+      `<code>${password}</code></p>` +
+      `<p>Change the password after signing in. If you did not create this account, ignore this message.</p>`,
+  };
+}
+
 export function invoiceEmail(invoice) {
   const amount = money(invoice.amount_cents, invoice.currency);
   // The lines the total is made of. An invoice that says "$14.00" is a demand;

@@ -149,11 +149,23 @@ and the export reads the key back out of the `.ipa`, because a build that has
 not answered the question waits in App Store Connect as *Missing Compliance* and
 cannot be tested.
 
-The app ships the console build: `www` is the output of `web/`, and the
-softphone window is the route it opens. A change to the web app therefore needs
-a rebuild and a new TestFlight build. The server has to name the app's origin in
-`APP_ORIGINS` (`capacitor://localhost`), or every API call in the app is refused
-with *Origin not allowed*.
+The app is a window onto the **live console**, not a copy of it: `server.url` in
+[capacitor.config.json](capacitor.config.json) points at
+`https://telno.services/softphone?window=1&scif=1`, so the phone runs whatever the
+platform is serving. A console change reaches the phone on the next launch —
+there is no second generation of the UI to rebuild, and nothing to re-upload to
+TestFlight for it. The binary carries only the native part: CallKit, PushKit,
+speech and Face ID.
+
+That also means the WebView's origin is `https://telno.services`, so its API
+calls are same-origin and need no `APP_ORIGINS` entry. `WKAppBoundDomains` in
+[Info.additions.plist](scif/Info.additions.plist) declares that one domain, which
+is what lets WebKit follow `server.url` when
+`limitsNavigationsToAppBoundDomains` is on.
+
+Bundling the console instead is still possible — `npm run www` copies `web/dist`
+into `www` and works when `server.url` is removed — but then every console change
+needs a new build, which is exactly the drift this replaced.
 
 ## Server side
 

@@ -5,6 +5,7 @@ import { Link } from './router.jsx';
 import { useAuth } from './auth.jsx';
 import { openSoftphoneWindow } from './softphoneWindow.js';
 import { BrandMark, useBrand } from './brand.jsx';
+import { productName } from './product.js';
 
 const GROUPS = [
   {
@@ -15,17 +16,12 @@ const GROUPS = [
       { path: '/setup', label: 'Get started', icon: 'sparkle', firstRun: true },
       { path: '/', label: 'Dashboard', icon: 'dashboard' },
       { path: '/softphone', label: 'Softphone', icon: 'phone' },
-      { path: '/calls', label: 'Call history', icon: 'calls' },
+      // Calls, voicemail, fax and messages are one managed inbox. Their old
+      // routes still work, but the sidebar has one door instead of four.
+      { path: '/communications', label: 'Communications', icon: 'inbox' },
       { path: '/extensions', label: 'Extensions', icon: 'users' },
       { path: '/trunks', label: 'Trunks', icon: 'server' },
       { path: '/ivr', label: 'Call routing', icon: 'branch' },
-      { path: '/voicemail', label: 'Voicemail', icon: 'voicemail' },
-      { path: '/fax', label: 'Fax', icon: 'printer' },
-      // The Faxline workspace runs as its own process and is proxied under this
-      // session; it is an anchor, not a console route, so the router leaves it
-      // alone and the proxy answers with the workspace in the same tab.
-      { path: '/faxline/', label: 'Faxline', icon: 'printer', external: true },
-      { path: '/messages', label: 'Messages', icon: 'message' },
     ],
   },
   {
@@ -33,6 +29,7 @@ const GROUPS = [
     items: [
       { path: '/voice', label: 'Voice agents', icon: 'wave' },
       { path: '/workflows', label: 'Workflows', icon: 'flow' },
+      { path: '/agent-requests', label: 'Agent requests', icon: 'inbox' },
       { path: '/marketing', label: 'Marketing', icon: 'megaphone' },
     ],
   },
@@ -40,6 +37,9 @@ const GROUPS = [
     label: 'Registry',
     items: [
       { path: '/numbers', label: 'Numbers', icon: 'numbers' },
+      // The carrier is where the DIDs live: credentials, the numbers it bills
+      // us for, and the pool a released line returns to.
+      { path: '/carriers', label: 'Carriers', icon: 'server' },
       { path: '/directory', label: 'Moderation', icon: 'inbox', badge: 'pending' },
     ],
   },
@@ -49,20 +49,26 @@ const GROUPS = [
       // The operator's customer panel: one identity with its plan, lines, bills,
       // calls and tickets joined. Staff only — a customer has their own portal.
       { path: '/customers', label: 'Customers', icon: 'users' },
+      { path: '/mailboxes', label: 'Mailboxes', icon: 'message' },
       { path: '/billing', label: 'Billing', icon: 'card' },
       { path: '/plans', label: 'Plans', icon: 'tag' },
       { path: '/estate', label: 'Estate', icon: 'building' },
-      // The analog adaptor, read live from the unit rather than from a row:
-      // it is the first product in the estate with a console of its own.
-      { path: '/device', label: 'HT8022026', icon: 'phone' },
     ],
   },
   {
     label: 'Operations',
     items: [
       { path: '/health', label: 'Health', icon: 'pulse' },
+      // The switch's own CLI. Kept beside Health because it is the second
+      // question after "is it up": what does it think is happening.
+      { path: '/system', label: 'System console', icon: 'terminal' },
       { path: '/operations', label: 'Operations', icon: 'terminal' },
+      { path: '/interviews', label: 'Interviews', icon: 'mic' },
+      { path: '/interviews/agents', label: 'Interview agents', icon: 'wave' },
       { path: '/systems', label: 'Connected systems', icon: 'globe' },
+      // OnTrak is the family's operations console: the portal's own account
+      // table and the evidence ledger, read and written from here.
+      { path: '/ontrak', label: 'OnTrak', icon: 'shield' },
       { path: '/settings', label: 'Settings', icon: 'settings' },
       // Where the password a fresh install generated can be retired. Kept out of
       // the groups above because it is about the person signed in, not the
@@ -75,8 +81,7 @@ const GROUPS = [
 const MOBILE = [
   { path: '/', label: 'Home', icon: 'dashboard' },
   { path: '/softphone', label: 'Dial', icon: 'phone' },
-  { path: '/calls', label: 'Calls', icon: 'calls' },
-  { path: '/voicemail', label: 'Inbox', icon: 'voicemail' },
+  { path: '/communications', label: 'Inbox', icon: 'inbox' },
   { path: '/numbers', label: 'Numbers', icon: 'numbers' },
   { path: '/customers', label: 'Customers', icon: 'users' },
   { path: '/operations', label: 'Ops', icon: 'terminal' },
@@ -129,7 +134,7 @@ export default function Shell({ path, title, subtitle, children }) {
           <Icon name="phone" size={15} />
         </span>
         <BrandMark brand={brand} size={22} />
-        <span className="brand-sub">v1.0</span>
+        <span className="brand-sub">{productName()?.name || 'v1.0'}</span>
       </div>
 
       <header className="topbar">

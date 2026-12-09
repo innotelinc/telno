@@ -300,6 +300,10 @@ button, input, select, textarea {
   flex-direction: column;
   gap: 18px;
 }
+/* A column flex item's `min-width: auto` is its min-content width, which lets a
+   wide row (a tab strip plus buttons) refuse to wrap and push the page sideways
+   on a narrow screen. Zero here means the rows wrap to the container instead. */
+.container > * { min-width: 0; }
 
 /* The softphone's own window: no sidebar and no topbar, so the whole window is
    the phone. One column, because a 400px window cannot hold two. */
@@ -751,6 +755,12 @@ table.table {
   display: inline-flex;
   gap: 2px;
   padding: 3px;
+  /* A strip with more tabs than the column has room for wraps instead of
+     setting the page's width: a filter strip that runs off the screen is a
+     filter nobody can reach on a phone. */
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -776,6 +786,16 @@ table.table {
   font-size: 0.6875rem;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
+}
+
+/* Four communication types are still one workspace; on a narrow screen the
+   strip wraps instead of hiding the last tab off the edge. */
+.comms-tabs {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.comms-tabs button {
+  white-space: nowrap;
 }
 
 /* ----------------------------------------------------------------- dialog */
@@ -1159,16 +1179,6 @@ table.table {
 }
 .public-foot a:hover { color: var(--text-2); text-decoration: underline; }
 
-.stat-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 26px;
-  justify-content: center;
-  margin-top: 10px;
-}
-.stat-strip div { display: flex; flex-direction: column; align-items: center; }
-.stat-strip b { font-size: 1.15rem; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-.stat-strip span { font-size: 0.75rem; color: var(--text-3); }
 
 /* ----------------------------------------------------------------- login */
 
@@ -1233,22 +1243,23 @@ table.table {
 
 @media (max-width: 1020px) {
   .shell {
-    grid-template-columns: minmax(0, 1fr);
+    /* The brand and the topbar share one row instead of being stacked on top of
+       each other. They used to share the same grid area, and a wordmark that
+       wrapped to two lines ran underneath the status chips. Giving the controls
+       their own auto-sized column is what keeps the two apart. */
+    grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: var(--topbar) minmax(0, 1fr);
     grid-template-areas:
-      "brand"
-      "main";
+      "brand topbar"
+      "main main";
   }
-  .brand { border-right: none; padding: 0 16px; }
+  .brand { border-right: none; padding: 0 16px; min-width: 0; }
+  .brand-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sidebar { display: none; }
   .topbar {
-    grid-area: brand;
     justify-self: end;
-    align-self: start;
+    align-self: stretch;
     height: var(--topbar);
-    border-bottom: none;
-    background: transparent;
-    backdrop-filter: none;
     padding-right: 12px;
     gap: 6px;
   }
@@ -1284,7 +1295,13 @@ table.table {
 }
 
 @media (max-width: 560px) {
-  .card-head { padding: 12px 13px; }
+  /* A phone has room for the controls, not for the product's version badge or
+     the full address. Both are in Settings and the account menu. */
+  .brand-sub { display: none; }
+  .topbar .tiny.dim.nowrap { display: none; }
+  /* A badge beside a long subtitle is wider than the card on a phone; let the
+     header give the badge its own line rather than widening the page. */
+  .card-head { flex-wrap: wrap; padding: 12px 13px; }
   .card-body { padding: 13px; }
   .table th, .table td { padding: 9px 10px; }
   .grid.stats { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
@@ -1761,7 +1778,9 @@ table.table {
   flex-direction: column;
   gap: 18px;
   padding: 18px clamp(14px, 4vw, 40px) 48px;
-  max-width: 1080px;
+  /* Wide enough for the telephony strip to sit on one line, while the reading
+     column of cards stays centred. */
+  max-width: 1320px;
   margin: 0 auto;
   width: 100%;
 }
@@ -1774,6 +1793,37 @@ table.table {
   flex-wrap: wrap;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border);
+}
+
+/* The four facts in the portal header: holder, account, registered number and
+   email. A grid so a long name or address shrinks instead of pushing the sign
+   out button off the row. */
+.portal-identity {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 4px 22px;
+  flex: 1 1 560px;
+  min-width: 0;
+}
+
+.portal-identity-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.portal-identity-item span {
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3, var(--text-2));
+}
+
+.portal-identity-item strong {
+  font-size: 0.82rem;
+  font-weight: 600;
 }
 
 .portal-nav {
@@ -1860,3 +1910,297 @@ table.table {
 .setup-banner:hover { background: rgba(111, 102, 255, 0.2); }
 .setup-banner .btn { margin-left: auto; }
 
+
+/* The customer portal groups its tabs the way the operator console does:
+   Telephony, Add-ons, Account. The pill becomes a small panel so a group label
+   has somewhere to sit. */
+.portal-nav {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 16px;
+}
+
+.portal-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.portal-nav-label {
+  padding: 0 12px;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-3, var(--text-2));
+}
+
+.portal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Telephony has more tabs than the other groups; keep them on one row and let
+   the row scroll on a narrow screen rather than stacking into two lines. */
+.portal-tabs.telephony-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 2px;
+}
+
+.portal-addon {
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--warning-soft, rgba(240, 180, 80, 0.14));
+  color: var(--warning, #f0b450);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Interview replay -------------------------------------------------------
+   The recording and its captions sit beside the live analysis rail. The
+   transcript itself is the scroll container, so following the playhead does
+   not move the console page. */
+.interview-replay {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(240px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.replay-stage,
+.replay-analysis {
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 10px;
+  background: var(--surface-2, rgba(0, 0, 0, 0.03));
+}
+
+.replay-stage {
+  overflow: hidden;
+}
+
+.replay-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+}
+
+.replay-stream {
+  position: relative;
+  max-height: 340px;
+  overflow: auto;
+  padding: 12px;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.caption-turn {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-left: 2px solid transparent;
+  border-radius: 8px;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.caption-turn.active {
+  border-left-color: var(--accent);
+  background: var(--accent-soft, rgba(111, 102, 255, 0.14));
+}
+
+.caption-speaker {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted, #6b7280);
+  text-transform: uppercase;
+}
+
+.caption-word {
+  padding: 0 1px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.caption-word:hover {
+  background: var(--accent-soft, rgba(111, 102, 255, 0.14));
+}
+
+.caption-word.active {
+  background: var(--accent);
+  color: var(--accent-contrast, #fff);
+}
+
+.replay-controls {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border, #e5e7eb);
+}
+
+.replay-progress {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.replay-analysis {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+}
+
+.analysis-block {
+  display: grid;
+  gap: 4px;
+}
+
+.analysis-label {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted, #6b7280);
+  text-transform: uppercase;
+}
+
+.balance-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--border, #e5e7eb);
+}
+
+.balance-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--success);
+  transition: width 180ms ease;
+}
+
+.signal-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+
+.signal-row:hover {
+  background: var(--accent-soft, rgba(111, 102, 255, 0.14));
+}
+
+.signal-row.passed {
+  opacity: 1;
+}
+
+.signal-name {
+  overflow: hidden;
+  font-size: 0.74rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .interview-replay {
+    grid-template-columns: 1fr;
+  }
+
+  .replay-stream {
+    max-height: 300px;
+  }
+}
+
+/* ------------------------------------------------------- full-screen dialog --
+ * A report is read as a document, not scrolled through a letterbox. `fill`
+ * takes the viewport the overlay already reserves, the dialog becomes a column,
+ * and only the panes inside it scroll — never the page behind it.
+ */
+.dialog.fill {
+  width: min(1320px, 100%);
+  height: calc(100dvh - 36px);
+  max-height: calc(100dvh - 36px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.dialog.fill .dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+/* Two columns inside the fill: transcript on the left, the graded reading on
+ * the right, side by side so the whole report is one screen. */
+.interview-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(320px, 1fr);
+  gap: 18px;
+  height: 100%;
+  min-height: 0;
+}
+.interview-report > .ir-main,
+.interview-report > .ir-side {
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.interview-report .ir-replay {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+/* The replay keeps its own two columns — transcript beside the live analysis
+ * rail — and only grows to the height the pane gives it. Flattening it to a flex
+ * column stacked the stage over its siblings instead of beside the rail. */
+.interview-report .ir-replay .interview-replay {
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+}
+.interview-report .ir-replay .replay-stage,
+.interview-report .ir-replay .replay-analysis {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.interview-report .ir-replay .replay-analysis {
+  overflow: auto;
+}
+.interview-report .ir-replay .replay-stream {
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+@media (max-width: 1080px) {
+  .interview-report { grid-template-columns: minmax(0, 1fr); }
+  .dialog.fill { height: calc(100dvh - 24px); max-height: calc(100dvh - 24px); }
+  .interview-report > .ir-main,
+  .interview-report > .ir-side { overflow: visible; }
+  .interview-report { overflow: auto; }
+}

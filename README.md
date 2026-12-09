@@ -133,6 +133,28 @@ Optional demo data (27 listings across 19 countries, 5 extensions, 180 calls, a 
 docker compose exec telno node src/seed.js
 ```
 
+### One image, three roles: `TELNO_ROLE`
+
+The image contains both halves — the platform (API + UI) and the switch (Asterisk + AMI).
+`TELNO_ROLE` decides which of them this container starts:
+
+| `TELNO_ROLE` | Starts | Use it for |
+|---|---|---|
+| `all` (default) | API **and** Asterisk, in one container | a laptop, a single box, `docker compose up` |
+| `app` | API only; no Asterisk, no AMI server | the platform half of a split deployment |
+| `engine` | Asterisk only; waits up to 180 s for `/etc/asterisk/asterisk.conf`, then gives up loudly | the switch half, restarted on its own |
+
+The split exists because the engine is the half that has to restart: reloading a module, a
+new dialplan or a crashed channel driver should not restart the API and drop every signed-in
+session. With the two roles in separate containers, `docker compose restart telno-engine`
+leaves the platform serving (its health endpoint never misses a beat) and the API reconnects
+to AMI by itself when the switch comes back — no restart, no manual retry.
+
+`docker-compose.yml` ships that pairing: `telno` runs `TELNO_ROLE=app` and `telno-engine` runs
+`TELNO_ROLE=engine`, with the engine's Asterisk listening on the app's network namespace
+alias so AMI stays on `127.0.0.1:5038`. A single-box install can set `TELNO_ROLE=all` on the
+only service and skip the second one entirely.
+
 ### Without Docker
 
 Node 24 is required, and nothing will let you find that out the hard way: `npm install` refuses to
@@ -366,24 +388,37 @@ to the call row, so the recording is playable from call history.
 
 ## Connected systems
 
-FreePBX, AvantFAX, Zeus and the two Capstone consoles keep their own admin surfaces, so instead of
-two front doors there is one: **Connected systems** registers each of them with its landing path and
-its full module catalog, and probes them server-side every minute.
+A console earns a row on this screen only when it is a separate product with its own admin surface
+and a host that answers. A module this platform serves is a page here, not a link out. Two qualify:
 
 ```
-dashboard.pbx.it.com/interviews   ops console: interviews, agents, softphone, SMS, ports, secrets, config (26 modules)
-pbx.it.com/workflow              Capstone voice platform
-workflow.pbx.it.com              the same workflow product behind the Authentik gateway
-pbx.pbx.it.com/admin/config.php  FreePBX administration
-pbx.pbx.it.com/fax/inbox.php     AvantFAX inbox
-app.pbx.services/dashboard/operations  Zeus
+pbx.innotel.site    System Control — the switch console: extensions, trunks, call records, adapters
+scif.innotel.tech   SCIF — encrypted conversations and contact lookup between people
 ```
 
-The landing page carries the same list as a status band, and every module is one search away on the
-systems screen. A console that answers with a sign-in redirect is reported as **SSO sign-in** — that
-is health, not failure — while only transport errors and `5xx` count as down. Nothing is proxied or
-cached: the platform is the front door and the index, and the consoles stay the system of record for
-their own data. Register or re-point a system from the screen, or with the API:
+**Connected systems** registers each one with its landing path and its module catalog, and probes it
+server-side every minute. The landing page carries the same list as a status band, and every module
+is one search away on the systems screen. A console that answers with a sign-in redirect is reported
+as **SSO sign-in** — that is health, not failure — while only transport errors and `5xx` count as
+down. Nothing is proxied or cached: the platform is the front door and the index, and the consoles
+stay the system of record for their own data.
+
+FreePBX administration, AvantFAX, Zeus and the two Capstone consoles are not listed: their hosts
+stopped resolving, and what was unique in them — the Capstone interview reports — is a page here now
+(`/interviews`). Fax is a page here as well, and the Faxline workspace runs as its own process,
+proxied under this session at `/faxline/`.
+
+Rows are defaults, not policy. Boot inserts a missing default and never deletes: a catalog change
+must be visible, not something that depends on when the container restarted. A default that has left
+the list is retired from the screen, or by one explicit run:
+
+```bash
+npm run systems:retire -- --dry-run   # list what would go
+npm run systems:retire                # remove the untouched rows
+```
+
+That script skips any row somebody has edited — a renamed, re-pointed or disabled row is a decision,
+not a stale default. Register or re-point a system from the screen, or with the API:
 
 ```bash
 curl -X POST http://localhost:8080/api/systems -b cookie.txt -H 'content-type: application/json' \
@@ -799,6 +834,18 @@ Still outstanding, in the order it matters:
 
 **Fax is a call, not an API.** `res_fax` (with spandsp) runs on the switch and uses the SIP trunk voice
 already uses. Nothing is billed per page, because no carrier fax service is involved.
+
+The **Faxline workspace** (`innotelinc/telno-faxline`) runs as its own process beside the console —
+cover page and attachments, scheduling, the outbox timeline, the inbox, send analytics and API keys.
+The console proxies it at `/faxline/` behind its own session, so there is one sign-in and one product,
+and the workspace reads its DIDs from this platform's registry instead of keeping a second inventory.
+Its outbox is not a pipeline of its own either: a fax composed there is handed to this platform with
+`POST /api/faxline/outbound`, transmitted by the switch with `res_fax` on the same trunk, and shown in
+this console's history — the workspace follows the result of that row rather than simulating one, and
+the `ref` it sends means a retry after a restart is answered with the row already made, not a second
+dial.
+Set `FAXLINE_URL` and `FAXLINE_TOKEN` in the deployment's `.env`: both sides compare the same token,
+and the workspace refuses anything that did not arrive through the proxy.
 
 The media is negotiated in one of two ways, and which one works is the carrier's decision:
 

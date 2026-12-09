@@ -191,8 +191,8 @@ export default function Site() {
         </nav>
 
         <div className="site-actions">
-          <Button variant="ghost" size="sm" onClick={() => navigate('/login')}>
-            Sign in
+          <Button variant="ghost" size="sm" onClick={() => { window.location.href = 'https://my.telno.services/'; }}>
+            Customer Portal
           </Button>
           <Button variant="primary" size="sm" onClick={() => scrollToSignup(defaultPlan)}>
             Get started
@@ -212,8 +212,8 @@ export default function Site() {
             <Button variant="primary" size="lg" onClick={() => scrollToSignup(defaultPlan)}>
               Start with {defaultPlan ? defaultPlan.name : 'a plan'}
             </Button>
-            <Button variant="ghost" size="lg" onClick={() => navigate('/login')}>
-              Open the console
+            <Button variant="ghost" size="lg" onClick={() => { window.location.href = 'https://my.telno.services/'; }}>
+              Customer Portal
             </Button>
           </div>
 
@@ -507,13 +507,15 @@ export default function Site() {
                 </p>
               ) : null}
               <p className="tiny dim">
-                Already subscribed? <Link to="/login">Sign in to the console</Link>.
+                Already subscribed? <a href="https://my.telno.services/login">Sign in to the customer portal</a>.
               </p>
             </div>
 
             <form className="site-signup-form" onSubmit={startCheckout} noValidate>
               <div className="site-plan-picker" role="radiogroup" aria-label="Plan">
-                {(pricing?.plans || []).map((plan) => (
+                {(pricing?.plans || [])
+                  .filter((plan) => plan.audience !== 'addon')
+                  .map((plan) => (
                   <button
                     type="button"
                     key={plan.id}
@@ -590,8 +592,19 @@ export default function Site() {
           </div>
           <div className="site-faq">
             {FAQ.map(([question, answer], index) => (
-              <details key={question} open={openFaq === index} onToggle={() => setOpenFaq(index)}>
-                <summary>
+              // `open` is React state, so the click has to be the only thing that
+              // changes it. Letting <details> toggle natively as well re-applies
+              // the state on the same click: an open question will not close, and
+              // a second one appears not to drop down at all. preventDefault keeps
+              // the native toggle out of the way; Enter and Space still work,
+              // because a keyboard activation fires the same click event.
+              <details key={question} open={openFaq === index}>
+                <summary
+                  onClick={(event) => {
+                    event.preventDefault();
+                    setOpenFaq(openFaq === index ? -1 : index);
+                  }}
+                >
                   {question}
                   <Icon name="chevron" size={14} />
                 </summary>
@@ -612,8 +625,8 @@ export default function Site() {
             <Button variant="primary" size="lg" onClick={() => scrollToSignup(defaultPlan)}>
               Choose a plan
             </Button>
-            <Button variant="ghost" size="lg" onClick={() => navigate('/login')}>
-              Sign in
+            <Button variant="ghost" size="lg" onClick={() => { window.location.href = 'https://my.telno.services/'; }}>
+              Customer Portal
             </Button>
           </div>
         </section>
@@ -634,7 +647,7 @@ export default function Site() {
               Directory
             </a>
           ) : null}
-          <Link to="/login">Console</Link>
+          <a href="https://my.telno.services/">Customer Portal</a>
         </nav>
         <span className="tiny dim">{brand.footerNote}</span>
       </footer>

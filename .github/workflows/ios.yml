@@ -150,22 +150,26 @@ jobs:
         working-directory: native
         run: npm install --no-audit --no-fund
 
-      # The app is the softphone itself: the console's web build is compiled into
-      # it and calls the deployment's API. Building it here is what keeps the .ipa
-      # reproducible, and what stops the app from being a remote page in a frame.
-      - name: Build the web app
-        env:
-          VITE_PLATFORM_ORIGIN: ${{ env.DEPLOYMENT }}
+      # The app is the softphone window onto the current console, so it loads the
+      # console the platform is serving rather than a copy compiled into the
+      # .ipa. That copy was a second generation of the UI — it drifted, and the
+      # phone showed a sign-in screen the site had already replaced. There is one
+      # console now; a release of it reaches the phone without a new build, and
+      # what the binary owns is the native part (CallKit, PushKit, speech, Face ID).
+      - name: Point the shell at the current console
+        working-directory: native
         run: |
           set -euo pipefail
-          npm ci --no-audit --no-fund
-          npm run build
-          test -f web/dist/index.html || { echo "the web build produced no web/dist/index.html"; exit 1; }
-          echo "console bundled against $VITE_PLATFORM_ORIGIN"
-
-      - name: Copy the build into the shell
-        working-directory: native
-        run: npm run www
+          npm run origin -- "$DEPLOYMENT"
+          grep -q "${DEPLOYMENT#https://}" capacitor.config.json || {
+            echo "::error::set-origin did not write $DEPLOYMENT into capacitor.config.json"
+            exit 1
+          }
+          # `cap sync` copies webDir even when server.url is set, so it has to
+          # exist; the WebView never loads it.
+          mkdir -p www
+          printf '<!doctype html><meta charset="utf-8"><title>Telno</title><p>Opening Telno…</p>\n' > www/index.html
+          grep -o '"url": "[^"]*"' capacitor.config.json
 
       - name: Generate the iOS project
         working-directory: native
@@ -210,13 +214,23 @@ jobs:
           if [ -f ios/App/App/Info.merged.plist ]; then echo "the plist merge left its scratch file behind"; exit 1; fi
           # pbxproj is OpenStep-format, not XML, so this is a text check: each
           # plugin has to appear in the App target's Sources phase.
-          for plugin in ScifCallManager ScifCallPlugin ScifSpeechPlugin ScifBiometricsPlugin; do
+          for plugin in ScifCallManager ScifCallPlugin ScifSpeechPlugin ScifBiometricsPlugin ScifSsoPlugin; do
             grep -q "$plugin.swift in Sources" ios/App/App.xcodeproj/project.pbxproj || {
               echo "$plugin.swift is not in the App target's sources"
               exit 1
             }
           done
-          echo "Four plugins in Sources"
+          echo "Five plugins in Sources"
+          # Capacitor registers only the classes packageClassList names, and
+          # `cap sync` fills that list from npm plugins. A build that compiles
+          # these but omits them here has no bridge in the WebView.
+          for plugin in ScifCallPlugin ScifSsoPlugin ScifSpeechPlugin ScifBiometricsPlugin; do
+            grep -q "\"$plugin\"" ios/App/App/capacitor.config.json || {
+              echo "$plugin is missing from packageClassList — the app would have no call bridge"
+              exit 1
+            }
+          done
+          echo "Four plugins in packageClassList"
           /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' ios/App/App/Info.plist | tr '\n' ' '
           echo
           /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' ios/App/App/Info.plist
@@ -336,7 +350,7 @@ jobs:
         if: ${{ !inputs.prepare_only }}
         uses: actions/upload-artifact@v5
         with:
-          name: SCIF-${{ github.run_number }}
+          name: Telno-${{ github.run_number }}
           path: native/build/ipa/*.ipa
           if-no-files-found: error
 

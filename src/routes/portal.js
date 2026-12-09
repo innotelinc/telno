@@ -63,7 +63,8 @@ const planBody = (body) => ({
     body.includedMinutes === undefined ? undefined : v.integer(body.includedMinutes, { name: 'includedMinutes', min: 0, max: 10_000_000 }),
   // Flat rate by default: an operator has to deliberately ask for a meter.
   minutesUnlimited: body.minutesUnlimited === undefined ? undefined : body.minutesUnlimited ? 1 : 0,
-  audience: body.audience === undefined ? undefined : v.oneOf(body.audience, ['business', 'residential'], 'audience'),
+  audience:
+    body.audience === undefined ? undefined : v.oneOf(body.audience, ['business', 'residential', 'addon'], 'audience'),
   active: body.active === undefined ? undefined : body.active ? 1 : 0,
   sortOrder: body.sortOrder === undefined ? undefined : v.integer(body.sortOrder, { name: 'sortOrder', min: 0, max: 10_000 }),
   features: Array.isArray(body.features) ? body.features.map((key) => String(key)) : undefined,
@@ -109,7 +110,7 @@ export default async function portalRoutes(app) {
       const body = request.body || {};
       const planId = v.str(body.plan, { name: 'plan', min: 2, max: 60 });
       const plan = planById(planId);
-      if (!plan || !plan.active) throw notFound('That plan is no longer available');
+      if (!plan || !plan.active || plan.internal) throw notFound('That plan is no longer available');
 
       if (!stripeConfigured() || !config.payments.enabled) {
         throw badRequest(
@@ -138,6 +139,12 @@ export default async function portalRoutes(app) {
         const created = createCustomerAccount({ email, name, password });
         if (!created.ok) throw conflict('That email is already registered');
         account = created.account;
+      }
+
+      // An add-on is bought on top of service, not instead of it: a voice agent
+      // with no line to answer is a charge with nothing behind it.
+      if (plan.audience === 'addon' && !entitlementFor(account).active) {
+        throw badRequest('Add-ons attach to an active plan. Choose a plan first, then add this on.');
       }
 
       const origin = String(body.origin || request.headers.origin || config.subscribeUrl || config.publicUrl).replace(/\/+$/, '');
@@ -173,7 +180,7 @@ export default async function portalRoutes(app) {
    * instead of a 402 with no body to act on.
    */
   app.get('/portal/status', async (request) => {
-    const account = app.readSession(request);
+    const account = await app.readSession(request);
     if (!account) throw unauthorized();
     const entitlement = entitlementFor(account);
     const subscription = entitlement.subscription || (subscriptionForAccount(account.id) ? subscriptionView(subscriptionForAccount(account.id)) : null);
@@ -181,7 +188,8 @@ export default async function portalRoutes(app) {
       user: { id: account.id, email: account.email, name: account.name, role: account.role, kind: account.account_kind || 'staff' },
       entitlement,
       subscription,
-      plans: listPlans({ activeOnly: true }),
+      plans: listPlans({ activeOnly: true }).filter((plan) => plan.audience !== 'addon' && !plan.internal),
+      addonPlans: listPlans({ activeOnly: true }).filter((plan) => plan.audience === 'addon'),
       payments: { configured: stripeConfigured() && config.payments.enabled },
       subscribeUrl: config.subscribeUrl || '/subscribe',
       // A subscriber who has just paid is in the same first login as anyone else,

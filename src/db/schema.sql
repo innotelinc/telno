@@ -40,7 +40,10 @@ CREATE TABLE IF NOT EXISTS accounts (
   phone              TEXT NOT NULL DEFAULT '',
   phone_verified_at  TEXT,
   -- When the welcome message went out, so a restart cannot send a second one.
-  welcome_sent_at    TEXT
+  welcome_sent_at    TEXT,
+  -- Voice agents ship on every plan as a value-added default. This is the only
+  -- switch: a customer opts out, nobody has to opt in.
+  voice_agents_opt_out INTEGER NOT NULL DEFAULT 0
 );
 
 -- One pending proof per account and channel: a code that was emailed or texted
@@ -222,6 +225,27 @@ CREATE TABLE IF NOT EXISTS optouts (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+-- ------------------------------------------------------------ voice agent --
+-- What the voice agent files on a caller's behalf: a message, a callback, an
+-- appointment. Nothing here is public; the row is the record behind the email
+-- the team receives, and `notify` says which provider carried it.
+CREATE TABLE IF NOT EXISTS agent_requests (
+  id           TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL CHECK (kind IN ('message', 'callback', 'appointment')),
+  name         TEXT NOT NULL DEFAULT '',
+  phone        TEXT NOT NULL DEFAULT '',
+  email        TEXT NOT NULL DEFAULT '',
+  company      TEXT NOT NULL DEFAULT '',
+  subject      TEXT NOT NULL DEFAULT '',
+  message      TEXT NOT NULL DEFAULT '',
+  preferred_at TEXT,
+  status       TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'handled', 'cancelled')),
+  notify       TEXT NOT NULL DEFAULT '',
+  created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_agent_requests_created ON agent_requests (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_requests_kind ON agent_requests (kind, created_at DESC);
+
 -- ------------------------------------------------------------- telephony ---
 CREATE TABLE IF NOT EXISTS extensions (
   id           TEXT PRIMARY KEY,
@@ -250,9 +274,60 @@ CREATE TABLE IF NOT EXISTS extensions (
   -- The native app can ring this line while the phone is locked. CallKit needs
   -- a VoIP push, and the push needs a device token somebody registered.
   voice_auth        INTEGER NOT NULL DEFAULT 0,
+  -- What a caller hears. The text is spoken into the mailbox's own unavail.wav
+  -- and busy.wav, so the greeting is editable in the panel without a studio and
+  -- survives every regenerate of the switch configuration.
+  greeting_unavail   TEXT NOT NULL DEFAULT '',
+  greeting_busy      TEXT NOT NULL DEFAULT '',
+  -- 1 when a person wrote (or uploaded) the greeting, 0 when it is the
+  -- platform's own sentence. Without this flag a generated default was stored
+  -- in the text column and later mistaken for a custom greeting, so a rename
+  -- could never refresh it.
+  greeting_unavail_custom INTEGER NOT NULL DEFAULT 0,
+  greeting_busy_custom    INTEGER NOT NULL DEFAULT 0,
+  greeting_voice     TEXT NOT NULL DEFAULT '',
+  -- 1 means the greeting is an uploaded recording rather than speech from the
+  -- text. A rename must not overwrite somebody's own voice with a robot's.
+  greeting_unavail_upload INTEGER NOT NULL DEFAULT 0,
+  greeting_busy_upload    INTEGER NOT NULL DEFAULT 0,
+  greeting_updated_at TEXT,
   created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+
+-- A line answers more than one number: reception rings for the DID it presents
+-- and for the number the owner ported in. `extensions.number_id` stays the
+-- primary — the one the line presents on outbound calls — and this table is
+-- every other number that rings it. A number rings exactly one line, so
+-- `number_id` is unique here; that is what keeps a DID from being answered twice.
+CREATE TABLE IF NOT EXISTS extension_numbers (
+  extension_id TEXT NOT NULL REFERENCES extensions (id) ON DELETE CASCADE,
+  number_id    TEXT NOT NULL UNIQUE REFERENCES numbers (id) ON DELETE CASCADE,
+  created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  PRIMARY KEY (extension_id, number_id)
+);
+CREATE INDEX IF NOT EXISTS idx_extension_numbers_extension ON extension_numbers (extension_id);
+
+-- A number can greet callers in its own words while the messages stay in the
+-- line's one mailbox. The greeting is what the switch picks by mailbox folder,
+-- so the engine plays this row through a voicemail context named after the
+-- number whose message folders point at the line's own. A number with no row
+-- here rings the line's greeting.
+CREATE TABLE IF NOT EXISTS number_greetings (
+  number_id  TEXT PRIMARY KEY REFERENCES numbers (id) ON DELETE CASCADE,
+  extension_id TEXT NOT NULL REFERENCES extensions (id) ON DELETE CASCADE,
+  greeting_unavail        TEXT NOT NULL DEFAULT '',
+  greeting_busy           TEXT NOT NULL DEFAULT '',
+  greeting_unavail_custom INTEGER NOT NULL DEFAULT 0,
+  greeting_busy_custom    INTEGER NOT NULL DEFAULT 0,
+  greeting_unavail_upload INTEGER NOT NULL DEFAULT 0,
+  greeting_busy_upload    INTEGER NOT NULL DEFAULT 0,
+  greeting_voice          TEXT NOT NULL DEFAULT '',
+  greeting_updated_at     TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_number_greetings_line ON number_greetings (extension_id);
 
 CREATE TABLE IF NOT EXISTS trunks (
   id          TEXT PRIMARY KEY,
@@ -282,6 +357,34 @@ CREATE TABLE IF NOT EXISTS ivr_flows (
   enabled    INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- Business hours as data. A group holds the ranges and the zone those ranges
+-- mean; a condition points at one group and names where a call goes inside the
+-- hours and outside them. The dialplan gets one GotoIfTime per range, each
+-- carrying the zone, rather than inheriting whatever clock the switch runs.
+CREATE TABLE IF NOT EXISTS time_groups (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL UNIQUE,
+  ranges     TEXT NOT NULL DEFAULT '[]',  -- JSON: [{days,start,end}]
+  timezone   TEXT NOT NULL DEFAULT '',    -- IANA name; '' means the setting
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- A condition is dialled by its own number, like an IVR entry point, and its
+-- two destinations are numbers in `internal` — a line, an IVR or another
+-- condition. NULL time_group_id is a condition with no hours: always open.
+CREATE TABLE IF NOT EXISTS time_conditions (
+  id            TEXT PRIMARY KEY,
+  number        INTEGER NOT NULL UNIQUE,
+  name          TEXT NOT NULL DEFAULT '',
+  time_group_id TEXT REFERENCES time_groups (id) ON DELETE SET NULL,
+  true_target   TEXT NOT NULL DEFAULT '',
+  false_target  TEXT NOT NULL DEFAULT '',
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
 -- CDR, ingested from AMI events. Idempotent on call_id so replays are safe.
@@ -434,9 +537,23 @@ CREATE TABLE IF NOT EXISTS faxes (
   body        TEXT NOT NULL DEFAULT '',
   attachment  TEXT NOT NULL DEFAULT '',
   attachment_name TEXT NOT NULL DEFAULT '',
+  -- The workspace's id for a fax it handed over (`ref`). It is what makes a
+  -- resubmission a retry instead of a second transmission.
+  client_ref  TEXT NOT NULL DEFAULT '',
+  -- Set when the document is filed away: it leaves the default history without
+  -- taking the page record or its file with it.
+  archived_at TEXT NOT NULL DEFAULT '',
+  -- How the page is rasterised before transmission: letter (superfine text),
+  -- photo (halftoned) or mixed. Kept on the row so a resend is the same page.
+  preset      TEXT NOT NULL DEFAULT 'letter',
   at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS idx_faxes_at ON faxes (at DESC);
+-- One row per fax the workspace handed over: a retry and a simultaneous retry
+-- both land on the same row, and the database — not a lookup — is what refuses
+-- the second one. Blank refs are all different faxes, so they are exempt.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_faxes_client_ref
+  ON faxes (client_ref) WHERE client_ref <> '';
 
 CREATE TABLE IF NOT EXISTS messages (
   id         TEXT PRIMARY KEY,
@@ -774,7 +891,11 @@ CREATE TABLE IF NOT EXISTS plans (
   minutes_unlimited INTEGER NOT NULL DEFAULT 1,
   -- Who the plan is sold to. The public pages group by this, so a home plan
   -- never appears in the business ladder.
-  audience         TEXT NOT NULL DEFAULT 'business' CHECK (audience IN ('business', 'residential')),
+  audience         TEXT NOT NULL DEFAULT 'business' CHECK (audience IN ('business', 'residential', 'addon')),
+  -- An internal plan is comped to staff, never sold and never on a pricing page.
+  -- A flag rather than another audience value, so the sold ladders keep their
+  -- closed set and every existing check stays valid.
+  internal         INTEGER NOT NULL DEFAULT 0,
   -- A plan that is not in Stripe can still be sold: checkout creates the price
   -- from these numbers and stores the id back here.
   stripe_price_id  TEXT NOT NULL DEFAULT '',
@@ -948,3 +1069,156 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS idx_payments_account ON payments (account_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments (invoice_id);
+
+-- ------------------------------------------------------------ interviews --
+-- Graded mock interviews, absorbed from the Capstone dashboard. A separate
+-- grader used to POST each graded call to Grist and a second console read it
+-- back; grading now runs in the platform, and this platform owns the row,
+-- so one console answers "how did the interview go?". `deleted` is a soft
+-- delete (a bad grade thrown away is restorable) and `run_id` names the grading
+-- run, so a re-grade replaces its own row instead of duplicating it.
+CREATE TABLE IF NOT EXISTS interviews (
+  id           TEXT PRIMARY KEY,
+  track        TEXT NOT NULL DEFAULT 'general',
+  prospect     TEXT NOT NULL DEFAULT '',
+  phone        TEXT NOT NULL DEFAULT '',
+  score        INTEGER,
+  verdict      TEXT NOT NULL DEFAULT 'unknown'
+               CHECK (verdict IN ('strong_hire', 'hire', 'maybe', 'no_hire', 'unknown')),
+  summary      TEXT NOT NULL DEFAULT '',
+  strengths    TEXT NOT NULL DEFAULT '[]',
+  improvements TEXT NOT NULL DEFAULT '[]',
+  dimensions   TEXT NOT NULL DEFAULT '[]',
+  transcript   TEXT NOT NULL DEFAULT '',
+  -- The audio this grade was written from, and the state whose notice was
+  -- played. The report keeps the link so it stays the whole record of the
+  -- call; a re-grade with recording off clears it.
+  recording_url TEXT NOT NULL DEFAULT '',
+  consent_state TEXT NOT NULL DEFAULT '',
+  -- The notice the caller actually heard, copied from the transcript at grading
+  -- time. The agent's wording can change; the report must keep saying what was
+  -- said on this call.
+  disclaimer    TEXT NOT NULL DEFAULT '',
+  -- Where the caller said they were, and the state that answer names. The
+  -- area code is only a suggestion; this is the answer the interviewer got.
+  caller_location TEXT NOT NULL DEFAULT '',
+  confirmed_state TEXT NOT NULL DEFAULT '',
+  -- The override the recorded workflow was running under when the call was
+  -- graded: which scope kept the recording, and the operator who set it. It is
+  -- copied from the agent at sync time, not read from the switch later.
+  override_applied INTEGER NOT NULL DEFAULT 0,
+  override_scope TEXT NOT NULL DEFAULT '',
+  override_actor TEXT NOT NULL DEFAULT '',
+  override_at  TEXT NOT NULL DEFAULT '',
+  run_id       TEXT NOT NULL DEFAULT '',
+  graded_at    TEXT,
+  deleted      INTEGER NOT NULL DEFAULT 0,
+  -- Filed away: out of the working list, still readable. Delete is the other
+  -- gesture, and it is also reversible, because a report is the only record of
+  -- the call it grades.
+  archived     INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_interviews_recent ON interviews (deleted, graded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_interviews_track ON interviews (track, deleted);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_interviews_run ON interviews (run_id) WHERE run_id <> '';
+
+-- Interview agents: the person who asks the questions.
+--
+-- A graded report says how a call went; this row is what makes the call
+-- happen at all. `brief` is the operator's own description of what the
+-- interview is about and is the heart of the Dograh prompt; the rest is the
+-- shape of the conversation and the number it answers on. The Dograh ids are
+-- kept so a re-sync updates the same workflow and phone number instead of
+-- creating a second agent on every save.
+CREATE TABLE IF NOT EXISTS interview_agents (
+  id                    TEXT PRIMARY KEY,
+  name                  TEXT NOT NULL UNIQUE,
+  role                  TEXT NOT NULL DEFAULT '',
+  track                 TEXT NOT NULL DEFAULT 'general',
+  difficulty            TEXT NOT NULL DEFAULT 'mid'
+                        CHECK (difficulty IN ('junior', 'mid', 'senior')),
+  duration_min          INTEGER NOT NULL DEFAULT 30 CHECK (duration_min BETWEEN 5 AND 120),
+  brief                 TEXT NOT NULL DEFAULT '',
+  focus_areas           TEXT NOT NULL DEFAULT '[]',
+  greeting              TEXT NOT NULL DEFAULT '',
+  voice                 TEXT NOT NULL DEFAULT 'aria',
+  language              TEXT NOT NULL DEFAULT 'en-US',
+  -- Recording is a choice, and the notice is part of that choice: a call that
+  -- is recorded must say so first, and some states require the caller to agree.
+  record_calls          INTEGER NOT NULL DEFAULT 0,
+  consent_state         TEXT NOT NULL DEFAULT '',
+  disclaimer            TEXT NOT NULL DEFAULT '',
+  -- What a "no" does where the state requires consent. 'end' closes the call
+  -- (the lawful default); 'unrecorded' runs the interview with recording off
+  -- for this agent entirely, because Dograh cannot stop a recording mid-call.
+  decline_action        TEXT NOT NULL DEFAULT 'end',
+  -- The override the workflow last sent to Dograh acts on. Resolved at sync
+  -- time from this agent's setting and the platform-wide switch, so a report
+  -- written from a later call can name the decision that was in force.
+  override_applied      INTEGER NOT NULL DEFAULT 0,
+  override_scope        TEXT NOT NULL DEFAULT '',
+  override_actor        TEXT NOT NULL DEFAULT '',
+  override_at           TEXT NOT NULL DEFAULT '',
+  number_id             TEXT REFERENCES numbers (id) ON DELETE SET NULL,
+  dograh_workflow_id    INTEGER,
+  dograh_phone_number_id INTEGER,
+  dograh_stasis_app     TEXT NOT NULL DEFAULT '',
+  dograh_address        TEXT NOT NULL DEFAULT '',
+  dograh_status         TEXT NOT NULL DEFAULT 'not_synced'
+                        CHECK (dograh_status IN ('not_synced', 'synced', 'error')),
+  dograh_error          TEXT NOT NULL DEFAULT '',
+  synced_at             TEXT,
+  status                TEXT NOT NULL DEFAULT 'draft'
+                        CHECK (status IN ('draft', 'active', 'paused')),
+  created_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_interview_agents_status ON interview_agents (status, name);
+CREATE INDEX IF NOT EXISTS idx_interview_agents_number ON interview_agents (number_id);
+
+-- ------------------------------------------------------- customer mailboxes --
+-- One mailbox per account, named after the number the customer holds:
+-- 4132951200@telno.tel. The other numbers are aliases of the same inbox, so a
+-- customer with several DIDs still reads one place. A customer may opt out and
+-- keep their own address; the mailbox is kept either way so they can come back.
+CREATE TABLE IF NOT EXISTS mail_accounts (
+  id              TEXT PRIMARY KEY,
+  account_id      TEXT NOT NULL UNIQUE REFERENCES accounts (id) ON DELETE CASCADE,
+  address         TEXT NOT NULL UNIQUE,
+  local_part      TEXT NOT NULL,
+  domain          TEXT NOT NULL,
+  mode            TEXT NOT NULL DEFAULT 'telno' CHECK (mode IN ('telno', 'personal')),
+  personal_email  TEXT NOT NULL DEFAULT '',
+  status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('none', 'pending', 'active', 'error')),
+  -- The mailbox password, encrypted with the vault key: it is shown once to the
+  -- customer who owns the mailbox and never in a list.
+  password_cipher TEXT NOT NULL DEFAULT '',
+  provider_id     TEXT NOT NULL DEFAULT '',
+  last_error      TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- -------------------------------------------------------------- voice clones --
+-- A voice cloned from one short recording, held by the provider under its own
+-- id. The row is what a greeting points at (`greeting_voice = clone:<id>`), so
+-- deleting it here stops the clone being used anywhere on this platform even if
+-- the provider keeps the voice.
+CREATE TABLE IF NOT EXISTS voice_clones (
+  id               TEXT PRIMARY KEY,
+  account_id       TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  name             TEXT NOT NULL DEFAULT '',
+  provider         TEXT NOT NULL DEFAULT 'elevenlabs',
+  provider_voice   TEXT NOT NULL DEFAULT '',
+  created_by       TEXT NOT NULL DEFAULT '',
+  created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS mail_aliases (
+  address         TEXT PRIMARY KEY,
+  mail_account_id TEXT NOT NULL REFERENCES mail_accounts (id) ON DELETE CASCADE,
+  number_id       TEXT REFERENCES numbers (id) ON DELETE SET NULL,
+  created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);

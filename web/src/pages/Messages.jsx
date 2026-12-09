@@ -18,6 +18,15 @@ import {
 } from '../ui.jsx';
 
 const STATUS_TONE = { delivered: 'success', sent: 'info', received: 'info', queued: 'warning', failed: 'danger', read: 'success' };
+// What carried the message, which is what decides whether reading it costs
+// anything: an SMS or MMS left the platform over the carrier, a web message did
+// not, and the Secure tab is internal-only. The tag is the answer to "is this
+// one billed?", so it is shown rather than left to the raw channel name.
+const CHANNEL_TAG = {
+  sms: { label: 'SMS', tone: 'info' },
+  mms: { label: 'MMS', tone: 'warning' },
+  web: { label: 'Web', tone: 'neutral' },
+};
 const BLANK = { channel: 'sms', to: '', body: '' };
 const BLANK_SECURE = { to: '', body: '' };
 
@@ -29,26 +38,34 @@ const BLANK_SECURE = { to: '', body: '' };
  * as one list would hide the difference that matters — whether a third party
  * carries the message — so they are separate tabs.
  */
-export default function Messages() {
+export default function Messages({ embedded = false }) {
   const toast = useToast();
   const [mode, setMode] = useState('sms');
+  const modeTabs = (
+    <Tabs
+      value={mode}
+      onChange={setMode}
+      tabs={[
+        { value: 'sms', label: 'Texts' },
+        { value: 'secure', label: 'Secure' },
+      ]}
+      label="Message type"
+    />
+  );
 
   return (
     <>
-      <PageHeader
-        title="Messages"
-        subtitle="Texts on your numbers, and secure messages that never leave this platform"
-        actions={
-          <Tabs
-            value={mode}
-            onChange={setMode}
-            tabs={[
-              { value: 'sms', label: 'Texts' },
-              { value: 'secure', label: 'Secure' },
-            ]}
-          />
-        }
-      />
+      {embedded ? (
+        <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 10 }}>
+          {modeTabs}
+        </div>
+      ) : (
+        <PageHeader
+          title="Messages"
+          subtitle="Texts on your numbers, and secure messages that never leave this platform"
+          actions={modeTabs}
+        />
+      )}
       {mode === 'sms' ? <CarrierMessages toast={toast} /> : <SecureMessages toast={toast} />}
     </>
   );
@@ -59,6 +76,10 @@ export default function Messages() {
 function CarrierMessages({ toast }) {
   const [items, setItems] = useState([]);
   const [summary, setSummary] = useState(null);
+  // Whether the switch can accept a text at all. An empty list means nothing
+  // has arrived, which is not the same as nothing being able to arrive — this is
+  // what tells the two apart on the screen someone checks first.
+  const [smsHealth, setSmsHealth] = useState(null);
   const [loading, setLoading] = useState(true);
   const [channel, setChannel] = useState('');
   const [open, setOpen] = useState(false);
@@ -70,6 +91,9 @@ function CarrierMessages({ toast }) {
       const data = await api.get(`/messages${channel ? `?channel=${channel}` : ''}`);
       setItems(data.items);
       setSummary(data.summary);
+      // Staff only: a customer gets a 403 here and simply does not see the
+      // wiring report, which is an operator's business, not theirs.
+      setSmsHealth(await api.get('/sms/health').catch(() => null));
     } catch (err) {
       toast.error('Could not load messages', err.message);
     } finally {
@@ -115,11 +139,32 @@ function CarrierMessages({ toast }) {
     }
   };
 
+  const missing = (smsHealth?.checks || []).filter((check) => !check.ok);
+
   return (
     <>
+      {smsHealth && smsHealth.ready === false ? (
+        <Card title="Texts cannot arrive yet" subtitle="The switch would drop a SIP text before it reached this list">
+          <ul className="tiny" style={{ margin: 0, paddingLeft: 18 }}>
+            {missing.map((check) => (
+              <li key={check.key}>
+                <strong>{check.label}</strong> — {check.detail}
+              </li>
+            ))}
+          </ul>
+          <p className="tiny dim" style={{ marginTop: 8 }}>
+            The same four checks, with the callback URL, are on Health → Inbound texts.
+          </p>
+        </Card>
+      ) : null}
+
       <div className="grid stats">
         <Stat label="Outbound" value={summary?.sent ?? '—'} foot="Queued and sent" />
-        <Stat label="Inbound" value={summary?.received ?? '—'} foot="Replies received" />
+        <Stat
+          label="Inbound"
+          value={summary?.received ?? '—'}
+          foot={`${summary?.inboundSms ?? 0} SMS · ${summary?.inboundMms ?? 0} MMS arrived`}
+        />
         <Stat label="Failed" value={summary?.failed ?? '—'} foot="Provider rejected" tone={summary?.failed ? 'var(--danger)' : undefined} />
         <Stat label="Provider" value={summary?.provider ?? '—'} foot="Verification channel" />
       </div>
@@ -159,7 +204,7 @@ function CarrierMessages({ toast }) {
                 {items.map((message) => (
                   <tr key={message.id}>
                     <td><Icon name={message.direction === 'inbound' ? 'arrowDown' : 'arrowUp'} size={13} /></td>
-                    <td><span className="tiny mono">{message.channel}</span></td>
+                    <td><Badge tone={CHANNEL_TAG[message.channel]?.tone || 'neutral'}>{CHANNEL_TAG[message.channel]?.label || message.channel}</Badge></td>
                     <td className="tiny num nowrap">{message.direction === 'inbound' ? message.from : message.to}</td>
                     <td className="tiny" style={{ maxWidth: 420 }}>{message.body}</td>
                     <td className="tiny dim nowrap">{relativeTime(message.sentAt)}</td>

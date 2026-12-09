@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, prettyNumber, relativeTime, qs } from '../api.js';
+import { Link } from '../router.jsx';
 import {
   Badge,
   Button,
@@ -201,6 +202,7 @@ export default function Numbers() {
                   <tr>
                     <th>Number</th>
                     <th>Entity</th>
+                    <th>Used by</th>
                     <th>Type</th>
                     <th>Country</th>
                     <th>Status</th>
@@ -218,10 +220,32 @@ export default function Numbers() {
                         <div className="truncate">{row.name || <span className="dim">unlisted</span>}</div>
                         {row.city ? <div className="tiny dim truncate">{row.city}</div> : null}
                       </td>
+                      <td className="tiny">
+                        {/* A DID can be a line's direct number and still be answered
+                            by a voice agent; showing one hid the other, so the list
+                            called a number on extension 101 "available". */}
+                        {row.extension ? (
+                          <div className="truncate" style={{ maxWidth: 170 }}>extension {row.extension}</div>
+                        ) : null}
+                        {row.voiceAgent ? (
+                          <div className="truncate" style={{ maxWidth: 170 }}>
+                            <Badge tone="info">voice agent</Badge> {row.voiceAgent}
+                          </div>
+                        ) : null}
+                        {row.interviewAgent ? (
+                          <div className="truncate" style={{ maxWidth: 170 }}>
+                            <Badge tone="info">interview agent</Badge> {row.interviewAgent}
+                          </div>
+                        ) : null}
+                        {!row.extension && !row.voiceAgent && !row.interviewAgent ? (
+                          <span className="dim">available</span>
+                        ) : null}
+                      </td>
                       <td className="tiny muted nowrap">{row.kind || '—'}</td>
                       <td className="tiny muted">{row.country || '—'}</td>
                       <td>
                         <Badge tone={statusTone(row.status)}>{row.status}</Badge>
+                        {row.inUse ? <Badge tone="success">in use</Badge> : null}
                         {row.faxMode && row.faxMode !== 'voice' ? (
                           <Badge tone="info">{row.faxMode === 'auto' ? 'voice + fax' : 'fax'}</Badge>
                         ) : null}
@@ -630,6 +654,24 @@ function NumberDetail({ id, onClose, onChanged }) {
     }
   };
 
+  /**
+   * Rent is typed in dollars and stored in cents.
+   *
+   * The carrier bills a monthly figure, so that is the number an operator knows;
+   * sending it as typed and rounding once here is what keeps the tie between the
+   * screen and the row the bill is built from.
+   */
+  const saveRent = async (value) => {
+    const dollars = Number(String(value).replace(/[^0-9.]/g, ''));
+    if (!Number.isFinite(dollars) || dollars < 0) {
+      toast.error('Rent needs a dollar amount', 'Use digits only, for example 0.85');
+      return;
+    }
+    const cents = Math.round(dollars * 100);
+    if (cents === data.number.monthlyCostCents) return;
+    await patch({ monthlyCostCents: cents });
+  };
+
   const verify = async () => {
     try {
       await api.post(`/numbers/${id}/verify`, {});
@@ -780,6 +822,18 @@ function NumberDetail({ id, onClose, onChanged }) {
             />
           </div>
 
+          {data.number.provider ? (
+            <div className="grid two" style={{ gap: 12 }}>
+              <Input
+                label={`Rent (${data.number.currency} / month)`}
+                defaultValue={(data.number.monthlyCostCents / 100).toFixed(2)}
+                onBlur={(event) => saveRent(event.target.value)}
+                placeholder="0.85"
+                hint="What the carrier charges for this line. Saving re-prices this month's rent."
+              />
+            </div>
+          ) : null}
+
           <dl className="kv">
             <dt>National</dt>
             <dd className="mono">{data.number.national || '—'}</dd>
@@ -799,11 +853,21 @@ function NumberDetail({ id, onClose, onChanged }) {
               <dd>{money(data.number.monthlyCostCents, data.number.currency)} / month</dd>
               <dt>Held by</dt>
               <dd>
-                {data.number.releasedAt
-                  ? 'nobody — deleted at the carrier'
-                  : data.number.accountId
-                    ? 'a customer'
-                    : 'nobody — in the pool, still rented'}
+                {data.number.releasedAt ? (
+                  'nobody — deleted at the carrier'
+                ) : data.account ? (
+                  <span className="row wrap" style={{ gap: 6 }}>
+                    <span>{data.account.name || data.account.email}</span>
+                    <Badge tone={data.account.kind === 'customer' ? 'info' : 'neutral'}>
+                      {data.account.kind === 'customer' ? 'customer' : 'staff'}
+                    </Badge>
+                    <Link to={`/customers/${data.account.id}`} className="tiny">
+                      View in Customers →
+                    </Link>
+                  </span>
+                ) : (
+                  'nobody — in the pool, still rented'
+                )}
               </dd>
               <dt>Renews</dt>
               <dd>{data.number.nextBillingAt ? relativeTime(data.number.nextBillingAt) : '—'}</dd>
@@ -817,6 +881,18 @@ function NumberDetail({ id, onClose, onChanged }) {
           ) : null}
             <dt>Extension</dt>
             <dd>{data.extension ? `${data.extension.extension} — ${data.extension.name}` : 'not assigned'}</dd>
+            <dt>Used by</dt>
+            <dd>
+              {data.number.voiceAgent ? (
+                <div><Badge tone="info">voice agent</Badge> {data.number.voiceAgent}</div>
+              ) : null}
+              {data.number.interviewAgent ? (
+                <div><Badge tone="info">interview agent</Badge> {data.number.interviewAgent}</div>
+              ) : null}
+              {!data.number.voiceAgent && !data.number.interviewAgent ? (
+                <span className="dim">no voice or interview agent</span>
+              ) : null}
+            </dd>
           </dl>
 
           {data.charges?.length ? (

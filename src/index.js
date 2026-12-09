@@ -4,12 +4,16 @@ import { getDb, db_, newId, now } from './db/index.js';
 import { hashPassword } from './lib/security.js';
 import { logEvent } from './lib/audit.js';
 import { startTelephony } from './telephony/index.js';
+import { ami } from './telephony/ami.js';
 import { startLineEvents } from './routes/softphone.js';
 import { startFax } from './lib/fax.js';
+import { startSms } from './lib/sms.js';
 import { writeConfigs } from './telephony/provision.js';
 import { startReminderSweep } from './lib/reminders.js';
+import { ensureSuspensionAudio } from './lib/suspension.js';
 import { startRentalSweep } from './lib/rentals.js';
 import { startMonthlyInvoicing } from './lib/invoicing.js';
+import { startInterviewGrading } from './lib/interview-grader.js';
 import { applyStagedRestore, startBackupSchedule, setRestoreHandler } from './lib/backup.js';
 import { seedCommerce } from './lib/subscriptions.js';
 import { seedBrand } from './lib/brand.js';
@@ -103,10 +107,32 @@ if (process.argv.includes('--provision-only')) {
 }
 
 startTelephony();
+// The files above were written a moment ago, but the switch reads them when *it*
+// starts. When only this process restarts — the usual deploy, with the engine
+// container left running — Asterisk is still on the previous dialplan, which is
+// why a regenerated call flow used to need a manual `dialplan reload`. Ask it
+// once, as soon as the manager login has been answered, so the files written at
+// this boot are the files the switch is using.
+ami().once('connected', async () => {
+  const [reply] = await ami().reload('dialplan');
+  const detail = (reply?.Output || '').trim().split('\n').filter(Boolean).pop();
+  console.log(`[telephony] dialplan re-read after boot${detail ? `: ${detail}` : ''}`);
+});
 // Fax reception is handed over as a receipt file by the dialplan, so a sweep
 // turns what the switch already received into rows — including anything that
 // arrived while the API was restarting.
 startFax();
+// Texts are handed over the same way a fax is, so the inbox is swept from boot:
+// a text that arrived while the API was restarting is still on the volume.
+startSms();
+// A suspended line answers with this message, so the file has to exist before
+// the first suspension rather than on the day one happens. Spoken once by the
+// platform's own voice; a deployment that cannot speak it says so in the log.
+ensureSuspensionAudio()
+  .then((result) => {
+    if (!result.ok) console.warn(`[billing] suspension message not spoken: ${result.error}`);
+  })
+  .catch((err) => console.warn(`[billing] suspension message failed: ${err.message}`));
 // Line events (a call ringing, a call parked) drive the push that wakes a
 // phone. They are followed from boot because the phone that is not in the
 // console is the one that most needs the call.
@@ -118,6 +144,7 @@ let stopReminders = () => {};
 let stopBackups = () => {};
 let stopRentals = () => {};
 let stopInvoicing = () => {};
+let stopInterviewGrading = () => {};
 
 try {
   await app.listen({ port: config.port, host: config.host });
@@ -133,6 +160,10 @@ try {
   stopInvoicing = startMonthlyInvoicing();
   // Backups too, and for the same reason. The first one waits a full interval.
   stopBackups = startBackupSchedule();
+  // Mock interviews are graded from the switch's own runs. The sweep starts on
+  // its own so a call that ended a minute ago gets a report without anyone
+  // pressing a button — and an incomplete call is graded too.
+  stopInterviewGrading = startInterviewGrading();
   console.log(
     `[telno] ${config.isProd ? 'production' : 'development'} on http://${config.host}:${config.port} ` +
       `(${config.directory.domains.length} directory hosts, telephony ${config.telephony.simulate ? 'simulated' : 'AMI'})`
@@ -151,6 +182,7 @@ const shutdown = async (signal) => {
   stopRentals();
   stopInvoicing();
   stopBackups();
+  stopInterviewGrading();
   try {
     await app.close();
   } catch (err) {

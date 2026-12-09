@@ -2,12 +2,15 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { db_, newId, now } from '../db/index.js';
@@ -67,7 +70,88 @@ function ghostscript() {
   return (probe.stdout || '').trim();
 }
 
-function runGhostscript(input, output) {
+/**
+ * The other direction: res_fax hands back G3/G4 pages as a TIFF, which no
+ * browser can display. tiff2pdf (libtiff-tools) copies the compressed pages
+ * into a PDF without re-encoding them, so the inbox shows the page that
+ * actually arrived. Ghostscript cannot open a TIFF — it only writes them —
+ * which is why this is a separate tool rather than another gs invocation.
+ */
+export function tiffToPdf(input, output) {
+  const result = spawnSync('tiff2pdf', ['-o', output, input], { encoding: 'utf8', timeout: 60_000 });
+  if (result.error) return { ok: false, error: result.error.message };
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      error: (result.stderr || '').split('\n').filter(Boolean).slice(-2).join(' ') || `tiff2pdf exited ${result.status}`,
+    };
+  }
+  return { ok: existsSync(output), error: existsSync(output) ? '' : 'tiff2pdf produced no file' };
+}
+
+/**
+ * Put several PDFs in the order they were given: the workspace sends the cover
+ * page it rendered followed by the attachments it accepted.
+ *
+ * Ghostscript reads a list of PDFs in one invocation and writes their pages in
+ * sequence, which is exactly the concatenation a fax needs; the switch still
+ * gets one document to stage.
+ */
+export function mergePdfs(inputs, output) {
+  if (!Array.isArray(inputs) || !inputs.length) return { ok: false, error: 'nothing to merge' };
+  const result = spawnSync(
+    'gs',
+    ['-q', '-dNOPAUSE', '-dBATCH', '-dSAFER', '-sDEVICE=pdfwrite', '-o', output, ...inputs],
+    { encoding: 'utf8', timeout: 120_000 },
+  );
+  if (result.error) return { ok: false, error: result.error.message };
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      error: (result.stderr || '').split('\n').filter(Boolean).slice(-2).join(' ') || `gs exited ${result.status}`,
+    };
+  }
+  return { ok: existsSync(output), error: existsSync(output) ? '' : 'gs produced no file' };
+}
+
+/**
+ * How a document is rendered before it goes on the wire.
+ *
+ * A fax over T.30 cannot carry 600 dpi: the protocol's finest mode is superfine,
+ * 204 x 391 dpi, and a page rasterised at 600 would be rejected or silently
+ * crammed into the same 1728-pixel row. Superfine is therefore the sharpest a
+ * text page can actually arrive at, and that is what `letter` renders at.
+ * `photo` trades rows for dots — halftoned at standard resolution, which is what
+ * a picture looks like on thermal paper — and `mixed` keeps superfine while
+ * halftoning so a page that is part text and part picture does not turn to mud.
+ */
+export const FAX_PRESETS = {
+  letter: {
+    label: 'Letter · text',
+    resolution: '204x391',
+    dither: '',
+    note: 'Superfine G3 (204x391) — the sharpest text a fax machine accepts.',
+  },
+  photo: {
+    label: 'Photo',
+    resolution: '204x196',
+    dither: '-dDITHERPPI=80',
+    note: 'Standard G3 with halftoning — a photograph on thermal paper.',
+  },
+  mixed: {
+    label: 'Mixed',
+    resolution: '204x391',
+    dither: '-dDITHERPPI=120',
+    note: 'Superfine with halftoning — text stays readable on a page with pictures.',
+  },
+};
+
+/** Anything unrecognised falls back to the text preset rather than failing. */
+export const normalizePreset = (value) =>
+  Object.hasOwn(FAX_PRESETS, String(value || '')) ? String(value) : 'letter';
+
+function runGhostscript(input, output, preset = 'letter') {
+  const chosen = FAX_PRESETS[normalizePreset(preset)];
   const result = spawnSync(
     'gs',
     [
@@ -76,7 +160,8 @@ function runGhostscript(input, output) {
       '-dBATCH',
       '-dSAFER',
       '-sDEVICE=tiffg3',
-      '-r204x196',
+      `-r${chosen.resolution}`,
+      ...(chosen.dither ? [chosen.dither] : []),
       '-dFIXEDMEDIA',
       '-dPDFFitPage',
       '-dAlignToPixels=1',
@@ -145,6 +230,7 @@ function postscriptFor(text, stationId) {
 export function stageDocument(row) {
   const d = ensureFaxDirs();
   const output = stagedPath(row.id);
+  const preset = normalizePreset(row.preset);
   const gsVersion = ghostscript();
 
   if (row.attachment) {
@@ -158,7 +244,7 @@ export function stageDocument(row) {
     if (!gsVersion) {
       return { ok: false, error: 'ghostscript is not installed, so a PDF or image cannot be turned into a fax page' };
     }
-    const converted = runGhostscript(source, output);
+    const converted = runGhostscript(source, output, preset);
     return converted.ok ? { ok: true, path: output, pages: 0 } : converted;
   }
 
@@ -169,7 +255,7 @@ export function stageDocument(row) {
   }
   const psPath = join(d.out, `${row.id}.ps`);
   writeFileSync(psPath, postscriptFor(body, config.fax.stationId), 'utf8');
-  const converted = runGhostscript(psPath, output);
+  const converted = runGhostscript(psPath, output, preset);
   try {
     unlinkSync(psPath);
   } catch {
@@ -273,7 +359,12 @@ export async function sendFax(id, actor = 'api') {
   // leading `+` in the request URI or the From user is enough for some to refuse
   // an otherwise authenticated call.
   const digits = String(row.to_e164 || '').replace(/\D/g, '');
-  const callerId = String(row.from_e164 || digits).replace(/\D/g, '');
+  // The number on the fax has to be one the carrier will accept as this
+  // account's caller ID. `from_e164` is what the console typed — often an
+  // extension, and VoIP.ms answers 503 to a caller ID it cannot verify — so the
+  // trunk's own DID wins, and the console's value is only the fallback when the
+  // trunk names no number.
+  const callerId = String(trunk.from_user || row.from_e164 || digits).replace(/\D/g, '');
   const actionId = `fax-${row.id}`;
   byAction.set(actionId, row.id);
   setStatus(row.id, 'sending');

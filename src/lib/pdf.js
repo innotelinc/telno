@@ -17,15 +17,64 @@ const PAGE = { width: 595.28, height: 841.89, margin: 56 };
 const FONTS = { regular: 'F1', bold: 'F2', mono: 'F3' };
 const SIZES = { title: 20, heading: 13, body: 10.5, fine: 8.5 };
 
+// WinAnsiEncoding draws the punctuation a transcript actually uses, so common
+// typographic characters are written as their code-page byte rather than thrown
+// away. The bytes are above 0x7E, which is why the content stream is latin1.
+const WIN_ANSI = {
+  '\u20AC': '\x80',
+  '\u201A': '\x82',
+  '\u0192': '\x83',
+  '\u201E': '\x84',
+  '\u2026': '\x85',
+  '\u2020': '\x86',
+  '\u2021': '\x87',
+  '\u02C6': '\x88',
+  '\u2030': '\x89',
+  '\u0160': '\x8A',
+  '\u2039': '\x8B',
+  '\u0152': '\x8C',
+  '\u017D': '\x8E',
+  '\u2018': '\x91',
+  '\u2019': '\x92',
+  '\u201C': '\x93',
+  '\u201D': '\x94',
+  '\u2022': '\x95',
+  '\u2013': '\x96',
+  '\u2014': '\x97',
+  '\u02DC': '\x98',
+  '\u2122': '\x99',
+  '\u0161': '\x9A',
+  '\u203A': '\x9B',
+  '\u0153': '\x9C',
+  '\u017E': '\x9E',
+  '\u0178': '\x9F',
+  '\u00B7': '\xB7',
+  // Invisible characters carry no glyph: a no-break space becomes a plain
+  // space, and the zero-width and soft-hyphen characters disappear.
+  '\u00A0': ' ',
+  '\u00AD': '',
+  '\u200B': '',
+  '\u200C': '',
+  '\u200D': '',
+  '\uFEFF': '',
+};
+
 const escape = (text) =>
   String(text)
     // The PDF string syntax has three characters that must be escaped.
     .replace(/\\/g, '\\\\')
     .replace(/\(/g, '\\(')
     .replace(/\)/g, '\\)')
-    // Anything outside WinAnsi cannot be drawn by a base font; a report with a
-    // missing glyph is worse than a report with a plain character in its place.
-    .replace(/[^\x20-\x7E]/g, '?');
+    // A character outside WinAnsi still cannot be drawn by a base font; a
+    // report with a missing glyph is worse than one with a plain character.
+    // Latin-1 letters share their byte value with WinAnsi, so a name like José
+    // is written as itself; the rest is the visible fallback.
+    .replace(/[^\x20-\x7E]/g, (char) => {
+      if (WIN_ANSI[char] !== undefined) return WIN_ANSI[char];
+      const code = char.codePointAt(0);
+      if (code >= 0xa0 && code <= 0xff) return char;
+      return '?';
+    });
 
 /** Rough advance width for the base fonts, enough to wrap a line sensibly. */
 const widthOf = (text, size, mono) => text.length * size * (mono ? 0.6 : 0.5);

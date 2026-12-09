@@ -270,7 +270,7 @@ export default function Settings() {
       else if (name === 'TWILIO_AUTH_TOKEN') setTwilioToken('');
       else if (name === 'TWILIO_FROM') setTwilioFrom('');
       else if (name === 'LLM_API_KEY') setAiKey('');
-      else if (name === 'MAGNATE_WEBHOOK_URL') setMagnateHook('');
+      else if (name === 'MAGNATE_API_URL' || name === 'MAGNATE_WEBHOOK_URL') setMagnateHook('');
       else if (name === 'MAGNATE_API_TOKEN') setMagnateToken('');
       await load();
       toast.success(`${label} stored`, 'Held encrypted in the vault — only the last four characters are shown.');
@@ -1406,36 +1406,40 @@ export default function Settings() {
           </div>
           <div className="stack">
             <Input
-              label="Subscriber system webhook"
+              label="Subscriber system API"
               type="url"
               autoComplete="off"
-              placeholder={secretByName('MAGNATE_WEBHOOK_URL') ? `Stored ${secretByName('MAGNATE_WEBHOOK_URL').hint}` : 'https://…/hooks/telno'}
-              hint="Every plan change is posted here, so the catalog is never retyped by hand."
+              placeholder={secretByName('MAGNATE_API_URL')
+                ? `Stored ${secretByName('MAGNATE_API_URL').hint}`
+                : secretByName('MAGNATE_WEBHOOK_URL')
+                  ? `Stored ${secretByName('MAGNATE_WEBHOOK_URL').hint}`
+                  : 'https://magnate.example.com'}
+              hint="Every plan change is written to its admin catalog, so it is never retyped by hand."
               value={magnateHook}
               onChange={(event) => setMagnateHook(event.target.value)}
             />
             <Input
-              label="Webhook token"
+              label="Admin API key"
               type="password"
               autoComplete="off"
-              placeholder={secretByName('MAGNATE_API_TOKEN') ? `Stored ${secretByName('MAGNATE_API_TOKEN').hint}` : 'bearer token'}
-              hint="Sent as Authorization: Bearer on every push."
+              placeholder={secretByName('MAGNATE_API_TOKEN') ? `Stored ${secretByName('MAGNATE_API_TOKEN').hint}` : 'mag_admin_…'}
+              hint="A standing admin key, sent as Authorization: Bearer on every push."
               value={magnateToken}
               onChange={(event) => setMagnateToken(event.target.value)}
             />
             <div className="row wrap" style={{ gap: 8 }}>
               <Button
                 size="sm"
-                loading={savingSecret === 'MAGNATE_WEBHOOK_URL'}
-                onClick={() => storeSecret('MAGNATE_WEBHOOK_URL', magnateHook, 'subscriber webhook')}
+                loading={savingSecret === 'MAGNATE_API_URL'}
+                onClick={() => storeSecret('MAGNATE_API_URL', magnateHook, 'subscriber catalog API')}
               >
-                Save webhook
+                Save API
               </Button>
               <Button
                 size="sm"
                 variant="ghost"
                 loading={savingSecret === 'MAGNATE_API_TOKEN'}
-                onClick={() => storeSecret('MAGNATE_API_TOKEN', magnateToken, 'webhook token')}
+                onClick={() => storeSecret('MAGNATE_API_TOKEN', magnateToken, 'admin API key')}
               >
                 Save token
               </Button>

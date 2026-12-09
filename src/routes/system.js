@@ -1,6 +1,8 @@
 import { db_, now } from '../db/index.js';
 import { config } from '../config.js';
 import { telephonyStatus, applyConfiguration, previewConfiguration } from '../telephony/index.js';
+import { engineAction, engineStatus } from '../telephony/engine.js';
+import { consoleStatus, runCommand, COMMAND_LIMIT } from '../telephony/console.js';
 import { newApiKey } from '../lib/security.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { recentEvents, logEvent } from '../lib/audit.js';
@@ -21,6 +23,7 @@ import {
   runBackup,
   stageRestore,
 } from '../lib/backup.js';
+import { resetEverything } from '../lib/reset.js';
 import * as v from '../lib/validate.js';
 
 const domainView = (row) => ({
@@ -142,9 +145,82 @@ export default async function systemRoutes(app) {
     return { deleted: true, name, items: listBackups() };
   });
 
+  /**
+   * Wipe the platform back to a clean install.
+   *
+   * Owner-only and gated on a typed confirmation, because there is no undo in
+   * the API: the route takes a backup first, keeps the acting owner and the
+   * vault, and reports exactly what went. Anything less than the word RESET is
+   * refused before a single row is touched.
+   */
+  app.post('/system/reset', { preHandler: app.requireRole('owner') }, async (request) => {
+    const confirm = String(request.body?.confirm || '').trim().toUpperCase();
+    if (confirm !== 'RESET') throw badRequest('Type RESET to confirm the wipe');
+    const result = await resetEverything({
+      by: request.account.email,
+      keepAccountId: request.account.id,
+    });
+    return result;
+  });
+
   app.post('/system/apply', { preHandler: app.requireRole('owner', 'operator') }, async (request) => {
     const result = await applyConfiguration(request.account.email);
     return { ...result, telephony: await telephonyStatus() };
+  });
+
+  /* ----------------------------------------------------------------- engine -- */
+  // The switch's container, and the only three things done to it. A stop ends
+  // every call on the host, so powering the engine is an operator action; being
+  // able to read its state is part of the console.
+
+  app.get('/system/engine', { preHandler: app.authenticate }, async () => engineStatus());
+
+  app.post('/system/engine/:action', { preHandler: app.requireRole('owner', 'operator') }, async (request) => {
+    const action = String(request.params?.action || '').toLowerCase();
+    const subject = config.engine.container;
+    let result;
+    try {
+      result = await engineAction(action);
+    } catch (err) {
+      logEvent({
+        actor: request.account.email,
+        action: 'engine.failed',
+        subject,
+        detail: `${action}: ${err.message}`,
+        ip: request.ip,
+      });
+      throw badRequest(`Could not ${action} the engine: ${err.message}`);
+    }
+    if (!result.ok) throw badRequest(result.error);
+    logEvent({
+      actor: request.account.email,
+      action: 'engine.powered',
+      subject,
+      detail: result.alreadyRunning ? 'start (already running)' : result.alreadyStopped ? 'stop (already stopped)' : action,
+      ip: request.ip,
+    });
+    return result;
+  });
+
+  /* -------------------------------------------------------------- console -- */
+  // Asterisk's own CLI, through the AMI session this platform already holds.
+  // Reading the link is part of the console; typing a command can change the
+  // switch, so it is an operator action and every command is audited.
+
+  app.get('/system/asterisk', { preHandler: app.authenticate }, async () => consoleStatus());
+
+  app.post('/system/asterisk/command', { preHandler: app.requireRole('owner', 'operator') }, async (request) => {
+    const command = v.str(request.body?.command, { name: 'command', max: COMMAND_LIMIT });
+    const result = await runCommand(command);
+    logEvent({
+      actor: request.account.email,
+      action: result.ok ? 'asterisk.command' : 'asterisk.command_failed',
+      subject: command.slice(0, 120),
+      detail: result.ok ? `${result.response} in ${result.ms} ms` : result.error,
+      ip: request.ip,
+    });
+    if (!result.ok) throw badRequest(result.error);
+    return result;
   });
 
   app.get('/system/config-preview', { preHandler: app.authenticate }, async (request) => {

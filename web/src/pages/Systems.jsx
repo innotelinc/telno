@@ -2,9 +2,26 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, relativeTime } from '../api.js';
 import { Badge, Button, Card, Empty, Icon, Input, Loading, Modal, PageHeader, Stat, useToast } from '../ui.jsx';
 
-const STATE_TONE = { up: 'success', auth: 'warning', down: 'danger' };
-const STATE_LABEL = { up: 'Reachable', auth: 'SSO sign-in', down: 'Unreachable' };
-const STATE_DOT = { up: 'live', auth: 'warn', down: 'down' };
+// An SSO gate that answers is a healthy system, not a warning: the console is
+// up and the edge is doing its job. It gets the same green as a direct 200.
+const STATE_TONE = { up: 'success', auth: 'success', down: 'danger' };
+const STATE_LABEL = { up: 'Reachable', auth: 'Behind SSO', down: 'Unreachable' };
+const STATE_DOT = { up: 'live', auth: 'live', down: 'down' };
+
+/**
+ * The consoles that were folded into this platform rather than linked out.
+ * They need no probe and no second sign-in: the page is the product.
+ */
+const PLATFORM_SURFACES = [
+  ['SCIF', '/softphone?scif=1'],
+  ['Interviews', '/interviews'],
+  ['Operations', '/operations'],
+  ['Voice agents', '/voice'],
+  ['Workflows', '/workflows'],
+  ['Fax', '/fax'],
+  ['Health', '/health'],
+  ['OnTrak', '/ontrak'],
+];
 
 /**
  * Redirect targets can be relative (`/auth/login`), so never derive a host by
@@ -136,7 +153,7 @@ export default function Systems() {
     <>
       <PageHeader
         title="Connected systems"
-        subtitle="One front door for the consoles that keep their own admin surface"
+        subtitle="The consoles this platform fronts, and whether they are answering"
         actions={
           <div className="row" style={{ gap: 8 }}>
             <Button icon="refresh" loading={refreshing} onClick={() => load({ refresh: true })}>
@@ -156,7 +173,7 @@ export default function Systems() {
           label="Behind SSO"
           value={loading ? '—' : summary.auth}
           foot="Authentik gateway"
-          tone={summary.auth ? 'var(--warning)' : undefined}
+          tone={summary.auth ? 'var(--success)' : undefined}
         />
         <Stat
           label="Down"
@@ -188,6 +205,29 @@ export default function Systems() {
           </span>
         ) : null}
       </div>
+
+      <Card
+        title="In this platform"
+        subtitle="Absorbed, not linked: these were separate consoles and are pages here now"
+      >
+        <div className="row wrap" style={{ gap: 6 }}>
+          {PLATFORM_SURFACES.map(([label, path]) => (
+            <a key={path} className="badge" style={{ textDecoration: 'none' }} href={path}>
+              {label}
+            </a>
+          ))}
+        </div>
+        <p className="tiny dim" style={{ margin: '8px 0 0' }}>
+          Interview reports came from the Capstone dashboard; operations, voice agents, workflows,
+          fax and health are this platform's own, and SCIF is the secure profile of a Telno line
+          rather than a console of its own — it opens on the same Telno account, and the app signs
+          in through Authentik. Voice agents are described here; the workflows they run, their call
+          runs and model keys are built in the Voice Agent GUI, which is a console of its own and
+          keeps the row below. Asterisk and Cantus are the switch and the voice plane, so they are
+          not duplicated here. Only a product with its own admin surface and a host that answers
+          keeps a row below.
+        </p>
+      </Card>
 
       {loading ? (
         <Card><Loading rows={4} /></Card>
@@ -265,8 +305,9 @@ export default function Systems() {
           ))}
           <p className="tiny dim">
             Probes run server-side every 60 seconds, do not follow redirects and never authenticate: a
-            console that answers with a sign-in redirect is reported as <strong>SSO sign-in</strong>, which
-            is health, not failure. Last check {relativeTime(items.find((item) => item.probe)?.probe?.checkedAt)}.
+            console that answers with a sign-in redirect is reported as <strong>Behind SSO</strong> and shown
+            green, because the gate answered — that is health, not failure. Last check{' '}
+            {relativeTime(items.find((item) => item.probe)?.probe?.checkedAt)}.
           </p>
         </div>
       ) : (

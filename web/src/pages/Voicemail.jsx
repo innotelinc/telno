@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, duration, relativeTime } from '../api.js';
 import { Badge, Button, Card, Empty, Loading, PageHeader, Stat, Switch, useToast } from '../ui.jsx';
 
-export default function Voicemail() {
+export default function Voicemail({ embedded = false }) {
   const toast = useToast();
   const [items, setItems] = useState([]);
   const [summary, setSummary] = useState(null);
@@ -56,6 +56,32 @@ export default function Voicemail() {
     }
   };
 
+  // Playing a message is hearing it. The handset already moves a message to
+  // `Old` when someone listens there; the console has no such signal, so the
+  // play event is the one that exists.
+  const heard = async (message) => {
+    if (message.listened) return;
+    try {
+      const data = await api.patch(`/voicemails/${message.id}`, { listened: true });
+      setItems((list) => list.map((item) => (item.id === message.id ? data.voicemail : item)));
+    } catch {
+      // The audio still plays; only the flag failed to save.
+    }
+  };
+
+  const transcribe = async (message) => {
+    setBusy(`tr-${message.id}`);
+    try {
+      const data = await api.post(`/voicemails/${message.id}/transcribe`, {});
+      setItems((list) => list.map((item) => (item.id === message.id ? data.voicemail : item)));
+      toast.success('Transcript ready', data.voicemail?.transcript ? undefined : 'The model returned no words.');
+    } catch (err) {
+      toast.error('Could not transcribe the message', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const pickAudio = (message) => {
     setUploadFor(message.id);
     fileInput.current?.click();
@@ -80,11 +106,17 @@ export default function Voicemail() {
 
   return (
     <>
-      <PageHeader
-        title="Voicemail"
-        subtitle="Messages recorded by extensions — listen here, transcripts come from the speech pass"
-        actions={<Switch checked={unreadOnly} onChange={setUnreadOnly} label="Unread only" />}
-      />
+      {embedded ? (
+        <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 10 }}>
+          <Switch checked={unreadOnly} onChange={setUnreadOnly} label="Unread only" />
+        </div>
+      ) : (
+        <PageHeader
+          title="Voicemail"
+          subtitle="Messages recorded by extensions — listen here, transcripts come from the speech pass"
+          actions={<Switch checked={unreadOnly} onChange={setUnreadOnly} label="Unread only" />}
+        />
+      )}
 
       <input ref={fileInput} type="file" accept="audio/*" hidden onChange={upload} aria-hidden="true" />
 
@@ -113,7 +145,13 @@ export default function Voicemail() {
             >
               <div className="stack">
                 {message.recording ? (
-                  <audio controls preload="none" src={message.audioUrl} style={{ width: '100%', height: 34 }} />
+                  <audio
+                    controls
+                    preload="none"
+                    src={message.audioUrl}
+                    onPlay={() => heard(message)}
+                    style={{ width: '100%', height: 34 }}
+                  />
                 ) : (
                   <div className="row wrap" style={{ gap: 8 }}>
                     <span className="tiny dim">No audio stored for this message.</span>
@@ -145,9 +183,21 @@ export default function Voicemail() {
                     {message.urgent ? 'Clear urgent' : 'Flag urgent'}
                   </Button>
                   {message.recording ? (
-                    <Button size="sm" variant="ghost" icon="paperclip" onClick={() => pickAudio(message)}>
-                      Replace audio
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon="sparkle"
+                        loading={busy === `tr-${message.id}`}
+                        onClick={() => transcribe(message)}
+                        title="Turn the recording into text"
+                      >
+                        {message.transcript ? 'Transcribe again' : 'Transcribe'}
+                      </Button>
+                      <Button size="sm" variant="ghost" icon="paperclip" onClick={() => pickAudio(message)}>
+                        Replace audio
+                      </Button>
+                    </>
                   ) : null}
                   <Button
                     size="sm"

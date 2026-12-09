@@ -536,7 +536,7 @@ export default async function softphoneRoutes(app) {
       video: !!request.body?.video,
     });
     if (!result.devices) {
-      return { ...result, hint: 'Install the SCIF app on a phone and sign in on this line first' };
+      return { ...result, hint: 'Install the Telno SCIF app on a phone and sign in on this line first' };
     }
     return result;
   });
@@ -641,7 +641,7 @@ export default async function softphoneRoutes(app) {
           socket.send(JSON.stringify({ type: 'pong', at: new Date().toISOString() }));
           break;
         case 'state': {
-          const state = ['idle', 'ringing', 'dialing', 'incall', 'away'].includes(message.state)
+          const state = ['idle', 'ringing', 'dialing', 'incall', 'hold', 'away'].includes(message.state)
             ? message.state
             : operator.state;
           const changed = state !== operator.state;

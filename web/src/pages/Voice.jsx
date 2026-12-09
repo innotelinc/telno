@@ -16,6 +16,11 @@ import {
   useToast,
 } from '../ui.jsx';
 
+// The other half of this page: the workflows a persona runs, with their call
+// runs and model keys, are built in the Voice Agent GUI. Same account, same
+// sign-on — two screens of one product, so the link is part of this page.
+const VOICE_GUI = 'https://agent.telno.services/workflow';
+
 const STATUS_LABEL = { active: 'Active', paused: 'Paused', draft: 'Draft' };
 const STATUS_TONE = { active: 'success', paused: 'warning', draft: 'neutral' };
 
@@ -50,6 +55,12 @@ export default function Voice() {
   // Presets and choices, so a new agent is not five blank fields: a persona, a
   // voice and a language are all picked from real lists.
   const [catalog, setCatalog] = useState({ agents: [], voices: [], languages: [] });
+  const [genOpen, setGenOpen] = useState(false);
+  const [genBusy, setGenBusy] = useState(false);
+  const [genForm, setGenForm] = useState({ type: 'receptionist', business: '', tone: '' });
+  // The GUI's half of the page, read live: the workflows a persona becomes.
+  const [gui, setGui] = useState({ configured: true, items: [], error: '' });
+  const [guiBusy, setGuiBusy] = useState(false);
 
   const load = async () => {
     try {
@@ -63,8 +74,20 @@ export default function Voice() {
     }
   };
 
+  const loadGui = async () => {
+    setGuiBusy(true);
+    try {
+      setGui(await api.get('/voice/workflows'));
+    } catch (err) {
+      setGui({ configured: true, items: [], error: err.message });
+    } finally {
+      setGuiBusy(false);
+    }
+  };
+
   useEffect(() => {
     load();
+    loadGui();
     api
       .get('/presets')
       .then((data) => setCatalog({ agents: data.agents || [], voices: data.voices || [], languages: data.languages || [] }))
@@ -89,6 +112,21 @@ export default function Voice() {
       prompt: preset.prompt,
       recordInbound: !!preset.recordInbound,
     }));
+  };
+
+  const generate = async () => {
+    setGenBusy(true);
+    try {
+      const data = await api.post('/voice/agents/generate', genForm);
+      setGenOpen(false);
+      setGenForm({ type: 'receptionist', business: '', tone: '' });
+      await load();
+      toast.success('Draft generated', `${data.agent.name} is ready to edit, attach a number and activate.`);
+    } catch (err) {
+      toast.error('Could not generate the agent', err.message);
+    } finally {
+      setGenBusy(false);
+    }
   };
 
   const openEditor = (agent) => {
@@ -178,8 +216,16 @@ export default function Voice() {
     <>
       <PageHeader
         title="Voice agents"
-        subtitle="Personas that answer or place calls — edit the script, routing and recording policy"
-        actions={<Button variant="primary" icon="plus" onClick={() => openEditor(null)}>New agent</Button>}
+        subtitle="Personas that answer or place calls — the script and recording policy here, the workflow that runs them in the Voice Agent GUI"
+        actions={
+          <div className="row wrap" style={{ gap: 8 }}>
+            <Button variant="ghost" icon="external" onClick={() => window.open(VOICE_GUI, '_blank', 'noopener')}>
+              Voice Agent GUI
+            </Button>
+            <Button variant="ghost" icon="sparkle" onClick={() => setGenOpen(true)}>Generate</Button>
+            <Button variant="primary" icon="plus" onClick={() => openEditor(null)}>New agent</Button>
+          </div>
+        }
       />
 
       <div className="grid stats">
@@ -188,6 +234,70 @@ export default function Voice() {
         <Stat label="Avg handling" value={summary?.avgHandlingSec ? `${summary.avgHandlingSec}s` : '—'} foot="Answered calls" />
         <Stat label="Recording" value={items.filter((a) => a.recordInbound || a.recordOutbound).length} foot="Agents keeping audio" />
       </div>
+
+      <p className="tiny dim" style={{ margin: 0 }}>
+        One product, two screens: a persona is described here and runs as a workflow in the{' '}
+        <a href={VOICE_GUI} target="_blank" rel="noreferrer">Voice Agent GUI</a> — the builder, call runs and model
+        keys are there, the number, script and recording policy are here.
+      </p>
+
+      {gui.error ? (
+        <Card
+          title="In the Voice Agent GUI"
+          subtitle="The workflows that actually run the conversation"
+          actions={
+            <Button size="sm" variant="ghost" icon="refresh" loading={guiBusy} onClick={loadGui}>
+              Try again
+            </Button>
+          }
+        >
+          <p className="tiny dim" style={{ margin: 0 }}>
+            Could not read them: {gui.error}
+          </p>
+        </Card>
+      ) : gui.items.length ? (
+        <Card
+          title="In the Voice Agent GUI"
+          subtitle={`${gui.items.length} workflow${gui.items.length === 1 ? '' : 's'} · same account, same sign-on`}
+          actions={
+            <Button size="sm" variant="ghost" icon="refresh" loading={guiBusy} onClick={loadGui}>
+              Refresh
+            </Button>
+          }
+        >
+          <div className="stack" style={{ gap: 8 }}>
+            {gui.items.map((workflow) => (
+              <div key={workflow.id} className="row wrap" style={{ gap: 10, justifyContent: 'space-between' }}>
+                <div className="row" style={{ gap: 8 }}>
+                  <a href={`${VOICE_GUI}/${workflow.id}`} target="_blank" rel="noreferrer">
+                    {workflow.name || `Workflow ${workflow.id}`}
+                  </a>
+                  <Badge tone={workflow.status === 'active' ? 'success' : 'neutral'}>{workflow.status}</Badge>
+                </div>
+                <span className="tiny dim">
+                  {workflow.runs.toLocaleString()} run{workflow.runs === 1 ? '' : 's'} ·{' '}
+                  {workflow.createdAt ? `created ${relativeTime(workflow.createdAt)}` : 'no date'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : gui.configured === false ? null : (
+        <Card
+          title="In the Voice Agent GUI"
+          subtitle="No workflows yet"
+          actions={
+            <Button size="sm" variant="ghost" icon="external" onClick={() => window.open(VOICE_GUI, '_blank', 'noopener')}>
+              Open the GUI
+            </Button>
+          }
+        >
+          <p className="tiny dim" style={{ margin: 0 }}>
+            Syncing an interview agent creates one, and the GUI's builder can draw one by hand. It appears here once it
+            exists.
+          </p>
+        </Card>
+      )}
 
       {loading ? (
         <Card><Loading rows={4} /></Card>
@@ -261,6 +371,54 @@ export default function Voice() {
           </Empty>
         </Card>
       )}
+
+      {genOpen ? (
+        <Modal
+          title="Generate a voice agent"
+          subtitle="Pick the job and the business; the draft stays editable"
+          onClose={() => setGenOpen(false)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setGenOpen(false)}>Cancel</Button>
+              <Button variant="primary" icon="sparkle" loading={genBusy} onClick={generate}>
+                Generate draft
+              </Button>
+            </>
+          }
+        >
+          <div className="stack">
+            <Select
+              label="What should the agent do?"
+              value={genForm.type}
+              onChange={(event) => setGenForm({ ...genForm, type: event.target.value })}
+            >
+              <option value="receptionist">Answer and route calls</option>
+              <option value="support">Customer support</option>
+              <option value="sales">Sales and qualification</option>
+              <option value="appointments">Book appointments</option>
+              <option value="afterhours">After-hours message taking</option>
+            </Select>
+            <div className="grid two">
+              <Input
+                label="Business name"
+                value={genForm.business}
+                onChange={(event) => setGenForm({ ...genForm, business: event.target.value })}
+                placeholder="Acme Dental"
+              />
+              <Input
+                label="Tone (optional)"
+                value={genForm.tone}
+                onChange={(event) => setGenForm({ ...genForm, tone: event.target.value })}
+                placeholder="warm and concise"
+              />
+            </div>
+            <p className="tiny dim">
+              The agent is created as a draft with a greeting and script. Attach a number and activate it when the
+              wording is right.
+            </p>
+          </div>
+        </Modal>
+      ) : null}
 
       {editing ? (
         <Modal

@@ -44,7 +44,7 @@ const dateOf = (value) => (value ? new Date(value).toLocaleDateString('en-US', {
  * that was sold, the balance is the sum of unpaid invoices, calls are the switch's
  * own records — so this panel can never disagree with what a customer sees.
  */
-export default function Customers() {
+export default function Customers({ customerId = '' }) {
   const toast = useToast();
   const [tab, setTab] = useState('customers');
   const [overview, setOverview] = useState(null);
@@ -76,6 +76,9 @@ export default function Customers() {
   const [payOpen, setPayOpen] = useState(false);
   const [payment, setPayment] = useState({ invoiceId: '', amount: '', method: 'manual', reference: '', note: '' });
   const [newTicket, setNewTicket] = useState(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [draft, setDraft] = useState({ email: '', name: '', password: '' });
+  const [removeOpen, setRemoveOpen] = useState(false);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -139,6 +142,13 @@ export default function Customers() {
     [toast]
   );
 
+  // Opened from a number's holder ("View in Customers"): the id in the path is
+  // the record to show, so the link lands on that customer instead of on the
+  // top of the list.
+  useEffect(() => {
+    if (customerId) select(customerId);
+  }, [customerId, select]);
+
   const refresh = () => {
     loadOverview();
     loadList();
@@ -184,6 +194,42 @@ export default function Customers() {
       await areload();
     } catch (err) {
       toast.error('Could not save the note', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const createCustomer = async () => {
+    setBusy('create');
+    try {
+      await api.post('/customers', {
+        email: draft.email.trim(),
+        name: draft.name.trim(),
+        password: draft.password,
+      });
+      setCreateOpen(false);
+      setDraft({ email: '', name: '', password: '' });
+      toast.success('Customer created');
+      await areload();
+    } catch (err) {
+      toast.error('Could not create the customer', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const removeCustomer = async () => {
+    if (!selectedId) return;
+    setBusy('remove');
+    try {
+      await api.del(`/crm/customers/${selectedId}`);
+      setRemoveOpen(false);
+      setSelectedId('');
+      setDetail(null);
+      toast.success('Customer removed');
+      await areload();
+    } catch (err) {
+      toast.error('Could not remove the customer', err.message);
     } finally {
       setBusy('');
     }
@@ -315,6 +361,9 @@ export default function Customers() {
             <Button variant="ghost" icon="refresh" onClick={refresh}>
               Refresh
             </Button>
+            <Button variant="ghost" icon="plus" onClick={() => setCreateOpen(true)}>
+              Add customer
+            </Button>
             <Button
               variant="primary"
               icon="plus"
@@ -433,6 +482,7 @@ export default function Customers() {
                             {row.email}
                           </div>
                           <div className="row wrap" style={{ gap: 4, marginTop: 4 }}>
+                            {row.kind === 'staff' ? <Badge tone="neutral">Staff</Badge> : null}
                             {row.openTickets ? <Badge tone="warning">{row.openTickets} ticket{row.openTickets > 1 ? 's' : ''}</Badge> : null}
                             {row.overdueCents ? <Badge tone="danger">Past due</Badge> : null}
                             {row.suspendedAt ? <Badge tone="danger">Suspended</Badge> : null}
@@ -487,6 +537,9 @@ export default function Customers() {
                   </Button>
                   <Button size="sm" variant="ghost" icon="plus" onClick={() => setNewTicket({ subject: '', description: '', category: 'support', priority: 'normal', assignee: '', accountId: customer.id })}>
                     Ticket
+                  </Button>
+                  <Button size="sm" variant="ghost" icon="trash" onClick={() => setRemoveOpen(true)}>
+                    Remove
                   </Button>
                 </>
               ) : null
@@ -1046,6 +1099,72 @@ export default function Customers() {
             </div>
             <Input label="Reference" value={payment.reference} onChange={(event) => setPayment({ ...payment, reference: event.target.value })} placeholder="cheque 1042, wire 88…" />
             <Input label="Note" value={payment.note} onChange={(event) => setPayment({ ...payment, note: event.target.value })} />
+          </div>
+        </Modal>
+      ) : null}
+
+      {createOpen ? (
+        <Modal
+          title="Add customer"
+          subtitle="An account the operator opens by hand: a phone signup, a transfer or a referral"
+          onClose={() => setCreateOpen(false)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setCreateOpen(false)}>Cancel</Button>
+              <Button
+                variant="primary"
+                loading={busy === 'create'}
+                disabled={!draft.email.includes('@') || draft.name.trim().length < 2 || draft.password.length < 10}
+                onClick={createCustomer}
+              >
+                Add customer
+              </Button>
+            </>
+          }
+        >
+          <div className="stack">
+            <Input
+              label="Email"
+              type="email"
+              value={draft.email}
+              onChange={(event) => setDraft({ ...draft, email: event.target.value })}
+              placeholder="name@company.com"
+            />
+            <Input
+              label="Name"
+              value={draft.name}
+              onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+              placeholder="Company or person"
+            />
+            <Input
+              label="Password"
+              type="password"
+              value={draft.password}
+              onChange={(event) => setDraft({ ...draft, password: event.target.value })}
+              hint="At least 10 characters; the customer can change it after signing in."
+            />
+            <div className="tiny dim">The welcome email goes to this address as soon as the account exists.</div>
+          </div>
+        </Modal>
+      ) : null}
+
+      {removeOpen && detail ? (
+        <Modal
+          title={`Remove ${customer?.name || customer?.email || 'this customer'}?`}
+          subtitle="The account, its lines and its subscription are deleted. Numbers return to the estate and billing history stays."
+          onClose={() => setRemoveOpen(false)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setRemoveOpen(false)}>Cancel</Button>
+              <Button variant="danger" loading={busy === 'remove'} onClick={removeCustomer}>
+                Remove customer
+              </Button>
+            </>
+          }
+        >
+          <div className="stack">
+            <div className="tiny dim">{customer?.email}</div>
+            <div className="tiny dim">This cannot be undone from the console.</div>
           </div>
         </Modal>
       ) : null}

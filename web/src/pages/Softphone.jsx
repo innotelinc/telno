@@ -110,6 +110,27 @@ function explain(error, status) {
   return message;
 }
 
+/**
+ * Hold, as the switch understands it.
+ *
+ * A hold is not a mute: the far end has to be told, or the caller keeps hearing
+ * whatever the microphone picks up. Every media section is offered `inactive`,
+ * which both ends agree on — nothing is sent, nothing is received — and Asterisk
+ * reads a remote `inactive` as a hold, so the caller can be given music instead
+ * of the room. The local mute below is still applied, because a re-INVITE takes
+ * a moment and the room should not be audible while it travels.
+ */
+function holdDescription(description) {
+  const lines = String(description?.sdp || '').split('\r\n');
+  let inMedia = false;
+  const out = lines.map((line) => {
+    if (line.startsWith('m=')) inMedia = true;
+    if (inMedia && /^a=(sendrecv|sendonly|recvonly)$/.test(line)) return 'a=inactive';
+    return line;
+  });
+  return { ...description, sdp: out.join('\r\n') };
+}
+
 const fmtDuration = (ms) => {
   const total = Math.max(0, Math.floor(ms / 1000));
   const m = Math.floor(total / 60);
@@ -139,6 +160,10 @@ export default function Softphone() {
   const [dial, setDial] = useState('');
   const [call, setCall] = useState(null);
   const [muted, setMuted] = useState(false);
+  // Held is real state, not a look: it is true only once the switch answered the
+  // re-INVITE that took the call off send/receive.
+  const [held, setHeld] = useState(false);
+  const heldRef = useRef(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [incoming, setIncoming] = useState(false);
@@ -296,7 +321,7 @@ export default function Softphone() {
   useEffect(() => {
     (async () => {
       try {
-        const [statusData, extData] = await Promise.all([
+        const [statusData, extData, meData] = await Promise.all([
           api.get('/softphone/status'),
           // A customer has no reach into the switch inventory, so the console's
           // extension list is not theirs to read; their own lines come from the
@@ -313,16 +338,28 @@ export default function Softphone() {
               })),
             };
           }),
+          // Which of those lines belong to the person signing in.
+          api.get('/me').catch(() => null),
         ]);
         setStatus(statusData);
         const enabled = (extData.items || []).filter((row) => row.enabled !== false);
         setExtensions(enabled);
-        // Keep the remembered extension when it still exists; otherwise fall
-        // back to the first one so the screen is usable on a fresh browser.
+        // Whose extensions those are: for staff the list above is the whole
+        // switch, so its first row is somebody else's desk phone. The account's
+        // own line is the one this browser registers unless one is remembered.
+        const own = new Set((meData?.lines || []).map((line) => String(line.extension)));
         const remembered = readLine().extension;
-        const stillThere = enabled.some((row) => String(row.extension) === String(remembered));
-        if (stillThere) setExtension(String(remembered));
-        else if (enabled[0]) setExtension(String(enabled[0].extension));
+        // The account’s own line wins over a remembered one: the list above is
+        // the whole switch for staff, so a browser that once registered another
+        // desk phone must not keep registering it just because it remembers it.
+        const ownRemembered = enabled.find(
+          (row) => own.has(String(row.extension)) && String(row.extension) === String(remembered),
+        );
+        const pick = ownRemembered
+          || enabled.find((row) => own.has(String(row.extension)))
+          || enabled.find((row) => String(row.extension) === String(remembered))
+          || enabled[0];
+        if (pick) setExtension(String(pick.extension));
       } catch (err) {
         toast.error('Could not load the softphone', err.message);
       }
@@ -449,6 +486,11 @@ export default function Softphone() {
 
   const stopMedia = useCallback(() => {
     releaseWarmMicrophone();
+    // A call that ended is not on hold. Without this the next call would start
+    // with the far end muted and the hold button already pressed.
+    heldRef.current = false;
+    setHeld(false);
+    if (remoteAudioRef.current) remoteAudioRef.current.muted = false;
     // The mask graph must not outlive the call: an AudioContext left open keeps
     // the tab's audio pipeline awake and holds the microphone indicator on.
     const mask = maskRef.current;
@@ -748,7 +790,15 @@ export default function Softphone() {
           },
           onInvite: (invitation) => {
             attach(invitation);
-            setCall({ state: 'ringing', direction: 'inbound', peer: invitation.remoteIdentity?.uri?.user || 'unknown' });
+            // The dialplan asserts the caller's name alongside the number, so a
+            // handoff reads as the reason it was passed over — not as a bare
+            // number the operator has to guess at.
+            setCall({
+              state: 'ringing',
+              direction: 'inbound',
+              peer: invitation.remoteIdentity?.uri?.user || 'unknown',
+              peerName: invitation.remoteIdentity?.displayName || '',
+            });
             setIncoming(true);
             startRingtone();
             sendPresence('ringing', invitation.remoteIdentity?.uri?.user || '');
@@ -821,9 +871,12 @@ export default function Softphone() {
    * does nothing there.
    */
   useEffect(() => {
-    if (!session) return undefined;
+    // Not gated on a live SIP session: a phone that can ring is worth having
+    // even while the line is locked or reconnecting, and a session that comes
+    // and goes would otherwise keep unregistering the handset.
+    if (!extension) return undefined;
     return watchCalls({
-      extension: session.extension.extension,
+      extension,
       onIncoming: (call) => {
         // The switch parks a call it cannot hand to a registered phone, and the
         // push carries the space it is waiting in.
@@ -1101,8 +1154,45 @@ export default function Softphone() {
     const next = !muted;
     pc.getSenders()
       .filter((sender) => sender.track?.kind === 'audio')
-      .forEach((sender) => (sender.track.enabled = !next));
+      // Unmuting while on hold must not put the microphone back into the call:
+      // the hold is what stops it, not the mute switch.
+      .forEach((sender) => (sender.track.enabled = !next && !heldRef.current));
     setMuted(next);
+  };
+
+  /**
+   * Put the call on hold, or take it off.
+   *
+   * The audio stops in both directions first, then the switch is told with a
+   * re-INVITE; if that re-INVITE is refused the audio is put back, because a hold
+   * the far end never learned about would leave the line looking held while the
+   * caller was still hearing the room.
+   */
+  const toggleHold = async () => {
+    const session = sessionRef.current;
+    if (!session || call?.state !== 'incall') return;
+    const next = !heldRef.current;
+    const pc = pcRef.current;
+    const setLocal = (on) => {
+      pc?.getSenders()
+        .filter((sender) => sender.track?.kind === 'audio')
+        .forEach((sender) => (sender.track.enabled = !on && !muted));
+      if (remoteAudioRef.current) remoteAudioRef.current.muted = on;
+    };
+    setLocal(next);
+    // The offer is built from this on the next line, so setting it here is what
+    // makes this particular re-INVITE the hold one.
+    session.sessionDescriptionHandlerModifiersReInvite = next ? [holdDescription] : [];
+    try {
+      await session.invite({ sessionDescriptionHandlerOptions: { iceGatheringTimeout: 1500 } });
+      heldRef.current = next;
+      setHeld(next);
+      sendPresence(next ? 'hold' : 'incall', call?.peer || '');
+    } catch (err) {
+      session.sessionDescriptionHandlerModifiersReInvite = next ? [] : [holdDescription];
+      setLocal(heldRef.current);
+      toast.error(next ? 'Could not hold the call' : 'Could not resume the call', err.message);
+    }
   };
 
   const toggleCamera = async () => {
@@ -1490,7 +1580,7 @@ export default function Softphone() {
                 <div className="panel" style={{ padding: 12, borderColor: 'var(--accent)' }}>
                   <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
                     <div>
-                      <strong>Incoming call</strong>
+                      <strong>{call?.peerName || 'Incoming call'}</strong>
                       <p className="tiny dim">{prettyNumber(call?.peer) || call?.peer}</p>
                     </div>
                     <div className="row" style={{ gap: 6 }}>
@@ -1568,6 +1658,15 @@ export default function Softphone() {
                 <Button variant="ghost" icon={muted ? 'micOff' : 'mic'} onClick={toggleMute} disabled={!inCall}>
                   {muted ? 'Unmute' : 'Mute'}
                 </Button>
+                <Button
+                  variant={held ? 'primary' : 'ghost'}
+                  icon={held ? 'play' : 'pause'}
+                  onClick={toggleHold}
+                  disabled={call?.state !== 'incall'}
+                  title={held ? 'Bring the caller back' : 'Stop both sides of the audio and tell the switch'}
+                >
+                  {held ? 'Resume' : 'Hold'}
+                </Button>
                 <span className="row" style={{ gap: 6, alignItems: 'center' }} title="Call volume">
                   <Icon name="volume" size={14} />
                   <input
@@ -1632,6 +1731,7 @@ export default function Softphone() {
                           : 'Dialing…'}
                     </Badge>
                     {call.direction === 'inbound' ? <Badge tone="info">inbound</Badge> : null}
+                    {held ? <Badge tone="warning">on hold</Badge> : null}
                     {secure ? <Badge tone="success">DTLS-SRTP</Badge> : null}
                     {scif.enabled ? <Badge tone="info">SCIF</Badge> : null}
                     {reconnecting ? <Badge tone="warning" dot="warn">reconnecting</Badge> : null}

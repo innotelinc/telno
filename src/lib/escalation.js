@@ -4,6 +4,8 @@ import { deliverNotice } from './channels.js';
 import { suspensionEmail } from './mail.js';
 import { payUrlForAccount } from './payments.js';
 import { logEvent } from './audit.js';
+import { setIdentityActive } from './authentik.js';
+import { ensureSuspensionAudio } from './suspension.js';
 
 /**
  * Escalation, the step after the reminder ladder.
@@ -211,15 +213,20 @@ async function applySwitch() {
  * (never an owner) and tell the customer. Every step is recorded so
  * reinstatement can undo exactly this and nothing else.
  */
-export async function suspendAccount(account, { at = new Date(), actor = 'system', reason = '' } = {}) {
+export async function suspendAccount(account, { at = new Date(), actor = 'system', reason = '', force = false } = {}) {
   const row = accountRow(account?.email ?? account);
   if (!row) return { action: 'missing', reason: 'unknown-account' };
   if (row.state === 'suspended') return { action: 'none', reason: 'already-suspended', account: accountView(row) };
 
   const balance = owed(row.email);
-  if (balance.cents <= 0) return { action: 'none', reason: 'nothing-owed', account: accountView(row) };
-  // A suspension without a warning is not this system's decision to make.
-  if (!row.final_notice_at) return { action: 'none', reason: 'no-final-notice', account: accountView(row) };
+  // The sweep may only suspend an account it warned, and only one that owes
+  // money. An operator pressing Suspend has made that decision themselves, so
+  // `force` skips both gates — it is the toggle in the admin panel, not the
+  // automation.
+  if (!force) {
+    if (balance.cents <= 0) return { action: 'none', reason: 'nothing-owed', account: accountView(row) };
+    if (!row.final_notice_at) return { action: 'none', reason: 'no-final-notice', account: accountView(row) };
+  }
 
   const extensions = db_.all(
     "SELECT id, extension FROM extensions WHERE lower(email) = ? AND enabled = 1 AND suspended_by_billing = 0",
@@ -243,6 +250,19 @@ export async function suspendAccount(account, { at = new Date(), actor = 'system
     [now(), String(reason || 'past due').slice(0, 200), balance.cents, balance.currency, now(), row.id]
   );
 
+  // Identities live in Authentik, and a suspension that leaves the sign-in
+  // working is not a suspension. Deactivation is reversible, so reinstatement
+  // turns the same user back on rather than creating a second one.
+  const identity = await setIdentityActive(row.email, false);
+  // Speak the message the switch plays before reloading it: the dialplan names
+  // one file, and a reload with no file behind it would answer with silence.
+  // Forced, so a suspension spoken while the speech server was down is replaced
+  // by the AI voice as soon as the server answers again.
+  const audio = await ensureSuspensionAudio({ force: true });
+  if (!audio.ok) {
+    console.error(`[escalation] suspension message not spoken: ${audio.error}`);
+  }
+
   const switched = await applySwitch();
   logEvent({
     actor,
@@ -250,6 +270,8 @@ export async function suspendAccount(account, { at = new Date(), actor = 'system
     subject: row.email,
     detail: `${extensions.length} extension(s) off, ${logins.length} login(s) blocked, ` +
       `${(balance.cents / 100).toFixed(2)} ${balance.currency} owed` +
+      `, authentik ${identity.ok ? (identity.active ? 'active' : 'disabled') : identity.reason}` +
+      `${audio.ok ? '' : ', no suspension message'}` +
       `${switched.reloaded ? ', switch reloaded' : ''}${switched.error ? `, switch: ${switched.error}` : ''}`,
   });
 
@@ -264,6 +286,8 @@ export async function suspendAccount(account, { at = new Date(), actor = 'system
     overdueCents: balance.cents,
     currency: balance.currency,
     noticeSent: notice.delivered,
+    identity,
+    audio: { ok: audio.ok, error: audio.error || '' },
     switch: switched,
     account: billingAccount(row.email),
   };
@@ -339,12 +363,17 @@ export async function reinstateAccount(account, { actor = 'system', reason = 'pa
     [now(), balance.cents, balance.currency, now(), row.id]
   );
 
+  // The identity was switched off by the suspension; put it back before the
+  // switch reload so a reinstated customer can sign in as soon as service is on.
+  const identity = await setIdentityActive(row.email, true);
+
   const switched = await applySwitch();
   logEvent({
     actor,
     action: 'billing.account_reinstated',
     subject: row.email,
-    detail: `${reason}: ${off.length} extension(s) back on, ${blocked.length} login(s) restored` +
+    detail: `${reason}: ${off.length} extension(s) back on, ${blocked.length} login(s) restored, ` +
+      `authentik ${identity.ok ? 'active' : identity.reason}` +
       `${switched.reloaded ? ', switch reloaded' : ''}`,
   });
 
@@ -353,6 +382,7 @@ export async function reinstateAccount(account, { actor = 'system', reason = 'pa
     email: row.email,
     extensionsRestored: off.length,
     loginsRestored: blocked.length,
+    identity,
     switch: switched,
     account: billingAccount(row.email),
   };
@@ -409,6 +439,9 @@ export async function runEscalation({ at = new Date(), actor = 'system' } = {}) 
 
   return { enabled: true, today, suspended, reinstated, retried };
 }
+
+/** A billing row for an account that has never been billed, so it can be toggled. */
+export const ensureBillingAccount = (email, options = {}) => ensureAccount(email, options);
 
 /** Is this billing identity suspended? Used by reminders and by sign-in. */
 export const isSuspended = (email) => accountRow(email)?.state === 'suspended';
