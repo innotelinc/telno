@@ -305,6 +305,10 @@ export function Modal({ title, subtitle, children, footer, onClose, wide, fill }
   closeRef.current = onClose;
 
   useEffect(() => {
+    // A dialog that fills the viewport still sat on a page that scrolled behind
+    // it, so a wheel over the edge moved the document under the report.
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const previous = document.activeElement;
     const node = ref.current;
     // Prefer the first real field over the close button. Once, when the dialog
@@ -312,6 +316,7 @@ export function Modal({ title, subtitle, children, footer, onClose, wide, fill }
     const field = node?.querySelector('input:not([type="hidden"]), select, textarea');
     (field || node?.querySelector('.dialog-foot button, .dialog-body button'))?.focus();
     return () => {
+      document.body.style.overflow = previousOverflow;
       previous?.focus?.();
     };
   }, []);

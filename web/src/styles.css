@@ -2153,7 +2153,7 @@ table.table {
  * the right, side by side so the whole report is one screen. */
 .interview-report {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.75fr) minmax(320px, 1fr);
   gap: 18px;
   height: 100%;
   min-height: 0;
@@ -2172,13 +2172,27 @@ table.table {
   min-height: 0;
   flex: 1;
 }
+/* The replay keeps its own two columns — transcript beside the live analysis
+ * rail — and only grows to the height the pane gives it. Flattening it to a flex
+ * column stacked the stage over its siblings instead of beside the rail. */
 .interview-report .ir-replay .interview-replay {
   flex: 1;
   min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+}
+.interview-report .ir-replay .replay-stage,
+.interview-report .ir-replay .replay-analysis {
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
 }
+.interview-report .ir-replay .replay-analysis {
+  overflow: auto;
+}
 .interview-report .ir-replay .replay-stream {
+  max-height: none;
   flex: 1;
   min-height: 0;
   overflow: auto;
