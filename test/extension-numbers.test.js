@@ -88,6 +88,6 @@ test('dialling the second number from a handset stays on the switch', () => {
 
 test('one prompt then the recording: the switch instructions are skipped', () => {
   const text = dialplan();
-  assert.match(text, /VoiceMail\(\$\{IF\(\$\[\"\$\{TELNO_VMBOX\}\" != \"\"\]\?\$\{TELNO_VMBOX\}:101\)\}@default,us\)/, text);
-  assert.equal(/VoiceMail\([^)]*@default,u\)/.test(text), false, 'no mailbox plays the second prompt');
+  assert.match(text, /VoiceMail\(\$\{IF\(\$\[\"\$\{TELNO_VMBOX\}\" != \"\"\]\?\$\{TELNO_VMBOX\}:101\)\}@\$\{IF\(\$\["\$\{TELNO_VMCTX\}" != ""\]\?\$\{TELNO_VMCTX\}:default\)\},us\)/, text);
+  assert.equal(/@default,u\)/.test(text), false, 'no mailbox plays the second prompt');
 });

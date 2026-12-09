@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import { config } from '../config.js';
 import { db_, newId, now } from '../db/index.js';
@@ -18,6 +19,7 @@ import {
 } from '../lib/interview-report.js';
 import { sendEmail } from '../lib/channels.js';
 import * as v from '../lib/validate.js';
+import { mediaPath, readStream } from '../lib/media.js';
 
 /**
  * Graded mock interviews.
@@ -281,6 +283,26 @@ export default async function interviewsRoutes(app) {
       .header('content-disposition', `inline; filename="${interviewFileName(row)}"`)
       .header('cache-control', 'private, max-age=0')
       .send(interviewPdf(row));
+  });
+
+  /**
+   * The recording this report was graded from, when the platform holds the file
+   * itself (a seeded review, or audio an operator attached to the report). The
+   * file is named after the row, so the console can play it on the same origin
+   * as the page: a cross-origin link on a cookie session is a player that says
+   * "failed to load" instead of the call.
+   */
+  app.get('/interviews/:id/audio', async (request, reply) => {
+    await app.authenticate(request);
+    const row = db_.get('SELECT id FROM interviews WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('No interview report with that id');
+    const file = `interview_${row.id}.wav`;
+    if (!existsSync(mediaPath(file))) throw notFound('This report has no audio on this platform');
+    return reply
+      .header('content-type', 'audio/wav')
+      .header('accept-ranges', 'bytes')
+      .header('cache-control', 'private, max-age=0')
+      .send(readStream(file));
   });
 
   /**

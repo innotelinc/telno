@@ -108,7 +108,7 @@ test('clearing the forward puts the line back on its own devices', async () => {
 
   const block = lineBlock('501');
   assert.ok(!block.includes('Goto(internal,103,1)'), 'no forward is left behind');
-  assert.ok(block.includes('VoiceMail(${IF($["${TELNO_VMBOX}" != ""]?${TELNO_VMBOX}:501)}@default,us)'), 'the line answers again');
+  assert.ok(block.includes('VoiceMail(${IF($["${TELNO_VMBOX}" != ""]?${TELNO_VMBOX}:501)}@${IF($["${TELNO_VMCTX}" != ""]?${TELNO_VMCTX}:default)},us)'), 'the line answers again');
 });
 
 test('the customer activity lists forwarding, voicemail and DND changes on their own lines', async () => {
