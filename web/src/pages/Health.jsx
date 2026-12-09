@@ -17,6 +17,7 @@ export default function Health() {
   const toast = useToast();
   const [data, setData] = useState(null);
   const [engine, setEngine] = useState(null);
+  const [texts, setTexts] = useState(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [powering, setPowering] = useState('');
@@ -25,12 +26,16 @@ export default function Health() {
     try {
       // The switch's own state is a second read: the health summary answers
       // whether AMI is up, this answers whether the container behind it is.
-      const [summary, switchState] = await Promise.all([
+      // Texts are a third: the probes above never touch the message path, and a
+      // text can be dropped by the switch while every call still connects.
+      const [summary, switchState, sms] = await Promise.all([
         api.get('/health/summary'),
         api.get('/system/engine').catch(() => null),
+        api.get('/sms/health').catch(() => null),
       ]);
       setData(summary);
       if (switchState) setEngine(switchState);
+      setTexts(sms);
     } catch (err) {
       toast.error('Could not read platform health', err.message);
     } finally {
@@ -188,6 +193,31 @@ export default function Health() {
           <div className="kv"><span>Channel</span><strong className="mono">{data?.channels?.active || '—'}</strong></div>
           <div className="kv"><span>Available</span><strong className="mono">{data?.channels?.available?.join(', ') || '—'}</strong></div>
           <div className="kv"><span>Dev codes</span><strong className="mono">{data?.channels?.devExposeCodes ? 'exposed' : 'hidden'}</strong></div>
+        </Card>
+        <Card title="Inbound texts" subtitle="What the switch does with an SMS">
+          <div className="kv">
+            <span>Texts</span>
+            <strong>
+              <Badge tone={texts ? (texts.ready ? 'success' : 'danger') : 'neutral'}>
+                {texts ? (texts.ready ? 'ready' : 'not ready') : '—'}
+              </Badge>
+            </strong>
+          </div>
+          <div className="kv"><span>Inbox</span><strong className="mono tiny">{texts?.inbox || '—'}</strong></div>
+          <div className="kv"><span>Sweep</span><strong className="mono">{texts ? `${texts.sweepSeconds}s` : '—'}</strong></div>
+          {(texts?.checks || []).map((check) => (
+            <div className="kv" key={check.key}>
+              <span>{check.label}</span>
+              <strong>
+                <Badge tone={check.ok ? 'success' : 'warning'}>{check.ok ? 'ok' : 'missing'}</Badge>
+              </strong>
+            </div>
+          ))}
+          {texts?.callbackUrl ? (
+            <p className="tiny dim" style={{ marginTop: 8 }}>
+              Carrier callback: <span className="mono">{texts.callbackUrl}</span>
+            </p>
+          ) : null}
         </Card>
       </div>
 
