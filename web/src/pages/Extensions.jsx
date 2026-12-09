@@ -303,6 +303,9 @@ function CreateExtension({ onClose, onSaved, availableNumbers = [], availableAcc
   const [found, setFound] = useState([]);
   const [searching, setSearching] = useState(false);
   const [buying, setBuying] = useState('');
+  // A line answers every number listed here; the primary is what outbound calls present.
+  const [extra, setExtra] = useState([]);
+  const [added, setAdded] = useState('');
 
   const lookup = async () => {
     const q = search.q.trim();
@@ -353,7 +356,7 @@ function CreateExtension({ onClose, onSaved, availableNumbers = [], availableAcc
     setBusy(true);
     setError('');
     try {
-      const result = await api.post('/extensions', form);
+      const result = await api.post('/extensions', { ...form, additionalNumbers: extra });
       toast.success('Extension created', `Assign ${result.extension.extension} to a device`);
       onSaved(result);
       onClose();
@@ -527,6 +530,79 @@ function CreateExtension({ onClose, onSaved, availableNumbers = [], availableAcc
         onChange={(value) => setForm({ ...form, voicemail: value })}
         label="Create a voicemail box"
       />
+      <div className="stack" style={{ gap: 8, marginTop: 14 }}>
+        <span className="tiny dim">Also rings this extension</span>
+        {extra.length ? (
+          <div className="row wrap" style={{ gap: 6 }}>
+            {extra.map((number) => (
+              <span
+                key={number}
+                className="row mono tiny"
+                style={{
+                  gap: 6,
+                  padding: '4px 8px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border)',
+                }}
+              >
+                {number}
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  aria-label={`Stop ringing ${number}`}
+                  title="Remove this number"
+                  onClick={() => setExtra((current) => current.filter((entry) => entry !== number))}
+                >
+                  x
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <span className="tiny dim">No other numbers yet.</span>
+        )}
+        <div className="row" style={{ gap: 8, alignItems: 'flex-end' }}>
+          <Input
+            label="Add a number"
+            value={added}
+            onChange={(event) => setAdded(event.target.value)}
+            placeholder="+1 774 505 7135"
+            className="mono"
+            hint="A second DID that should ring the same line once it is created."
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!added.trim() || added.trim() === form.number || extra.includes(added.trim())}
+            onClick={() => {
+              const next = added.trim();
+              setExtra((current) => (current.includes(next) ? current : [...current, next]));
+              setAdded('');
+            }}
+          >
+            Add
+          </Button>
+        </div>
+        {availableNumbers.filter((item) => item.e164 !== form.number && !extra.includes(item.e164)).length ? (
+          <div className="row wrap" style={{ gap: 6 }}>
+            {availableNumbers
+              .filter((item) => item.e164 !== form.number && !extra.includes(item.e164))
+              .slice(0, 6)
+              .map((item) => (
+                <Button
+                  key={item.id}
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setExtra((current) => [...current, item.e164])}
+                  title={`Ring ${item.display} here`}
+                >
+                  {item.display}
+                </Button>
+              ))}
+          </div>
+        ) : null}
+      </div>
+
       {error ? <p className="tiny" style={{ color: 'var(--danger)' }}>{error}</p> : null}
     </Modal>
   );
