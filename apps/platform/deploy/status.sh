@@ -57,7 +57,13 @@ elif [ -n "$PIN_REV" ] && [ "$(short "$PIN_REV")" != "$MAIN" ]; then
   esac
 fi
 [ "$RUN_IMAGE" = "$PIN" ] || DRIFT+=("running $RUN_IMAGE is not the pin $PIN")
-[ "$HEALTH" = healthy ] || DRIFT+=("telno is $HEALTH")
+# "starting" is what a healthy deploy looks like for its first half-minute.
+# Calling that drift would log a false alarm every single release.
+case "$HEALTH" in
+  healthy) : ;;
+  starting) NOTES+=("telno is starting (normal right after a deploy)") ;;
+  *) DRIFT+=("telno is $HEALTH") ;;
+esac
 [ "$HEAD" = "$MAIN" ] || NOTES+=("mirror HEAD $HEAD is not main $MAIN")
 if [ -z "$ROLLBACK" ]; then
   NOTES+=("no TELNO_ROLLBACK_IMAGE set; prune.sh will keep no explicit rollback")
