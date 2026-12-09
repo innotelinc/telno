@@ -1,0 +1,69 @@
+# promtool test rules rules/tests/telno-release.test.yml
+rule_files:
+  - ../telno-release.yml
+evaluation_interval: 1m
+
+tests:
+  # A drifting tick fires after the 10m hold, not immediately.
+  - interval: 1m
+    input_series:
+      - series: 'telno_release_ok'
+        values: '0x30'
+      - series: 'telno_release_last_run_timestamp_seconds'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TelnoReleaseDrift
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: TelnoReleaseDrift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: telno
+              host: i3
+            exp_annotations:
+              summary: telno production is not what origin/main says it is
+              description: >-
+                The release timer's last verdict found drift (pin not on main, prod
+                behind main, running image not the pin, or unhealthy). Detail is in
+                /opt/telno-deploy/state/drift.log on i3.
+
+  # An aligned tick never fires.
+  - interval: 1m
+    input_series:
+      - series: 'telno_release_ok'
+        values: '1x30'
+      - series: 'telno_release_last_run_timestamp_seconds'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TelnoReleaseDrift
+        exp_alerts: []
+
+  # A timer that stopped recording is caught by the silence rule even though
+  # telno_release_ok still says 1 from its last (good) verdict.
+  - interval: 1m
+    input_series:
+      - series: 'telno_release_ok'
+        values: '1x30'
+      - series: 'telno_release_last_run_timestamp_seconds'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TelnoReleaseSilent
+        exp_alerts: []
+      # time() - 0 first exceeds 1200s at 21m, then the 5m hold must elapse.
+      - eval_time: 27m
+        alertname: TelnoReleaseSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: telno
+              host: i3
+            exp_annotations:
+              summary: the telno release timer has stopped recording verdicts
+              description: >-
+                No verdict in over 20 minutes, though the timer runs every five. Check
+                systemctl status telno-release.timer on i3; a stopped timer cannot
+                deploy anything, and cannot report that either.
