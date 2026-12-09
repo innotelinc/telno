@@ -102,7 +102,7 @@ export default function Health() {
     <>
       <PageHeader
         title="Health"
-        subtitle="Probes this container can observe — database, API, switch, delivery and directory hosts"
+        subtitle="Probes this container can observe — database, API, switch, delivery, speech voices and directory hosts"
         actions={<Button variant="primary" icon="refresh" loading={running} onClick={runChecks}>Run checks</Button>}
       />
 

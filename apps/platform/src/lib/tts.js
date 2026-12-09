@@ -91,6 +91,111 @@ function fromEspeak(text) {
 }
 
 /**
+ * Where the endpoint lists what it can speak: `/v1/models` beside `/v1/audio/speech`.
+ *
+ * TTS_URL is the synthesis route itself, so the listing is derived from it
+ * rather than configured twice; a URL that is not the OpenAI-compatible shape
+ * simply yields no listing and the status says so.
+ */
+const modelsUrl = () => {
+  const url = ttsUrl();
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    const pathname = parsed.pathname.replace(/\/audio\/speech\/?$/, '/models');
+    if (pathname === parsed.pathname) return '';
+    parsed.pathname = pathname;
+    parsed.search = '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * Whether the configured endpoint can actually speak right now.
+ *
+ * A closed port is the easy failure. The one that hides is an endpoint that
+ * answers but has no voices installed — a reinstall starts empty, every
+ * synthesis 404s, and greetings quietly fall back to espeak while every other
+ * check stays green. So this reads the model list and names the model it is
+ * configured to use, which is the same question the first greeting asks.
+ */
+export async function speechStatus() {
+  const url = ttsUrl();
+  if (!url) {
+    return {
+      configured: false,
+      status: 'degraded',
+      latencyMs: 0,
+      detail: 'No speech endpoint configured — greetings use the offline espeak voice',
+    };
+  }
+  const listing = modelsUrl();
+  if (!listing) {
+    return {
+      configured: true,
+      status: 'degraded',
+      latencyMs: 0,
+      detail: 'Speech endpoint is not the OpenAI-compatible shape, so it cannot be listed',
+    };
+  }
+  const started = performance.now();
+  const latency = () => Math.max(1, Math.round(performance.now() - started));
+  try {
+    const response = await fetch(listing, {
+      signal: AbortSignal.timeout(Math.min(config.tts.timeoutMs, 10_000)),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      return {
+        configured: true,
+        status: 'down',
+        latencyMs: latency(),
+        detail: `Speech endpoint answered ${response.status}${detail ? `: ${detail.slice(0, 120)}` : ''}`,
+      };
+    }
+    const body = await response.json().catch(() => ({}));
+    const models = (Array.isArray(body?.data) ? body.data : [])
+      .map((entry) => String(entry?.id || '').trim())
+      .filter(Boolean);
+    const wanted = String(ttsModel() || '');
+    const available = models.some(
+      (id) => id === wanted || id.toLowerCase() === wanted.toLowerCase() || id.endsWith(`/${wanted}`)
+    );
+    if (!models.length) {
+      return {
+        configured: true,
+        status: 'down',
+        latencyMs: latency(),
+        detail: 'Speech endpoint has no models installed — synthesis will fail',
+      };
+    }
+    if (!available) {
+      return {
+        configured: true,
+        status: 'degraded',
+        latencyMs: latency(),
+        detail: `Model ${wanted || '(none)'} is not installed; ${models.length} other voice${models.length === 1 ? '' : 's'} available`,
+      };
+    }
+    return {
+      configured: true,
+      status: 'up',
+      latencyMs: latency(),
+      detail: `${wanted} available, ${models.length} voice${models.length === 1 ? '' : 's'} installed`,
+    };
+  } catch (error) {
+    return {
+      configured: true,
+      status: 'down',
+      latencyMs: latency(),
+      detail: `Speech endpoint unreachable: ${error.message}`,
+    };
+  }
+}
+
+/**
  * Speak one sentence and return 8 kHz mono WAV bytes.
  *
  * The endpoint's failure is not fatal: the offline voice answers instead, and

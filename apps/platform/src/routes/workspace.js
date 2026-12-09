@@ -33,6 +33,7 @@ import { maskPhone, maskText, maskedExtensions, maskedNumberIds } from '../lib/s
 import { removeSpoolMessage } from '../lib/voicemail-sync.js';
 import { mediaPath, MEDIA_TYPES } from '../lib/media.js';
 import { transcribe } from '../lib/ai.js';
+import { speechStatus } from '../lib/tts.js';
 import { FAX_PRESETS, faxStatus, normalizePreset, sendFax, tiffToPdf } from '../lib/fax.js';
 import { presets } from '../lib/presets.js';
 import { dograhConnection, listTools, listWorkflows, syncVoiceAgent } from '../lib/dograh.js';
@@ -2324,6 +2325,7 @@ export default async function workspaceRoutes(app) {
     const switchLatency = Math.max(1, Math.round(performance.now() - switchStart));
     const channels = channelStatus();
     const domains = db_.get('SELECT COUNT(*) AS total, COALESCE(SUM(enabled), 0) AS enabled FROM domains') || { total: 0, enabled: 0 };
+    const speech = await speechStatus();
 
     const probes = [
       {
@@ -2357,6 +2359,13 @@ export default async function workspaceRoutes(app) {
         status: channels.active && channels.active !== 'console' ? 'up' : 'degraded',
         latencyMs: 0,
         detail: `Verification channel: ${channels.active || 'none'} (available: ${channels.available?.join(', ') || 'none'})`,
+      },
+      {
+        target: 'speech',
+        kind: 'speech',
+        status: speech.status,
+        latencyMs: speech.latencyMs || 0,
+        detail: speech.detail,
       },
       {
         target: 'directory hosts',
