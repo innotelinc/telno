@@ -15,7 +15,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -104,6 +104,20 @@ test('the sweep turns a receipt the switch wrote into a row, then removes it', (
   const row = db_.get("SELECT * FROM messages WHERE provider_id = 'sip:sweep-1'");
   assert.equal(row.body, 'swept text');
   assert.equal(row.direction, 'inbound');
+});
+
+test('a receipt stamped a moment ahead of the clock is still ingested', () => {
+  const dir = sms.ensureSmsDirs().inbox;
+  const file = join(dir, 'sweep-future.msg');
+  writeFileSync(file, 'from: 14155550998\nto: +14132642700\ntype: text/plain\nbody:\nahead text\n');
+  // A timestamp that rounds up puts the mtime in the future, so the age is
+  // negative. `minAgeMs: 0` asks for no minimum, and must not read that as
+  // "immature" — the sweep skipped it on CI exactly that way.
+  const ahead = new Date(Date.now() + 5_000);
+  utimesSync(file, ahead, ahead);
+  const result = sms.sweepSmsInbox({ minAgeMs: 0 });
+  assert.ok(result.ingested >= 1);
+  assert.equal(db_.get("SELECT * FROM messages WHERE provider_id = 'sip:sweep-future'").body, 'ahead text');
 });
 
 test('the carrier callback needs the token, and a form is read as a form', async () => {

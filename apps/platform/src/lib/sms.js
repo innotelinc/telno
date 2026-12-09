@@ -153,7 +153,12 @@ export function sweepSmsInbox({ minAgeMs = 2000 } = {}) {
   for (const name of names) {
     const file = join(dir, name);
     try {
-      if (Date.now() - statSync(file).mtimeMs < minAgeMs) continue;
+      // `minAgeMs: 0` means "no minimum age", not "skip anything not yet in the
+      // past": a file written on a filesystem whose timestamps round up has an
+      // mtime a moment ahead of the clock, which is a negative age. Treated as
+      // "younger than nothing" it would be skipped on every sweep.
+      const age = Date.now() - statSync(file).mtimeMs;
+      if (minAgeMs > 0 && age < minAgeMs) continue;
     } catch {
       continue;
     }
