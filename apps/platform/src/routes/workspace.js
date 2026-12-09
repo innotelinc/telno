@@ -2414,7 +2414,8 @@ export default async function workspaceRoutes(app) {
       },
       {
         target: 'speech',
-        kind: 'speech',
+        // The table's kind is a closed list; a speech server is an HTTP API.
+        kind: 'api',
         status: speech.status,
         latencyMs: speech.latencyMs || 0,
         detail: speech.detail,
