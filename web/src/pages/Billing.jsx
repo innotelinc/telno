@@ -1095,6 +1095,9 @@ export default function Billing() {
               { value: 'overdue', label: 'Overdue' },
               { value: 'paid', label: 'Paid' },
               { value: 'draft', label: 'Draft' },
+              // A voided bill is kept as the record of what it said, so it needs
+              // a door: without this tab it could only be found under All.
+              { value: 'void', label: 'Void' },
             ]}
           />
         }
