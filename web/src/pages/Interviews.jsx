@@ -608,9 +608,11 @@ export default function Interviews() {
                 <div className="stack" style={{ gap: 6 }}>
                   {selected.dimensions.map((dim) => (
                     <div key={dim.name} className="row" style={{ gap: 10, alignItems: 'flex-start' }}>
-                      <span style={{ flex: 1, fontSize: '0.8125rem', textTransform: 'capitalize' }}>
-                        {dim.name.replace(/_/g, ' ')}
+                      <span style={{ flex: 1, fontSize: '0.8125rem' }}>
+                        <span style={{ textTransform: 'capitalize' }}>{dim.name.replace(/_/g, ' ')}</span>
                         {dim.evidence ? (
+                          // The quote is the evidence, not a label: title-casing it
+                          // rewrote what the candidate actually said.
                           <span className="tiny dim" style={{ display: 'block' }}>“{dim.evidence}”</span>
                         ) : null}
                       </span>
