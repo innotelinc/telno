@@ -239,7 +239,10 @@ export async function smsStatus() {
     messaging = /res_pjsip_messaging\.so/.test(modules) && /Running/.test(modules);
     moduleDetail = messaging ? 'res_pjsip_messaging is loaded' : 'res_pjsip_messaging is not loaded';
     const dialplan = String((await ami().send('Command', { Command: 'dialplan show sms-in' }))?.Output || '');
-    context = /\[ sms-in \]|\[sms-in\]/.test(dialplan) && !/no existence/i.test(dialplan);
+    // The CLI prints `[ Context 'sms-in' created by 'pbx_config' ]`; the check
+    // used to look for a bare `[sms-in]` and so called a working context missing.
+    context =
+      /\[ Context 'sms-in'|\[ sms-in \]|\[sms-in\]/.test(dialplan) && !/no existence/i.test(dialplan);
     const trunk = db_.get('SELECT name FROM trunks WHERE enabled = 1 ORDER BY name LIMIT 1');
     if (trunk) {
       endpoint = String(

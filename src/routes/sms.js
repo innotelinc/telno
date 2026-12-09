@@ -60,6 +60,15 @@ export default async function smsRoutes(app) {
     );
   });
 
-  /** What the Messages and Health screens can say about this install. */
-  app.get('/sms/health', async () => ({ ...(await smsStatus()), publicUrl: config.publicUrl }));
+  /**
+   * What the Messages and Health screens can say about this install.
+   *
+   * Staff only: the answer carries the callback URL, and that URL carries the
+   * token. Left open, anyone on the internet could read the token and post
+   * texts into the console as if they were the carrier.
+   */
+  app.get('/sms/health', { preHandler: app.requireRole('owner', 'operator') }, async () => ({
+    ...(await smsStatus()),
+    publicUrl: config.publicUrl,
+  }));
 }

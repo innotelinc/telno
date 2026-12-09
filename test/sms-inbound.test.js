@@ -30,6 +30,7 @@ const { generateConfigs } = await import('../src/telephony/provision.js');
 const { putSecret } = await import('../src/lib/vault.js');
 const sms = await import('../src/lib/sms.js');
 const smsRoutes = (await import('../src/routes/sms.js')).default;
+const { unauthorized } = await import('../src/lib/errors.js');
 
 getDb();
 
@@ -108,7 +109,18 @@ test('the sweep turns a receipt the switch wrote into a row, then removes it', (
 test('the carrier callback needs the token, and a form is read as a form', async () => {
   putSecret('SMS_INBOUND_TOKEN', 'test-token-123', 'test');
   const app = Fastify();
+  app.decorateRequest('account', null);
+  // The health read is staff-only: the answer carries the callback URL, and that
+  // carries the token the carrier posts with.
+  app.decorate('requireRole', (...roles) => async (request) => {
+    if (request.headers.authorization !== 'Bearer staff') throw unauthorized();
+    request.account = { email: 'owner@test', role: roles[0] };
+  });
   await app.register(smsRoutes);
+
+  const health = await app.inject({ method: 'GET', url: '/sms/health' });
+  assert.equal(health.statusCode, 401, 'the callback token must not be readable without a session');
+  assert.equal(health.body.includes('test-token-123'), false);
 
   const refused = await app.inject({
     method: 'POST',
