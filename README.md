@@ -73,6 +73,14 @@ engine run with host networking, because SIP and RTP have to keep the host's
 addresses; `apps/platform/docs/` covers the image, volume ownership, first boot
 and rollback. The edge proxy reaches the console on the host's own 8080.
 
+A deploy host builds with `/opt/telno-deploy/release.sh`, which fast-forwards the
+mirror checkout named by `TELNO_SRC` to `origin/main` and then runs that host's
+`build.sh`. The build refuses to pin a commit that `origin/main` does not
+contain, and refuses when the running image holds one, so the code the switch
+starts is always code the repository has — `--allow-unpushed` is the deliberate
+way past for a hotfix that has to run before it is pushed. `TELNO_IMAGE` in
+`/opt/telno-deploy/.env` is what `up -d` starts.
+
 ## Licence
 
 AGPL-3.0-or-later. `LICENSE` is unchanged.
