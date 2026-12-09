@@ -1,0 +1,29 @@
+{
+  "name": "telno-t54w2026",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Telno T54W2026 - console and zero-touch provisioning for the Yealink T54W handset, a product of the Telno estate.",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "start:all": "node scripts/start-all.mjs",
+    "reset:owner": "node scripts/reset-owner-password.mjs",
+    "hub": "node hub/server/index.mjs",
+    "verify:provision": "node scripts/verify-provisioning.mjs",
+    "dev": "node --watch server/index.mjs",
+    "check": "node --check server/index.mjs && node --check scripts/start-all.mjs && node --check scripts/supervisor.mjs && node --check server/phone.mjs && node --check server/provisioning.mjs && node --check server/telno.mjs && node --check server/view.mjs && node --check web/app.js && node --check scripts/reset-owner-password.mjs && node --check scripts/verify-provisioning.mjs && node --check test-support/fake-phone.mjs",
+    "check:ht802": "npm --prefix ht802 run check",
+    "check:dp750": "npm --prefix dp750 run check",
+    "check:hub": "npm --prefix hub run check",
+    "test": "node --test",
+    "test:t54w": "node --test test/view.test.mjs test/provisioning.test.mjs test/phone.test.mjs test/server.test.mjs",
+    "test:ht802": "npm --prefix ht802 test",
+    "test:dp750": "npm --prefix dp750 test",
+    "test:hub": "npm --prefix hub test",
+    "verify": "npm run check && npm run check:ht802 && npm run check:dp750 && npm run check:hub && npm test"
+  }
+}

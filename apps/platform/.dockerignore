@@ -1,0 +1,12 @@
+# The build context is the checkout, not the machine it runs on.
+node_modules
+web/node_modules
+web/dist
+data
+.git
+.github
+docs
+native
+test
+*.log
+.tmp

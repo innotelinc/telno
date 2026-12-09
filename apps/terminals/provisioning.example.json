@@ -1,0 +1,20 @@
+{
+  "_comment": "Lines the T54W2026 provisioning template writes. Copy to provisioning.json (gitignored) and fill in the SIP secrets. Accounts map to the phone's account.1..16 slots.",
+  "device": {
+    "name": "Reception T54W"
+  },
+  "accounts": [
+    {
+      "account": 1,
+      "label": "Reception",
+      "displayName": "Reception",
+      "extension": "100",
+      "authName": "100",
+      "password": "",
+      "registrar": "telno.example",
+      "port": 5060,
+      "transport": "udp",
+      "codecs": ["PCMU", "PCMA", "G722", "opus"]
+    }
+  ]
+}

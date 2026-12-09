@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Telno — one console</title>
+    <meta name="description" content="The estate, the platform, the directory and CHRIST, behind one local URL." />
+    <style>
+      :root {
+        --bg: #08080d;
+        --panel: #111119;
+        --line: #23232f;
+        --ink: #e9e9f2;
+        --muted: #8b8ba3;
+        --accent: #7c5cff;
+        --ok: #3ddc97;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; height: 100vh; display: flex; flex-direction: column;
+        background: var(--bg); color: var(--ink);
+        font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      header {
+        display: flex; align-items: center; gap: 18px; padding: 10px 16px;
+        border-bottom: 1px solid var(--line); background: var(--panel);
+      }
+      .brand { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+      .brand b { font-weight: 650; letter-spacing: .2px; }
+      .brand span { color: var(--muted); font-size: 12px; }
+      nav { display: flex; gap: 4px; flex-wrap: wrap; }
+      button[data-app] {
+        background: transparent; color: var(--muted); border: 1px solid transparent;
+        border-radius: 8px; padding: 7px 14px; font: inherit; cursor: pointer;
+      }
+      button[data-app]:hover { color: var(--ink); border-color: var(--line); }
+      button[data-app][aria-selected="true"] {
+        color: var(--ink); background: #1b1b26; border-color: #2e2e3d;
+        box-shadow: inset 0 -2px 0 var(--accent);
+      }
+      .spacer { flex: 1; }
+      a.direct {
+        color: var(--muted); font-size: 12px; text-decoration: none;
+        border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
+      }
+      a.direct:hover { color: var(--ink); }
+      main { position: relative; flex: 1; min-height: 0; }
+      iframe {
+        position: absolute; inset: 0; width: 100%; height: 100%;
+        border: 0; background: #fff; display: none;
+      }
+      iframe[data-active="true"] { display: block; }
+      .placeholder {
+        position: absolute; inset: 0; display: grid; place-content: center; gap: 8px;
+        text-align: center; color: var(--muted);
+      }
+      .placeholder b { color: var(--ink); font-weight: 600; }
+      .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 7px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><b>Telno</b><span>one console</span></div>
+      <nav id="tabs" role="tablist" aria-label="Apps"></nav>
+      <div class="spacer"></div>
+      <a class="direct" id="direct" href="#" target="_blank" rel="noopener">open this one directly ↗</a>
+    </header>
+
+    <main id="panes">
+      <div class="placeholder" id="placeholder">
+        <b>Pick one of the five</b>
+        <span><span class="dot"></span>each is proxied from the machine it really runs on</span>
+      </div>
+    </main>
+
+    <script>
+      const APPS = __APPS__;
+      const tabs = document.getElementById('tabs');
+      const panes = document.getElementById('panes');
+      const direct = document.getElementById('direct');
+      const placeholder = document.getElementById('placeholder');
+
+      // A panel has its own public name when the console is served over HTTPS
+      // (PORTAL_PANEL_DOMAIN); on the LAN it is addressed by the host the page was
+      // opened with, so http://<this-host>:<port> keeps working there.
+      const host = location.hostname;
+      const urlFor = (app) => app.url || `http://${host}:${app.port}/`;
+      const frames = new Map();
+
+      const frameFor = (app) => {
+        if (frames.has(app.id)) return frames.get(app.id);
+        const frame = document.createElement('iframe');
+        frame.src = urlFor(app);
+        frame.title = app.label;
+        frame.dataset.app = app.id;
+        panes.append(frame);
+        frames.set(app.id, frame);
+        return frame;
+      };
+
+      const show = (app) => {
+        if (app.external) {
+          // No panel name exists to frame this one through, so it opens as itself.
+          window.open(app.url, '_blank', 'noopener');
+          return;
+        }
+        for (const button of tabs.querySelectorAll('button')) {
+          button.setAttribute('aria-selected', String(button.dataset.app === app.id));
+        }
+        for (const frame of frames.values()) frame.dataset.active = 'false';
+        frameFor(app).dataset.active = 'true';
+        placeholder.style.display = 'none';
+        direct.href = urlFor(app);
+        direct.textContent = `${app.label} directly ↗`;
+        history.replaceState(null, '', `#${app.id}`);
+      };
+
+      for (const app of APPS) {
+        const button = document.createElement('button');
+        button.dataset.app = app.id;
+        button.type = 'button';
+        button.setAttribute('role', 'tab');
+        button.setAttribute('aria-selected', 'false');
+        button.textContent = app.external ? `${app.label} ↗` : app.label;
+        button.title = app.external ? `${app.url} (opens in a new tab)` : app.url || '';
+        button.addEventListener('click', () => show(app));
+        tabs.append(button);
+      }
+
+      const start = APPS.find((app) => !app.external && `#${app.id}` === location.hash)
+        || APPS.find((app) => !app.external);
+      show(start);
+    </script>
+  </body>
+</html>

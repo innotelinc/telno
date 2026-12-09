@@ -1,0 +1,18 @@
+{
+  "name": "telno-terminals",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Telno terminals - one landing page for every console in the family, with live status.",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "dev": "node --watch server/index.mjs",
+    "check": "node --check server/index.mjs && node --check server/config.mjs && node --check server/status.mjs && node --check server/estate.mjs && node --check web/app.js",
+    "test": "node --test",
+    "verify": "npm run check && npm test"
+  }
+}

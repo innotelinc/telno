@@ -1,0 +1,29 @@
+/**
+ * Telno T54W2026 — product layer only.
+ *
+ * Everything visual comes from /ui/console.css, the design system both products
+ * share. What belongs here is what is true of this console alone: the handset's
+ * wider contact column, and the fact that a desk phone dialler is the one screen
+ * an operator uses with one hand, so its keys are a touch taller than the
+ * adapter console's (which has none).
+ */
+
+.grid.dial {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+}
+
+@media (max-width: 1000px) {
+  .grid.dial {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.keypad .key {
+  padding: 13px 0;
+}
+
+/* The contact list on Dial can run long without pushing the keypad off-screen. */
+.grid.dial .list {
+  max-height: 520px;
+  overflow: auto;
+}

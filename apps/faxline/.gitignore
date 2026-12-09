@@ -1,0 +1,8 @@
+node_modules/
+data/
+.server.log
+.server.pid
+.ref.css
+.freebuff/
+.rea-tmp/
+.copilotkit/local.json

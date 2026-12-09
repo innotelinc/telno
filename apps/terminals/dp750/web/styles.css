@@ -1,0 +1,46 @@
+/**
+ * Telno DP7502026 — product layer only.
+ *
+ * The shell, cards, tables and controls come from /ui/console.css, which this
+ * product serves from the same file as the T54W and HT802 consoles. What is
+ * left here is specific to a DECT base: account cards that read as a pair, and
+ * the parameter table kept inside a disclosure instead of on the landing screen.
+ */
+
+/* Two accounts read as a pair, so they keep equal height even when one carries
+   more fields than the other. */
+.grid.cols-2 > .account-card {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The evidence table sits inside a disclosure; it should stay compact. */
+.account-card details > .scroll {
+  max-height: 320px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.account-card details table th {
+  background: var(--surface);
+}
+
+/* A generated XML file is wide; keep it readable rather than wrapping tags. */
+#xml-preview {
+  max-height: 520px;
+}
+
+/* ── editing a name or a caller ID ─────────────────────────────────────── */
+
+.account-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 0;
+}
+
+/* `.field` and its label live in /ui/console.css, shared by all three consoles. */
+.account-edit .row-actions {
+  display: flex;
+  gap: 8px;
+}

@@ -1,87 +1,202 @@
+# The whole Telno voice estate in one file.
+#
+#   docker compose up -d
+#
+# Host networking is deliberate for the platform, the engine and coturn: the
+# switch's SIP transport is generated as bind=0.0.0.0:5060, its RTP range as
+# 10000-10100, AMI as 5038, and the relay puts the host's own addresses in its
+# candidates — Docker's NAT would rewrite or hide every one of them. That also
+# means this file runs only when Telno is the single switch on the host.
+#
+# The platform and the engine share one image: TELNO_ROLE=app is the control
+# plane, TELNO_ROLE=engine is Asterisk alone, so the console can restart the
+# switch without taking the API and the directory down with it.
+
 name: telno
 
-# One definition for both kinds of host.
-#
-# The container is the same either way — image, environment, data volume — so
-# everything it has in common lives in the two anchors below and the services
-# differ only in how they reach the network:
-#
-#   telno          host networking, and what `docker compose up` starts. Device
-#                  provisioning and cantus voice see the real source address;
-#                  a published port would replace it with the userland proxy's.
-#   telno-desktop  published port, behind the `desktop` profile. Docker Desktop
-#                  runs the engine in a VM, so `network_mode: host` binds inside
-#                  that VM: the container reports healthy and nothing answers at
-#                  127.0.0.1 on the machine that started it.
-#
-# deploy/install.sh picks one. Keeping them in one file is the point: a compose
-# variant in a second file drifts the moment either is edited.
-
-x-telno: &telno
-  build:
-    context: .
-    # Point this at a mirror when Docker Hub is unreachable:
-    #   NODE_IMAGE=mirror.gcr.io/library/node:24-bookworm-slim docker compose build
-    args:
-      NODE_IMAGE: ${NODE_IMAGE:-node:24-bookworm-slim}
-  image: telno:latest
-  restart: unless-stopped
-
-  # A readable hostname on purpose: SIP parsers read a digit-leading host as a
-  # broken IPv4 address. Devices address this node by name.
-  hostname: ${TELNO_HOSTNAME:-telno}
-
-  volumes:
-    # The data volume the previous deployment created, reused rather than
-    # renamed: the legacy database, faxes and recordings live on it.
-    - telno-data:/data
-
-x-telno-env: &telno-env
-  HOST: 0.0.0.0
-  # A new schema beside the legacy database, which stays untouched: the
-  # Asterisk-era telno.db is a different shape and is kept for reference.
-  TELNO_DB: /data/control-plane.db
-  TELNO_CANTUS_DIR: /app/vendor/cantus
-  TELNO_ADMIN_USER: ${TELNO_ADMIN_USER:-admin}
-  # Empty on purpose in the shipped .env: first boot generates one and prints it
-  # once, which is better than every install sharing a known password.
-  TELNO_ADMIN_PASSWORD: ${TELNO_ADMIN_PASSWORD:-}
-  TELNO_TRUSTED_NETWORKS: ${TELNO_TRUSTED_NETWORKS:-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
-  # Analog adaptors are read through their own web console; the password is
-  # used to open a session and is never returned by an endpoint.
-  TELNO_ATA_USER: ${TELNO_ATA_USER:-admin}
-  TELNO_ATA_PASSWORD: ${TELNO_ATA_PASSWORD:-}
-  TELNO_VOICE_NODE: ${TELNO_VOICE_NODE:-}
-  TELNO_VOICE_PORT: ${TELNO_VOICE_PORT:-7443}
-  TELNO_VOICE_RELAY: ${TELNO_VOICE_RELAY:-}
-  # The deployment cap: this box has run out of memory before, and the control
-  # plane is a few hundred MB even under load.
-  NODE_OPTIONS: --max-old-space-size=256
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
 
 services:
   telno:
-    <<: *telno
-    # Named per service: compose refuses one container name on two services,
-    # and only one of these ever runs on a host.
+    image: ${TELNO_IMAGE:-telno:local}
     container_name: telno
+    restart: unless-stopped
+    init: true
+    hostname: ${TELNO_HOSTNAME:-telno}
+    network_mode: host
+    env_file:
+      # Optional so a fresh checkout can run `docker compose config` before the
+      # first `cp .env.example .env`.
+      - path: .env
+        required: false
+    environment:
+      TZ: ${TZ:-America/New_York}
+      PORT: ${TELNO_PORT:-8080}
+      HOST: 0.0.0.0
+      NODE_ENV: production
+      DATA_DIR: /data
+      ASTERISK_CONFIG_DIR: /etc/asterisk
+      LOG_LEVEL: ${LOG_LEVEL:-warn}
+      SESSION_SECRET: ${SESSION_SECRET}
+      TELNO_ROLE: app
+      # The switch this console reports and powers. The engine is a sibling
+      # container, so Start/Stop/Restart go through the Docker socket below.
+      ENGINE_CONTAINER: ${ENGINE_CONTAINER:-telno-engine}
+    group_add:
+      # The platform runs as an unprivileged user; the socket is root:docker.
+      - "${DOCKER_GID:-107}"
+    volumes:
+      - telno-data:/data
+      - telno-asterisk:/etc/asterisk
+      - telno-spool:/var/spool/asterisk
+      - /var/run/docker.sock:/var/run/docker.sock
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${TELNO_PORT:-8080}/api/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    deploy:
+      resources:
+        limits: { memory: 512M }
+        reservations: { memory: 128M }
+    <<: *logging
+
+  telno-engine:
+    image: ${TELNO_IMAGE:-telno:local}
+    container_name: telno-engine
+    restart: unless-stopped
+    hostname: telno-engine
+    init: true
     network_mode: host
     environment:
-      <<: *telno-env
-      PORT: ${TELNO_PORT:-8080}
+      TZ: ${TZ:-America/New_York}
+      TELNO_ROLE: engine
+      ASTERISK_CONFIG_DIR: /etc/asterisk
+      LOG_LEVEL: ${LOG_LEVEL:-warn}
+    volumes:
+      - telno-asterisk:/etc/asterisk
+      - telno-spool:/var/spool/asterisk
+      - /srv/pbx-moh:/var/lib/asterisk/moh:ro
+      - telno-data:/data
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "asterisk -rx 'core show uptime' >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits: { memory: 512M }
+        reservations: { memory: 128M }
+    <<: *logging
 
-  telno-desktop:
-    <<: *telno
-    container_name: telno-desktop
-    profiles: ['desktop']
-    ports:
-      # Published on the port the stack expects; inside the container it is
-      # always 8080, because the mapping is what carries the number.
-      - '${TELNO_PORT:-8080}:8080'
+  # TURN relay for clients behind a symmetric NAT.
+  #
+  # The secret stays out of this file: ${TURN_CONFIG_FILE} holds
+  # static-auth-secret=<the same TURN_SECRET> and is mounted read-only, mode
+  # 0440 so the image's nobody user can read it. A 0600 file is unreadable to
+  # coturn, which then silently falls back to its own defaults — no realm, no
+  # auth, every interface: an open relay that accepts any credential.
+  coturn-check:
+    image: coturn/coturn:4.6.2-alpine
+    container_name: coturn-check
+    restart: "no"
+    network_mode: none
+    entrypoint: ['/bin/sh', '/opt/coturn/check.sh']
     environment:
-      <<: *telno-env
-      PORT: 8080
+      TZ: ${TZ:-America/New_York}
+      TURN_SECRET: ${TURN_SECRET:-}
+    volumes:
+      - ${TURN_CONFIG_FILE:-./deploy/coturn/turnserver.conf}:/etc/coturn/turnserver.conf:ro
+      - ./deploy/coturn/check.sh:/opt/coturn/check.sh:ro
+      - /etc/localtime:/etc/localtime:ro
+    <<: *logging
+
+  coturn:
+    image: coturn/coturn:4.6.2-alpine
+    container_name: coturn
+    depends_on:
+      coturn-check:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ${TURN_CONFIG_FILE:-./deploy/coturn/turnserver.conf}:/etc/coturn/turnserver.conf:ro
+      - /etc/localtime:/etc/localtime:ro
+    command: ['-c', '/etc/coturn/turnserver.conf']
+    environment:
+      TZ: ${TZ:-America/New_York}
+    <<: *logging
+
+  # There is one console: this service. The standalone asterisk-console that
+  # used to sit here reported and powered the same engine from a second UI, so
+  # the Switch card on Health absorbed its controls and it was retired.
+
+  # The terminal consoles and zero-touch provisioning.
+  telno-terminals:
+    build:
+      context: ./apps/terminals
+    image: ${TERMINALS_IMAGE:-telno-terminals:local}
+    container_name: telno-terminals
+    restart: unless-stopped
+    ports:
+      - "8900:8900"
+      - "8787:8787"
+      - "8909:8909"
+      - "8899:8899"
+      - "8898:8898"
+    environment:
+      TZ: ${TZ:-America/New_York}
+      TELNO_STATE_DIR: /app/.state
+    volumes:
+      - terminals-state:/app/.state
+    <<: *logging
+
+  # Faxline moved to Coolify (apps/faxline/docs/coolify-migration.md): the
+  # application builds from this directory there and owns the 9010 listener, so
+  # a compose copy here would only fight it for the port.
+
+  # One front door: platform, console, directory, estate and CHRIST behind one
+  # local URL, with WebSocket upgrades forwarded so the softphone's SIP relay
+  # survives the hop.
+  telno-portal:
+    build:
+      context: ./apps/portal
+    image: ${PORTAL_IMAGE:-telno-portal:local}
+    container_name: telno-portal
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+      - "9101:9101"
+      - "9102:9102"
+      - "9103:9103"
+      - "9104:9104"
+      - "9105:9105"
+    environment:
+      TZ: ${TZ:-America/New_York}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    <<: *logging
+
+  # CHRIST is kept in apps/christ as source. Its compose.yml builds from
+  # ../apps/* in the jesus tree, so it cannot build from this one; run it from
+  # there when you want the AI voice plane.
 
 volumes:
+  # Adopted, not created: the volume already holds the database, faxes and
+  # recordings, and declaring it external keeps compose from prefixing or
+  # recreating it.
   telno-data:
     external: true
     name: telno_telno-data
+  telno-asterisk:
+    external: true
+    name: telno_telno-asterisk
+  telno-spool:
+  terminals-state:

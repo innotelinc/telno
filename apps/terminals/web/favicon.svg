@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Telno">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#827bff" />
+      <stop offset="1" stop-color="#4a42d6" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#g)" />
+  <path d="M22 17c-2.2 0-4 1.8-4 4 0 13.3 10.7 24 24 24 2.2 0 4-1.8 4-4v-5.2c0-1.7-1.2-3.2-2.9-3.6l-4.6-1.1c-1.5-.4-3 .2-3.9 1.4l-.9 1.2c-4-2.1-7.2-5.3-9.3-9.3l1.2-.9c1.2-.9 1.8-2.4 1.4-3.9l-1.1-4.6C26.5 18.2 25 17 23.3 17H22z" fill="#fff" opacity="0.95" />
+</svg>

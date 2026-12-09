@@ -1,0 +1,16 @@
+.git
+.gitignore
+node_modules
+
+# Secrets: mounted at run time, never baked into an image layer. The nested form
+# matters: a root `.env` pattern does not cover `dp750/.env`, and a local build
+# would have carried that file into the image even though git never tracks it.
+.env
+**/.env
+dp750/accounts.json
+**/accounts.json
+provisioning.json
+
+# Local noise.
+*.log
+.tmp-*

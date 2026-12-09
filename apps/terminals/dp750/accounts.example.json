@@ -1,0 +1,23 @@
+{
+  "$comment": "The account plan for one base. Copy to accounts.json (gitignored) and put the real SIP secrets in. Accounts 1 and 2 are the slots this console can address on this firmware; an entry for account 3 is refused rather than guessed.",
+  "accounts": [
+    {
+      "account": 1,
+      "label": "Front desk",
+      "user": "201",
+      "authId": "201",
+      "password": "change-me",
+      "server": "192.168.1.30",
+      "proxy": "192.168.1.30"
+    },
+    {
+      "account": 2,
+      "label": "Store room",
+      "user": "202",
+      "authId": "202",
+      "password": "change-me",
+      "server": "192.168.1.30",
+      "proxy": "192.168.1.30"
+    }
+  ]
+}

@@ -1,24 +1,26 @@
 {
-  "name": "telno-platform",
+  "name": "telno",
+  "version": "1.0.0",
   "private": true,
-  "version": "2026.1.0",
-  "description": "Telno T750 / HT802 platform: control plane, provisioning and cantus voice control.",
-  "type": "module",
-  "workspaces": [
-    "apps/*",
-    "packages/*"
-  ],
-  "engines": {
-    "node": ">=22.5"
-  },
+  "description": "The whole Telno voice estate in one tree: the platform and its console, the Asterisk engine it drives, terminal provisioning, Faxline, the portal, TURN and CHRIST.",
+  "license": "AGPL-3.0-or-later",
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "dev:server": "npm run dev --workspace @telno/server",
-    "dev:console": "npm run dev --workspace @telno/console",
-    "build": "npm run build --workspace @telno/console && npm run build --workspace @telno/server",
-    "start": "npm run start --workspace @telno/server",
-    "proxy": "node scripts/proxy.mjs",
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspace @telno/server"
+    "build": "npm --prefix apps/platform run build",
+    "start": "npm --prefix apps/platform start",
+    "test": "npm run test:platform && npm run test:faxline && npm run test:christ",
+    "test:platform": "npm --prefix apps/platform test",
+    "test:faxline": "npm --prefix apps/faxline test",
+    "test:christ": "npm --prefix apps/christ test",
+    "test:terminals": "npm --prefix apps/terminals test",
+    "check:all": "npm --prefix apps/platform run check:node",
+    "image": "./build.sh",
+    "ui:install": "playwright install chromium",
+    "ui:check": "node tools/ui-check.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  },
+  "engines": {
+    "node": ">=24.0.0"
   }
 }

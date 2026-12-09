@@ -1,0 +1,15 @@
+{
+  "name": "ontrak-continuum",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ontrak Continuum - a retention-first evidence and operations prototype for the next Ontrak.",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.js"
+  }
+}

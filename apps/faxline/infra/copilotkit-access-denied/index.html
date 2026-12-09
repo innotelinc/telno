@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="darkreader-lock">
+<title>No access · CopilotKit</title>
+<style>
+  @font-face { font-family:"Plus Jakarta Sans"; font-style:normal; font-weight:400; font-display:swap; src:url(jakarta-400.woff2) format("woff2"); }
+  @font-face { font-family:"Plus Jakarta Sans"; font-style:normal; font-weight:500; font-display:swap; src:url(jakarta-500.woff2) format("woff2"); }
+  @font-face { font-family:"Plus Jakarta Sans"; font-style:normal; font-weight:600; font-display:swap; src:url(jakarta-600.woff2) format("woff2"); }
+
+  :root {
+    color-scheme: dark;
+    --background: oklch(0.205 0.014 285);
+    --card: oklch(0.238 0.014 285);
+    --foreground: oklch(0.91 0.007 285);
+    --muted-foreground: oklch(0.68 0.015 290);
+    --border: oklch(0.30 0.014 285);
+    --primary: #5966c8;
+    --primary-foreground: #fff;
+    --ring: #5966c8;
+    --radius: 0.5rem;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; display: grid; place-items: center; padding: 32px;
+    background: var(--background); color: var(--foreground);
+    font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 16px; line-height: 1.55; -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none;
+    background:
+      radial-gradient(60ch 40ch at 50% -10%, color-mix(in oklab, var(--primary) 22%, transparent), transparent 70%);
+  }
+  .card {
+    position: relative; width: 100%; max-width: 30rem;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + 4px); padding: 40px 36px 32px;
+    box-shadow: 0 24px 60px -20px rgb(0 0 0 / .55), 0 2px 8px rgb(0 0 0 / .25);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
+  .brand img { width: 34px; height: 36px; display: block; }
+  .brand span { font-weight: 600; font-size: 1rem; letter-spacing: -0.01em; }
+  h1 { margin: 0 0 12px; font-size: 1.375rem; line-height: 1.3; font-weight: 600; letter-spacing: -0.015em; }
+  p { margin: 0 0 12px; color: var(--muted-foreground); font-size: 0.9375rem; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; font-size: 0.85em;
+    background: color-mix(in oklab, var(--foreground) 9%, transparent);
+    border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; color: var(--foreground);
+    white-space: nowrap;
+  }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 24px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    height: 36px; padding: 0 14px; border-radius: var(--radius);
+    font: inherit; font-size: 0.875rem; font-weight: 500; text-decoration: none; cursor: pointer;
+    background: var(--primary); color: var(--primary-foreground); border: 1px solid transparent;
+    transition: filter .15s ease;
+  }
+  .btn:hover { filter: brightness(1.08); }
+  .btn.secondary {
+    background: transparent; color: var(--foreground);
+    border-color: var(--border);
+  }
+  .btn.secondary:hover { background: color-mix(in oklab, var(--foreground) 7%, transparent); filter: none; }
+  .footer {
+    margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border);
+    font-size: 0.8125rem; color: color-mix(in oklab, var(--muted-foreground) 85%, transparent);
+  }
+  .footer a { color: #9aa4ea; text-decoration: none; }
+  .footer a:hover { text-decoration: underline; }
+  a:focus-visible, .btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <img src="mark.svg" alt="">
+      <span>CopilotKit</span>
+    </div>
+
+    <h1>You don&rsquo;t have access to this workspace</h1>
+    <p>Your account signed in, but CopilotKit is limited to members of the
+       <code>copilotkit-local-evaluators</code> group.</p>
+    <p>Ask an administrator to add you to that group, then sign in again.</p>
+
+    <div class="actions">
+      <a class="btn" href="https://auth.innotel.us/flows/-/default/invalidation/?next=https%3A%2F%2Fcpk.lab.innotel.us%2Flogin"
+         rel="nofollow">Sign in with another account</a>
+      <a class="btn secondary" href="https://cpk.lab.innotel.us/login">Back to CopilotKit</a>
+    </div>
+
+    <div class="footer">
+      Need access? Contact <a href="mailto:admin@innotel.us">admin@innotel.us</a>.
+    </div>
+  </main>
+</body>
+</html>

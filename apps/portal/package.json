@@ -1,0 +1,12 @@
+{
+  "name": "telno-portal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "One front door for the Telno estate: the platform, the system console, the directory, the estate page and CHRIST behind one local URL.",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test \"test/**/*.test.mjs\""
+  }
+}

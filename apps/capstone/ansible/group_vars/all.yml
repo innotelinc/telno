@@ -1,0 +1,49 @@
+---
+# Variables for ansible/dograh-ari.yml — every value falls back to an env var
+# (so the playbook works after `set -a; source .env; set +a` or with -e flags).
+#
+# Required (no safe default):
+#   dograh_admin_password  DOGRAH_ADMIN_PASSWORD
+#   dograh_ari_password    DOGRAH_ARI_PASSWORD   (the switch's CANTUS_ARI_PASSWORD / DOGRAH_ARI_PASSWORD)
+#   dograh_admin_email     DOGRAH_ADMIN_EMAIL    (default below)
+#
+# The .env path is used only to persist DOGRAH_API_TOKEN for later runs.
+
+dograh_api_endpoint: "{{ lookup('env', 'DOGRAH_API_ENDPOINT') | default('http://127.0.0.1:8000', true) }}"
+dograh_api_token: "{{ lookup('env', 'DOGRAH_API_TOKEN') | default('', true) }}"
+dograh_admin_email: "{{ lookup('env', 'DOGRAH_ADMIN_EMAIL') | default('ops@capstone.example', true) }}"
+dograh_admin_password: "{{ lookup('env', 'DOGRAH_ADMIN_PASSWORD') | default('', true) }}"
+dograh_admin_name: "{{ lookup('env', 'DOGRAH_ADMIN_NAME') | default('Capstone Ops', true) }}"
+
+# Service targets are this host's LAN IP — never a docker address and never
+# loopback (README → Addressing). The switch (cantus-switch) publishes 8088 on
+# the LAN address and nothing else, so a loopback default here would point the
+# only ARI client at a port nobody serves. Keep the two in step: a playbook run
+# PUTs this value on every invocation.
+dograh_lan_ip: "{{ lookup('env', 'PJSIP_MEDIA_ADDRESS') | default('192.168.1.30', true) }}"
+dograh_ari_endpoint: "{{ lookup('env', 'DOGRAH_ARI_ENDPOINT') | default('http://' ~ dograh_lan_ip ~ ':8088', true) }}"
+dograh_ari_app_name: "{{ lookup('env', 'DOGRAH_ARI_APP_NAME') | default('dograh', true) }}"
+dograh_ari_password: "{{ lookup('env', 'DOGRAH_ARI_PASSWORD') | default('', true) }}"
+dograh_ws_client_name: "{{ lookup('env', 'DOGRAH_WS_CLIENT_NAME') | default('dograh', true) }}"
+
+dograh_config_name: "{{ lookup('env', 'DOGRAH_CONFIG_NAME') | default('Cantus ARI (dograh)', true) }}"
+# Inbound routing: the switch's DID (dograh phone-number address) → interview
+# workflow name. Each entry must have an `address` and a `workflow_name`; the
+# workflow is looked up by name so re-imports (new ids) don't break routing.
+# Override the whole list with -e dograh_inbound_routes='[{...}]' or edit here.
+dograh_inbound_routes:
+  - { address: "8000", workflow_name: "IT Help Desk Mock Interview" }
+  - { address: "8001", workflow_name: "DevOps Mock Interview" }
+  - { address: "8002", workflow_name: "SQL Mock Interview" }
+  # Project Capstone phone-assistant additions.
+  - { address: "8003", workflow_name: "Business Receptionist" }
+  - { address: "8004", workflow_name: "Outbound Outreach" }
+  - { address: "8005", workflow_name: "Job Interview" }
+  - { address: "8006", workflow_name: "Phone Survey" }
+  - { address: "8007", workflow_name: "Get Out The Vote Poll" }
+# Single-route vars kept for backward compatibility (superseded by
+# dograh_inbound_routes; used by the header comment / older invocations).
+dograh_inbound_ext: "{{ lookup('env', 'DOGRAH_INBOUND_EXT') | default('8000', true) }}"
+dograh_interview_workflow_name: "{{ lookup('env', 'DOGRAH_INTERVIEW_WORKFLOW_NAME') | default('IT Help Desk Mock Interview', true) }}"
+
+dograh_env_file: "{{ lookup('env', 'DOGRAH_ENV_FILE') | default(playbook_dir + '/../.env', true) }}"

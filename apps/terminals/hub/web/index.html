@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Telno terminals</title>
+    <meta name="description" content="Every Telno terminal, its console and its device, on one page." />
+    <meta name="theme-color" content="#08080d" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/ui/console.css" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="hub-body">
+    <a class="skip" href="#terminals">Skip to terminals</a>
+
+    <div class="hub">
+      <header class="hub-head">
+        <div class="hub-brand">
+          <span class="brand-mark" aria-hidden="true">◈</span>
+          <span class="brand-text">
+            <span class="brand-name" id="brand-name">Telno</span>
+            <span class="brand-sub" id="brand-family">terminals</span>
+          </span>
+        </div>
+
+        <div class="hub-head-meta">
+          <div class="topbar-meta" id="chips"></div>
+          <span class="stamp" id="stamp"></span>
+          <button class="icon-btn" id="refresh" title="Refresh now" aria-label="Refresh now">⟳</button>
+        </div>
+      </header>
+
+      <section class="hub-hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow">Terminal estate</p>
+          <h1 id="hero-title">Every terminal, live</h1>
+          <p class="muted" id="lead">
+            One row per terminal: whether its console is running, whether that console can see the
+            hardware, and the row the estate holds for it.
+          </p>
+          <p class="small mono muted" id="lead-note"></p>
+        </div>
+        <div class="hero-stats" id="stats"></div>
+      </section>
+
+      <main class="hub-main">
+        <div class="hub-section-head">
+          <h2>Terminals</h2>
+          <span class="hint small" id="terminal-count"></span>
+        </div>
+
+        <div class="terminal-grid" id="terminals" aria-live="polite"></div>
+
+        <div class="banner info" id="how">
+          <span aria-hidden="true">i</span>
+          <div class="banner-body">
+            This page reads each console's address from that console's own configuration — so it cannot
+            disagree with where they listen. It holds no device password and no console session; when a
+            console opens through this page, it is that console's own pages being relayed, not a login of
+            this page's making.
+          </div>
+        </div>
+      </main>
+
+      <footer class="hub-foot">
+        <span class="mono" id="hub-url"></span>
+        <span class="muted small">Refresh every 10 s · Ctrl+C in the launcher stops everything</span>
+      </footer>
+    </div>
+
+    <div class="toasts" id="toasts" aria-live="assertive"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

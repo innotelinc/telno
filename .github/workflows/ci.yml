@@ -1,0 +1,148 @@
+# Everything that can be checked without a host, a switch or a carrier.
+#
+# The images are deliberately not built here: the platform image compiles
+# Asterisk, which takes 30-60 minutes and is what the deployment builder on the
+# target host exists for. What CI proves is that the code inside the image is
+# sound, that the web bundle builds, and that the compose file is coherent.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  platform:
+    name: Platform (API + web)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/platform/package-lock.json
+      - run: npm ci
+        working-directory: apps/platform
+      - run: npm test
+        working-directory: apps/platform
+      - run: npm run build
+        working-directory: apps/platform
+
+  width:
+    name: Console fits a phone
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/platform/package-lock.json
+      - run: npm ci
+        working-directory: apps/platform
+      - run: npm run build
+        working-directory: apps/platform
+      # A real Chrome at 390 px over the console's own routes. The app is booted
+      # on an empty data directory, so the check is about layout rather than
+      # content: a table that will not wrap or a header that will not collapse
+      # fails here before it reaches a phone.
+      - name: Measure the console at 390 px
+        working-directory: apps/platform
+        env:
+          NODE_ENV: test
+          PORT: '8080'
+          ONBOARDING_REQUIRED: 'false'
+          DATA_DIR: ${{ runner.temp }}/telno-width-data
+          SESSION_SECRET: ci-not-a-secret
+          ADMIN_EMAIL: admin@example.com
+          ADMIN_PASSWORD: ci-not-a-password
+        run: |
+          node src/index.js > "$RUNNER_TEMP/telno.log" 2>&1 &
+          SERVER=$!
+          trap 'kill "$SERVER" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 90); do
+            curl -fsS http://127.0.0.1:8080/healthz >/dev/null && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/healthz >/dev/null || {
+            echo 'the platform did not start; last lines of its log:'
+            tail -50 "$RUNNER_TEMP/telno.log"
+            exit 1
+          }
+
+          COOKIE=$(curl -fsS -D - -o /dev/null \
+            -H 'content-type: application/json' \
+            -d '{"email":"admin@example.com","password":"ci-not-a-password"}' \
+            http://127.0.0.1:8080/api/auth/login \
+            | awk 'BEGIN{IGNORECASE=1} /^set-cookie:/ {print $2; exit}' | tr -d '\r')
+          [ -n "$COOKIE" ] || { echo 'sign-in returned no session cookie'; exit 1; }
+
+          # ubuntu-latest ships Google Chrome under one of these names; the
+          # check fails loudly rather than silently measuring nothing if a
+          # future image drops it.
+          CHROME_BIN=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)
+          [ -n "$CHROME_BIN" ] || { echo 'no Chrome/Chromium binary on the runner'; exit 1; }
+          "$CHROME_BIN" --headless=new --no-sandbox --disable-dev-shm-usage \
+            --remote-debugging-port=9222 about:blank >/dev/null 2>&1 &
+          CHROME=$!
+          trap 'kill "$SERVER" "$CHROME" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:9222/json/version >/dev/null && break
+            sleep 1
+          done
+
+          node scripts/page-width-check.mjs \
+            --base http://127.0.0.1:8080 --cookie "$COOKIE" \
+            / /estate /communications /billing /interviews /interviews/agents /ontrak /numbers
+
+  dograh-sync:
+    name: Voice agent source matches its release image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the vendored agent with its release image
+        run: tools/check-dograh-sync.sh
+
+  faxline:
+    name: Faxline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
+        working-directory: apps/faxline
+
+  christ:
+    name: CHRIST
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
+        working-directory: apps/christ
+
+  compose:
+    name: Compose file
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate the stack
+        env:
+          TELNO_IMAGE: telno:ci
+          SESSION_SECRET: ci-not-a-secret
+          TURN_SECRET: ci-not-a-secret
+        run: docker compose config -q
+      - name: Validate CHRIST
+        env:
+          CANTUS_SECRET: ci-not-a-secret
+          CANTUS_CONTROL_TOKEN: ci-not-a-secret
+        run: docker compose -f apps/christ/compose.yml --profile core config -q

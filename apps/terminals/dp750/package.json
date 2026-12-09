@@ -1,0 +1,18 @@
+{
+  "name": "telno-dp7502026",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Telno DP7502026 - console and provisioning for the DP750 DECT base station, a product of the Telno estate.",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "dev": "node --watch server/index.mjs",
+    "check": "node --check server/index.mjs && node --check server/config.mjs && node --check server/provisioning.mjs && node --check web/app.js",
+    "test": "node --test",
+    "verify": "npm run check && npm test"
+  }
+}

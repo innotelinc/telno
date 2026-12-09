@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Telno DP7502026</title>
+    <meta name="description" content="Telno DP7502026 — console and provisioning for the DECT base station." />
+    <meta name="theme-color" content="#08080d" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/ui/console.css" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#view">Skip to content</a>
+
+    <div class="app">
+      <aside class="sidebar" aria-label="Console sections">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">◎</span>
+          <span class="brand-text">
+            <span class="brand-name">Telno</span>
+            <span class="brand-sub">DP7502026</span>
+          </span>
+        </div>
+
+        <nav class="nav">
+          <div class="nav-label">Base station</div>
+          <button class="nav-item" data-view="overview" aria-current="page">
+            <span class="nav-ico" aria-hidden="true">◫</span>Overview
+          </button>
+          <button class="nav-item" data-view="accounts">
+            <span class="nav-ico" aria-hidden="true">☰</span>Accounts
+          </button>
+          <button class="nav-item" data-view="handsets">
+            <span class="nav-ico" aria-hidden="true">☏</span>Handsets
+          </button>
+
+          <div class="nav-label">Delivery</div>
+          <button class="nav-item" data-view="provisioning">
+            <span class="nav-ico" aria-hidden="true">⇩</span>Provisioning
+          </button>
+          <button class="nav-item" data-view="product">
+            <span class="nav-ico" aria-hidden="true">◇</span>Product
+          </button>
+          <button class="nav-item" data-view="settings">
+            <span class="nav-ico" aria-hidden="true">⚙</span>Settings
+          </button>
+        </nav>
+
+        <div class="sidebar-foot">
+          <span class="dot" id="foot-dot" aria-hidden="true"></span>
+          <span id="foot-state">Connecting…</span>
+          <span class="mono" id="foot-host"></span>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-lead">
+            <h1 id="view-title">Overview</h1>
+            <p class="topbar-sub" id="view-sub"></p>
+          </div>
+          <div class="topbar-meta" id="topbar-chips"></div>
+          <span class="stamp" id="stamp"></span>
+          <a class="btn ghost sm" id="hub-link" href="http://127.0.0.1:8900" title="All consoles">◈ All consoles</a>
+          <button class="icon-btn" id="refresh" title="Refresh now" aria-label="Refresh now">⟳</button>
+        </header>
+
+        <main class="view" id="view" aria-live="polite"></main>
+      </div>
+    </div>
+
+    <div class="toasts" id="toasts" aria-live="assertive"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

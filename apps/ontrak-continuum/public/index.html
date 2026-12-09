@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#08080d" />
+    <meta
+      name="description"
+      content="Ontrak Continuum — retention-first evidence and operations for the next OnTrak."
+    />
+    <title>Ontrak Continuum · 2.0</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Ontrak Continuum home">
+        <span class="brand-mark" aria-hidden="true">◈</span>
+        <span>
+          <strong>Ontrak</strong>
+          <span class="brand-sub">Continuum 2.0</span>
+        </span>
+      </a>
+      <nav aria-label="Sections">
+        <a href="#ledger">Ledger</a>
+        <a href="#policy">Policy</a>
+        <a href="#roadmap">Roadmap</a>
+      </nav>
+      <button class="btn ghost" id="refresh" type="button">Refresh</button>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <p class="eyebrow">The next OnTrak · prototype</p>
+        <h1>Evidence that cannot be quietly rewritten.</h1>
+        <p class="lead">
+          Continuum is a retention-first control plane for the estate: calls, voicemail, fax,
+          messages, sites and devices become one verifiable timeline. Exceptions are authorized,
+          recorded and reviewable — history is not deleted to make a dashboard look tidy.
+        </p>
+        <div class="hero-actions">
+          <a class="btn primary" href="#ledger">Open the ledger</a>
+          <a class="btn" href="#roadmap">Read the two-pass plan</a>
+        </div>
+        <div class="chips" id="chips" aria-live="polite">
+          <span class="chip muted">Checking the chain…</span>
+        </div>
+      </section>
+
+      <section class="stats" id="stats" aria-label="Continuum status">
+        <article class="card stat">
+          <span class="stat-label">Chain integrity</span>
+          <strong id="chain-value">—</strong>
+          <span class="tiny dim" id="chain-foot">Verifying every predecessor</span>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Evidence entries</span>
+          <strong id="entries-value">—</strong>
+          <span class="tiny dim">Append-only records</span>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Retention exceptions</span>
+          <strong id="exceptions-value">—</strong>
+          <span class="tiny dim">Authorized, never deleted</span>
+        </article>
+        <article class="card stat">
+          <span class="stat-label">Policy</span>
+          <strong>Immutable</strong>
+          <span class="tiny dim">Primary admin authorizes changes</span>
+        </article>
+      </section>
+
+      <div class="split">
+        <section class="card" id="ledger" aria-labelledby="ledger-title">
+          <div class="card-head">
+            <div>
+              <h2 id="ledger-title">Evidence ledger</h2>
+              <p class="tiny dim">Newest first. Each row commits to the hash before it.</p>
+            </div>
+            <span class="badge" id="ledger-badge">—</span>
+          </div>
+          <ol class="timeline" id="timeline">
+            <li class="placeholder">Loading the chain…</li>
+          </ol>
+        </section>
+
+        <aside class="stack">
+          <section class="card" id="policy" aria-labelledby="policy-title">
+            <div class="card-head">
+              <div>
+                <h2 id="policy-title">Retention policy</h2>
+                <p class="tiny dim">Call history is evidence, not a mailbox.</p>
+              </div>
+            </div>
+            <div id="policy-body" class="stack"></div>
+          </section>
+
+          <section class="card" aria-labelledby="security-title">
+            <div class="card-head">
+              <div>
+                <h2 id="security-title">Security posture</h2>
+                <p class="tiny dim">What is enforced, absent, or still being tracked.</p>
+              </div>
+            </div>
+            <ul class="posture" id="security-body"></ul>
+          </section>
+        </aside>
+      </div>
+
+      <section id="roadmap" aria-labelledby="roadmap-title">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Two passes, then the next version</p>
+            <h2 id="roadmap-title">From one ledger to an evidence mesh</h2>
+          </div>
+        </div>
+        <div class="grid three" id="roadmap-body"></div>
+      </section>
+
+      <section class="card" aria-labelledby="dedupe-title">
+        <div class="card-head">
+          <div>
+            <h2 id="dedupe-title">One product, fewer doors</h2>
+            <p class="tiny dim">The consolidation map that the Telno console now follows.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Old surface</th><th>New home</th><th>Why</th></tr>
+            </thead>
+            <tbody id="dedupe-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>Ontrak Continuum 2.0 · a prototype, not a live replacement for the .21 instance.</span>
+      <span class="mono" id="build">v2.0.0</span>
+    </footer>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

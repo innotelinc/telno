@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <title>Telno T54W2026</title>
+    <meta name="description" content="Telno T54W2026 — console and zero-touch provisioning for the T54W handset." />
+    <meta name="theme-color" content="#08080d" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/ui/console.css" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#view">Skip to content</a>
+
+    <div class="app">
+      <aside class="sidebar" aria-label="Console sections">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">☎</span>
+          <span class="brand-text">
+            <span class="brand-name">Telno</span>
+            <span class="brand-sub">T54W2026</span>
+          </span>
+        </div>
+
+        <nav class="nav">
+          <div class="nav-label">Handset</div>
+          <button class="nav-item" data-action="nav" data-view="overview" aria-current="page">
+            <span class="nav-ico" aria-hidden="true">◫</span>Overview
+          </button>
+          <button class="nav-item" data-action="nav" data-view="dial">
+            <span class="nav-ico" aria-hidden="true">⌨</span>Dial
+          </button>
+          <button class="nav-item" data-action="nav" data-view="calls">
+            <span class="nav-ico" aria-hidden="true">☰</span>Calls
+            <span class="nav-badge" id="nav-calls-badge"></span>
+          </button>
+          <button class="nav-item" data-action="nav" data-view="lines">
+            <span class="nav-ico" aria-hidden="true">⊞</span>Lines
+          </button>
+
+          <div class="nav-label">Product</div>
+          <button class="nav-item" data-action="nav" data-view="provisioning">
+            <span class="nav-ico" aria-hidden="true">⚙</span>Provisioning
+          </button>
+          <button class="nav-item" data-action="nav" data-view="branding">
+            <span class="nav-ico" aria-hidden="true">✦</span>Branding
+          </button>
+          <button class="nav-item" data-action="nav" data-view="settings">
+            <span class="nav-ico" aria-hidden="true">⚙</span>Settings
+          </button>
+        </nav>
+
+        <div class="sidebar-foot">
+          <span class="dot" id="foot-dot" aria-hidden="true"></span>
+          <span id="foot-estate">Estate not linked</span>
+          <span class="mono" id="foot-version"></span>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-lead">
+            <h1 id="view-title">Overview</h1>
+            <p class="topbar-sub" id="view-sub"></p>
+          </div>
+          <div class="topbar-meta" id="topbar-chips"></div>
+          <span class="stamp" id="last-updated"></span>
+          <a class="btn ghost sm" id="hub-link" href="http://127.0.0.1:8900" title="All consoles">◈ All consoles</a>
+          <button class="icon-btn" data-action="refresh" title="Refresh now" aria-label="Refresh now">⟳</button>
+        </header>
+
+        <main class="view" id="view" aria-live="polite"></main>
+      </div>
+    </div>
+
+    <div class="toasts" id="toasts" aria-live="assertive"></div>
+    <div id="modal-root"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "appId": "us.innotel.scif",
+  "appName": "Telno SCIF",
+  "webDir": "www",
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#0b0d12",
+    "limitsNavigationsToAppBoundDomains": true
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 600,
+      "backgroundColor": "#0b0d12"
+    }
+  }
+}

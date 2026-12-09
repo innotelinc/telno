@@ -1,0 +1,952 @@
+import { extname } from 'node:path';
+import { db_, newId, now } from '../db/index.js';
+import { formatNumber } from '../lib/e164.js';
+import { entitlementFor, planView, subscriptionForAccount, subscriptionView } from '../lib/subscriptions.js';
+import { payUrlForInvoice, stripeConfigured } from '../lib/payments.js';
+import { publicBrand } from '../lib/brand.js';
+import { itemsFor } from '../lib/invoicing.js';
+import { profileView, saveProfile } from '../lib/profile.js';
+import { config } from '../config.js';
+import { notFound, badRequest, forbidden } from '../lib/errors.js';
+import * as v from '../lib/validate.js';
+import { logEvent } from '../lib/audit.js';
+import { sendFax } from '../lib/fax.js';
+import { EXT_FOR_TYPE, describeMedia, mediaName, readStream, saveMedia } from '../lib/media.js';
+import { resolveNumber } from '../lib/registry.js';
+import { normalizeForwardTarget } from '../lib/extensions.js';
+import { ensureAccountGreetings, generateLineGreetings, greetingView, readGreeting, saveLineGreeting } from '../lib/greetings.js';
+import { assignMailbox, mailboxRow, mailboxViewFor, optOut, useTelnoAddress } from '../lib/mail-accounts.js';
+import * as stalwart from '../lib/stalwart.js';
+import { applyAfterChange } from '../telephony/index.js';
+import { removeSpoolMessage } from '../lib/voicemail-sync.js';
+
+/**
+ * A customer's own corner of the platform.
+ *
+ * Everything here answers for the signed-in account and nothing else: the lines
+ * that carry its `account_id`, the numbers it holds, its subscription, and the
+ * invoices addressed to its email. Staff routes are not reachable from a
+ * customer session at all — the boundary is in plugins/auth.js, not here — so
+ * this file only has to be correct about ownership, not about hiding things.
+ */
+
+// A stable customer-facing reference. The account id is the record's identity;
+// this short form is what a person can read over the phone.
+const accountNumberFor = (account) =>
+  `ACCT-${String(account?.id || '')
+    .replace(/^acc_/, '')
+    .slice(0, 8)
+    .toUpperCase()}`;
+
+/** The line settings a customer may see described in their own activity. */
+const LINE_CHANGE_FIELDS = { forward_to: true, voicemail: true, dnd: true };
+
+/**
+ * Turn one audit row's detail into the sentence a customer reads.
+ *
+ * Only the three settings this view is about are ever described. An operator's
+ * patch can carry a SIP secret, a number or an account, and none of those
+ * belongs in a customer's activity list — or in their browser at all.
+ */
+function describeLineChange(detail) {
+  let patch = null;
+  try {
+    patch = detail ? JSON.parse(detail) : null;
+  } catch {
+    patch = null;
+  }
+  if (!patch || typeof patch !== 'object') return [];
+  const changes = [];
+  for (const [field, value] of Object.entries(patch)) {
+    if (!LINE_CHANGE_FIELDS[field]) continue;
+    if (field === 'forward_to') {
+      changes.push({ field, text: value ? `Forwarding set to ${value}` : 'Forwarding cleared' });
+    } else {
+      const label = field === 'dnd' ? 'Do not disturb' : 'Voicemail';
+      changes.push({ field, text: `${label} ${Number(value) ? 'turned on' : 'turned off'}` });
+    }
+  }
+  return changes;
+}
+
+const lineView = (row) => ({
+  id: row.id,
+  extension: row.extension,
+  displayName: row.display_name,
+  email: row.email,
+  voicemail: !!row.voicemail,
+  dnd: !!row.dnd,
+  forwardTo: row.forward_to,
+  enabled: !!row.enabled,
+  // A line billing switched off is not the same as one the customer turned off.
+  suspendedByBilling: !!row.suspended_by_billing,
+  number: row.e164 ? formatNumber(row.e164) : '',
+  e164: row.e164 || '',
+  secretSet: !!row.secret,
+  updatedAt: row.updated_at,
+});
+
+const invoiceView = (row) => ({
+  id: row.id,
+  number: row.invoice_no,
+  periodStart: row.period_start,
+  periodEnd: row.period_end,
+  amountCents: row.amount_cents,
+  currency: row.currency,
+  status: row.status,
+  issuedAt: row.issued_at,
+  dueAt: row.due_at,
+  paidAt: row.paid_at,
+  // The lines the amount is made of: "number rent, October" rather than one
+  // unexplained total. A customer asking what they paid for gets an answer here.
+  items: itemsFor(row.id),
+  // Empty unless card payment is switched on and the invoice is payable.
+  payUrl: payUrlForInvoice(row),
+});
+
+export default async function meRoutes(app) {
+  // The paid gate applies: an unpaid customer reaches /api/portal/status for the
+  // reason and the plans, but not the customer area itself.
+  app.addHook('preHandler', async (request) => {
+    if (request.method === 'OPTIONS') return;
+    await app.authenticate(request);
+  });
+
+  /**
+   * The add-on gate, on the server.
+   *
+   * The portal hides the agent tools without the add-on, but a hidden tab is
+   * not access control: these routes answer for the entitlement, so an unpaid
+   * add-on cannot be used by calling the API directly.
+   */
+  const voiceAgentsEntitled = (account) =>
+    (account.account_kind || 'staff') !== 'customer' ||
+    (entitlementFor(account).features || []).includes('voice-agents');
+
+  const ownLines = (accountId) =>
+    db_.all(
+      `SELECT e.*, n.e164 FROM extensions e
+         LEFT JOIN numbers n ON n.id = e.number_id
+        WHERE e.account_id = ?
+        ORDER BY CAST(e.extension AS INTEGER), e.extension`,
+      [accountId]
+    );
+
+  /** Everything the customer portal renders, in one request. */
+  app.get('/me', async (request) => {
+    const account = request.account;
+    const entitlement = request.entitlement || entitlementFor(account);
+    const subscription = subscriptionForAccount(account.id);
+    // Addressed by email or, when the bill was written against the account,
+    // by the account itself — an invoice with both still appears once.
+    const invoices = db_.all(
+      `SELECT * FROM invoices
+        WHERE lower(email) = ? OR account_id = ?
+        ORDER BY COALESCE(paid_at, issued_at, due_at, period_end) DESC
+        LIMIT 24`,
+      [String(account.email || '').toLowerCase(), account.id]
+    );
+    // A number belongs to the account that holds it, and to the account whose
+    // line answers it. Reading both is what keeps the header and the registry
+    // from disagreeing when a number was linked before ownership was synced.
+    const numbers = db_.all(
+      `SELECT DISTINCT n.* FROM numbers n
+         LEFT JOIN extensions e ON e.number_id = n.id
+        WHERE n.account_id = ? OR e.account_id = ?
+        ORDER BY n.e164`,
+      [account.id, account.id]
+    );
+    const lines = ownLines(account.id).map(lineView);
+    const registeredE164 = lines.find((line) => line.e164)?.e164 || numbers.find((row) => row.e164)?.e164 || '';
+
+    return {
+      user: {
+        id: account.id,
+        email: account.email,
+        name: account.name,
+        // The account holder's reference and the line the registry knows,
+        // shown in the portal header beside the email address.
+        accountNumber: accountNumberFor(account),
+        kind: account.account_kind || 'staff',
+        suspended: !!account.suspended_at,
+      },
+      registeredNumber: registeredE164 ? formatNumber(registeredE164) : '',
+      brand: publicBrand(),
+      // Whether the customer has confirmed their details and answered the
+      // directory question. The portal shows the step until this says it is done.
+      profile: profileView(account),
+      entitlement,
+      plan: entitlement.plan || null,
+      // The base subscription, not an add-on row: an add-on changes what the
+      // line can do, not which plan the customer is on.
+      subscription: entitlement.subscription || (subscription ? subscriptionView(subscription) : null),
+      addonPlans: db_
+        .all("SELECT * FROM plans WHERE active = 1 AND audience = 'addon' ORDER BY sort_order")
+        .map((row) => planView(row)),
+      subscribeUrl: config.subscribeUrl || '/subscribe',
+      lines,
+      // The customer's own mailbox: one address for every number they hold,
+      // unless they opted out and named their personal address instead.
+      mailbox: mailboxViewFor(account),
+      numbers: numbers.map((row) => ({
+        id: row.id,
+        e164: row.e164,
+        display: formatNumber(row.e164),
+        carrier: row.carrier,
+        lineType: row.line_type,
+        status: row.status,
+        // What this line costs its owner a month, so the portal answers "what am
+        // I paying for" without a support ticket.
+        monthlyCostCents: Number(row.monthly_cost_cents || 0),
+        currency: row.cost_currency || 'USD',
+        nextBillingAt: row.next_billing_at || null,
+      })),
+      invoices: invoices.map(invoiceView),
+      payments: {
+        // A boolean, never a key: the portal can say honestly whether an unpaid
+        // invoice can be settled online right now.
+        configured: stripeConfigured() && config.payments.enabled,
+        currency: invoices[0]?.currency || 'USD',
+      },
+    };
+  });
+
+  /** The confirmation step, for a portal that wants to show it again. */
+  app.get('/me/profile', async (request) => ({ profile: profileView(request.account) }));
+
+  /**
+   * The customer's own telephony summary: the lines, the carriers carrying
+   * them, and where each number lands. Read-only on purpose — an operator owns
+   * the switch, while the person paying for the line owns the answer to "what
+   * have I got and where does it ring".
+   */
+  app.get('/me/telephony', async (request) => {
+    const scope = ownedScope(request.account.id);
+    const extensions = scope.lines.map((line) => ({
+      id: line.id,
+      extension: line.extension,
+      displayName: line.display_name,
+      number: line.e164 ? formatNumber(line.e164) : '',
+      enabled: !!line.enabled,
+      voicemail: !!line.voicemail,
+      dnd: !!line.dnd,
+      forwardTo: line.forward_to || '',
+    }));
+
+    // One row per carrier, not per DID: this is connectivity, not a bill.
+    const carriers = new Map();
+    for (const number of scope.numbers) {
+      const key = number.provider || number.carrier || 'Telno';
+      const entry = carriers.get(key) || { provider: key, numbers: 0, regions: new Set(), status: number.status };
+      entry.numbers += 1;
+      if (number.region) entry.regions.add(number.region);
+      carriers.set(key, entry);
+    }
+
+    const routing = scope.numbers.map((number) => {
+      const line = scope.lines.find(
+        (row) => row.number_id === number.id || (row.e164 && row.e164 === number.e164)
+      );
+      let destination = number.fax_mode === 'fax' ? 'Fax machine' : 'Voicemail';
+      if (line) {
+        destination = line.dnd
+          ? 'Do not disturb'
+          : line.forward_to
+            ? `Forward to ${line.forward_to}`
+            : `Extension ${line.extension}`;
+      } else if (number.fax_mode === 'auto') {
+        destination = 'Voice, fax on T.38';
+      }
+      return {
+        id: number.id,
+        number: formatNumber(number.e164),
+        extension: line?.extension || '',
+        destination,
+        faxMode: number.fax_mode,
+        status: number.status,
+      };
+    });
+
+    return {
+      items: {
+        extensions,
+        trunks: [...carriers.values()].map((entry) => ({
+          provider: entry.provider,
+          numbers: entry.numbers,
+          regions: [...entry.regions].join(', '),
+          status: entry.status,
+        })),
+        routing,
+      },
+    };
+  });
+
+  /* ------------------------------------------------------------- activity -- */
+
+  /**
+   * The calls on this account's own numbers and lines.
+   *
+   * A customer sees the calls that touched their line: a call to their number,
+   * from it, or handled at one of their extensions. The filter is built from
+   * what ownership says, not from a query string, so no customer can widen it.
+   */
+  app.get('/me/calls', async (request) => {
+    const scope = ownedScope(request.account.id);
+    // Calls carry the extension and the two numbers, but no number_id: scoping
+    // them by a row id would be a column that does not exist.
+    const filter = scopeFilter(scope, { extension: true, numberId: false, from: 'from_number', to: 'to_number' });
+    if (!filter) return { items: [] };
+    const rows = db_.all(
+      `SELECT * FROM calls WHERE ${filter.sql} ORDER BY started_at DESC LIMIT 100`,
+      filter.params
+    );
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        direction: row.direction,
+        from: formatNumber(row.from_number),
+        to: formatNumber(row.to_number),
+        extension: row.extension,
+        startedAt: row.started_at,
+        duration: row.duration,
+        billsec: row.billsec,
+        disposition: row.disposition,
+        hasRecording: !!row.recording,
+        audioUrl: row.recording ? `/api/me/calls/${row.id}/audio` : '',
+      })),
+    };
+  });
+
+  /** Text messages on this account's numbers, incoming and outgoing. */
+  app.get('/me/messages', async (request) => {
+    const scope = ownedScope(request.account.id);
+    const filter = scopeFilter(scope, { from: 'from_e164', to: 'to_e164' });
+    if (!filter) return { items: [] };
+    const rows = db_.all(
+      `SELECT * FROM messages WHERE ${filter.sql} ORDER BY sent_at DESC LIMIT 100`,
+      filter.params
+    );
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        channel: row.channel,
+        direction: row.direction,
+        from: formatNumber(row.from_e164),
+        to: formatNumber(row.to_e164),
+        body: row.body,
+        status: row.status,
+        sentAt: row.sent_at,
+      })),
+    };
+  });
+
+  /** Delete one of your own texts. A message belongs to the number on it. */
+  app.delete('/me/messages/:id', async (request) => {
+    const row = db_.get('SELECT * FROM messages WHERE id = ?', [request.params.id]);
+    const owns = row && messageBelongsTo(ownedScope(request.account.id), row);
+    if (!owns) throw notFound('That message is not on your account');
+    db_.run('DELETE FROM messages WHERE id = ?', [row.id]);
+    logEvent({ actor: request.account.email, action: 'message.deleted', subject: row.id, ip: request.ip });
+    return { ok: true };
+  });
+
+  /** Voicemail left on this account's extensions and numbers. */
+  app.get('/me/voicemail', async (request) => {
+    const scope = ownedScope(request.account.id);
+    const filter = scopeFilter(scope, { extension: true });
+    if (!filter) return { items: [] };
+    const rows = db_.all(
+      `SELECT * FROM voicemails WHERE ${filter.sql} ORDER BY received_at DESC LIMIT 100`,
+      filter.params
+    );
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        extension: row.extension,
+        from: formatNumber(row.from_e164),
+        duration: row.duration,
+        transcript: row.transcript,
+        urgent: !!row.urgent,
+        listened: !!row.listened,
+        receivedAt: row.received_at,
+        audioUrl: row.recording ? `/api/me/voicemail/${row.id}/audio` : '',
+      })),
+    };
+  });
+
+  /**
+   * Delete one of your own voicemails.
+   *
+   * The switch's spool copy goes first, the way the operator's screen does it: a
+   * row deleted while the file stayed would be found by the next sweep and put
+   * straight back, so the message the customer deleted would return.
+   */
+  app.delete('/me/voicemail/:id', async (request) => {
+    const row = db_.get('SELECT * FROM voicemails WHERE id = ?', [request.params.id]);
+    if (!row || !voicemailBelongsTo(ownedScope(request.account.id), row)) {
+      throw notFound('That voicemail is not on your account');
+    }
+    removeSpoolMessage(row.id);
+    db_.run('DELETE FROM voicemails WHERE id = ?', [row.id]);
+    logEvent({
+      actor: request.account.email,
+      action: 'voicemail.deleted',
+      subject: row.extension || row.id,
+      ip: request.ip,
+    });
+    return { ok: true };
+  });
+
+  /** Faxes sent to or from this account's numbers. */
+  app.get('/me/fax', async (request) => {
+    const scope = ownedScope(request.account.id);
+    const filter = scopeFilter(scope, { from: 'from_e164', to: 'to_e164' });
+    if (!filter) return { items: [] };
+    const rows = db_.all(
+      `SELECT * FROM faxes WHERE ${filter.sql} ORDER BY at DESC LIMIT 100`,
+      filter.params
+    );
+    return { items: rows.map(customerFaxView) };
+  });
+
+  /**
+   * Send a fax from the customer's own number.
+   *
+   * The document is either typed (a body becomes the page) or attached first
+   * with PUT /me/fax/:id/attachment. It goes over the same switch trunk voice
+   * uses — res_fax on Asterisk — so there is no per-page carrier charge.
+   */
+  app.post('/me/fax', async (request, reply) => {
+    const account = request.account;
+    const body = request.body || {};
+    const scope = ownedScope(account.id);
+    const to = resolveNumber(v.str(body.to, { name: 'to', max: 40 }), { source: 'platform' });
+    // The sender is one of the account's own numbers. A fax that claims somebody
+    // else's caller ID is not a thing this platform will transmit.
+    const from = scope.e164.includes(to.e164) ? to.e164 : scope.e164[0] || '';
+    if (!from) throw badRequest('No number on your account can send a fax yet');
+    const id = newId('fax_');
+    db_.run(
+      `INSERT INTO faxes (id, direction, number_id, from_e164, to_e164, pages, status, subject, body, document)
+       VALUES (?, 'outbound', ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+      [
+        id,
+        to.id,
+        from,
+        to.e164,
+        v.integer(body.pages, { name: 'pages', min: 1, max: 500, required: false, fallback: 1 }),
+        v.str(body.subject, { name: 'subject', max: 120, required: false }),
+        v.str(body.body, { name: 'body', max: 4000, required: false }),
+        v.str(body.document, { name: 'document', max: 120, required: false }),
+      ]
+    );
+    logEvent({ actor: account.email, action: 'me.fax_queued', subject: to.e164, ip: request.ip });
+    // A page that still has an attachment to upload queues the row first; the
+    // send happens after the file is there, or nothing but text goes on the wire.
+    if (body.queue) {
+      reply.status(201);
+      return { fax: customerFaxView(db_.get('SELECT * FROM faxes WHERE id = ?', [id])) };
+    }
+    const sent = await sendFax(id, account.email);
+    if (!sent.ok) {
+      reply.status(sent.statusCode || 400);
+      return { error: { code: 'fax_not_sent', message: sent.error }, fax: customerFaxView(db_.get('SELECT * FROM faxes WHERE id = ?', [id])) };
+    }
+    reply.status(201);
+    return { fax: customerFaxView(sent.fax) };
+  });
+
+  /** Transmit a fax that was queued while its attachment was uploaded. */
+  app.post('/me/fax/:id/send', async (request, reply) => {
+    const row = ownedFax(request.account, request.params.id, 'outbound');
+    const result = await sendFax(row.id, request.account.email);
+    if (!result.ok) {
+      reply.status(result.statusCode || 400);
+      return { error: { code: 'fax_not_sent', message: result.error } };
+    }
+    return { fax: customerFaxView(result.fax) };
+  });
+
+  /** Attach the page(s) to a queued fax of your own. PDF and scans only. */
+  app.put('/me/fax/:id/attachment', async (request) => {
+    const row = ownedFax(request.account, request.params.id, 'outbound');
+    if (row.status !== 'queued') throw badRequest('This fax has already been handed to the switch');
+    const buffer = request.body;
+    if (!Buffer.isBuffer(buffer) || !buffer.length) throw badRequest('Send the file as the request body');
+    const extension = EXT_FOR_TYPE[String(request.headers['content-type'] || '').split(';')[0].trim()];
+    if (!['pdf', 'png', 'jpg', 'tif'].includes(extension)) throw badRequest('Attach a PDF or a scanned image');
+    const name = mediaName('fax', extension);
+    saveMedia(name, buffer);
+    db_.run('UPDATE faxes SET attachment = ?, attachment_name = ? WHERE id = ?', [name, `fax.${extension}`, row.id]);
+    logEvent({ actor: request.account.email, action: 'me.fax_attachment', subject: row.id, ip: request.ip });
+    return { fax: customerFaxView(db_.get('SELECT * FROM faxes WHERE id = ?', [row.id])) };
+  });
+
+  app.get('/me/fax/:id/attachment', async (request, reply) => {
+    const row = ownedFax(request.account, request.params.id);
+    return streamMedia(reply, row.attachment);
+  });
+
+  /** Audio for one of your own calls, and for one of your own voicemails. */
+  app.get('/me/calls/:id/audio', async (request, reply) => {
+    const scope = ownedScope(request.account.id);
+    const row = db_.get('SELECT * FROM calls WHERE id = ?', [request.params.id]);
+    if (!row || !callBelongsTo(scope, row)) throw notFound('That call is not on your account');
+    return streamMedia(reply, row.recording);
+  });
+
+  app.get('/me/voicemail/:id/audio', async (request, reply) => {
+    const scope = ownedScope(request.account.id);
+    const row = db_.get('SELECT * FROM voicemails WHERE id = ?', [request.params.id]);
+    if (!row || !voicemailBelongsTo(scope, row)) throw notFound('That voicemail is not on your account');
+    return streamMedia(reply, row.recording);
+  });
+
+  /** The voice agents answering this account's numbers. */
+  app.get('/me/agents', async (request) => {
+    if (!voiceAgentsEntitled(request.account)) {
+      throw forbidden('Voice agents are an add-on. Add it to your plan to manage an agent.');
+    }
+    const scope = ownedScope(request.account.id);
+    if (!scope.numberIds.length) return { items: [] };
+    const rows = db_.all(
+      `SELECT * FROM voice_agents WHERE ${inList('number_id', scope.numberIds)} ORDER BY name`,
+      scope.numberIds
+    );
+    return { items: rows.map((row) => agentView(row, scope)) };
+  });
+
+  /**
+   * Self-service on an agent of your own: what it says when it picks up, and
+   * whether it picks up at all. The prompt, the model and the number stay with
+   * an operator — those are what the agent *is*, not how the customer runs it.
+   */
+  app.patch('/me/agents/:id', async (request) => {
+    if (!voiceAgentsEntitled(request.account)) {
+      throw forbidden('Voice agents are an add-on. Add it to your plan to manage an agent.');
+    }
+    const scope = ownedScope(request.account.id);
+    const row = db_.get('SELECT * FROM voice_agents WHERE id = ?', [request.params.id]);
+    if (!row || !scope.numberIds.includes(row.number_id)) throw notFound('That agent is not on your account');
+    const body = request.body || {};
+    const patch = {};
+    if (body.greeting !== undefined) patch.greeting = v.str(body.greeting, { name: 'greeting', max: 600, required: false });
+    if (body.status !== undefined) patch.status = v.oneOf(body.status, ['active', 'paused'], 'status');
+    if (!Object.keys(patch).length) throw badRequest('Nothing to update');
+    const sets = Object.keys(patch).map((column) => `${column} = ?`).join(', ');
+    db_.run(`UPDATE voice_agents SET ${sets}, updated_at = ? WHERE id = ?`, [...Object.values(patch), now(), row.id]);
+    logEvent({ actor: request.account.email, action: 'me.agent_updated', subject: row.name, detail: JSON.stringify(patch), ip: request.ip });
+    return { agent: agentView(db_.get('SELECT * FROM voice_agents WHERE id = ?', [row.id]), scope) };
+  });
+
+  /**
+   * Confirm who you are and answer the directory question.
+   *
+   * Required on the first visit: a paying customer's number should not appear in
+   * a worldwide phonebook because a form defaulted to yes, and it should not be
+   * missing because nobody asked. The answer is also what later numbers inherit.
+   */
+  app.post('/me/profile', async (request) => {
+    const body = request.body || {};
+    if (body.directoryOptIn === undefined) {
+      throw badRequest('Say whether your number may be listed in the public directory');
+    }
+    const before = profileView(request.account);
+    const result = saveProfile(request.account, body);
+    // The default greeting names the person or business on the line, so a new
+    // name has to be spoken. Custom text and uploaded recordings stay as they
+    // are; only the platform's own sentence is re-recorded.
+    if (body.name !== undefined || body.company !== undefined) {
+      await ensureAccountGreetings(request.account.id, { refreshDefaults: true }).catch(() => []);
+    }
+    logEvent({
+      actor: request.account.email,
+      action: 'me.profile_confirmed',
+      subject: request.account.id,
+      detail: `directory ${result.profile.directoryOptIn ? 'opt-in' : 'opt-out'}; ${result.applied.listed} listed, ${result.applied.hidden} hidden`,
+      ip: request.ip,
+    });
+    return {
+      ...result,
+      // What changed, in the customer's words rather than a row count.
+      changed: {
+        firstConfirmation: !before.confirmed,
+        optedIn: result.profile.directoryOptIn,
+      },
+    };
+  });
+
+  /**
+   * Self-service on your own line: what to call it, where it rings, whether it
+   * takes voicemail. Anything that changes the switch — the extension number,
+   * the SIP secret, the endpoint — stays with an operator.
+   */
+  app.patch('/me/line/:id', async (request) => {
+    const account = request.account;
+    const row = db_.get('SELECT * FROM extensions WHERE id = ?', [request.params.id]);
+    if (!row || row.account_id !== account.id) throw notFound('That line is not on your account');
+
+    const body = request.body || {};
+    const patch = {};
+    if (body.displayName !== undefined) patch.display_name = v.str(body.displayName, { name: 'displayName', max: 80 });
+    if (body.voicemail !== undefined) patch.voicemail = v.bool(body.voicemail) ? 1 : 0;
+    if (body.dnd !== undefined) patch.dnd = v.bool(body.dnd) ? 1 : 0;
+    if (body.forwardTo !== undefined) {
+      // An extension or any dialable number; the dialplan stores it as digits.
+      patch.forward_to = normalizeForwardTarget(body.forwardTo, row.extension);
+    }
+    if (!Object.keys(patch).length) throw badRequest('Nothing to update');
+
+    const sets = Object.keys(patch).map((column) => `${column} = ?`).join(', ');
+    db_.run(`UPDATE extensions SET ${sets}, updated_at = ? WHERE id = ?`, [...Object.values(patch), now(), row.id]);
+    if (patch.display_name !== undefined || (patch.voicemail === 1 && !row.voicemail)) {
+      await generateLineGreetings(row.id, { refreshDefaults: true }).catch(() => null);
+    }
+    logEvent({
+      actor: account.email,
+      action: 'me.line_updated',
+      subject: row.extension,
+      detail: JSON.stringify(patch),
+      ip: request.ip,
+    });
+    // Forwarding, voicemail and DND are all read by the generated dialplan, so a
+    // saved change has to reach the switch now: without this the portal says the
+    // call forwards while the switch keeps ringing the old destination.
+    const applied = await applyAfterChange(request);
+    const fresh = db_.get(
+      `SELECT e.*, n.e164 FROM extensions e LEFT JOIN numbers n ON n.id = e.number_id WHERE e.id = ?`,
+      [row.id]
+    );
+    return { line: lineView(fresh), applied: applied || null };
+  });
+
+  /* -------------------------------------------------------------- mailbox -- */
+
+  /** A live mailbox, or the reason a mail client cannot use one yet. */
+  const mailboxOnServer = (account) => {
+    const row = mailboxRow(account.id);
+    if (!row || row.mode !== 'telno' || !row.provider_id) {
+      throw badRequest('This account has no Telno mailbox on the mail server yet');
+    }
+    return row;
+  };
+
+  const clientSettings = (row) => ({ ...stalwart.mailClientSettings(), address: row.address });
+
+  /**
+   * App passwords for the customer's own mail apps.
+   *
+   * The mailbox signs in through the identity provider, which most IMAP and
+   * SMTP clients cannot do. An app password is the credential those clients
+   * understand; the server keeps only its hash, so the secret is returned once. 
+   */
+  app.get('/me/mailbox/app-passwords', async (request) => {
+    const row = mailboxOnServer(request.account);
+    return {
+      items: await stalwart.listAppPasswords(row.provider_id),
+      settings: clientSettings(row),
+    };
+  });
+
+  app.post('/me/mailbox/app-passwords', async (request) => {
+    const row = mailboxOnServer(request.account);
+    const description = v.str(request.body?.description, { name: 'description', min: 2, max: 80 });
+    const created = await stalwart.createAppPassword(row.provider_id, description);
+    logEvent({
+      actor: request.account.email,
+      action: 'me.mail_app_password_created',
+      subject: row.address,
+      detail: description,
+      ip: request.ip,
+    });
+    return { appPassword: created, settings: clientSettings(row) };
+  });
+
+  app.delete('/me/mailbox/app-passwords/:id', async (request) => {
+    const row = mailboxOnServer(request.account);
+    await stalwart.removeAppPassword(row.provider_id, request.params.id);
+    logEvent({
+      actor: request.account.email,
+      action: 'me.mail_app_password_revoked',
+      subject: row.address,
+      detail: request.params.id,
+      ip: request.ip,
+    });
+    return { ok: true };
+  });
+
+  /** The address, its aliases, and whether the mail server has it yet. */
+  app.get('/me/mailbox', async (request) => ({ mailbox: mailboxViewFor(request.account) }));
+
+  /**
+   * Ask for the Telno mailbox now, whether the account never had one or opted
+   * out earlier and changed its mind. One number is required, because the
+   * address is the number.
+   */
+  app.post('/me/mailbox', async (request) => {
+    const mailbox = await assignMailbox(request.account, {
+      localPart: v.str(request.body?.localPart, { name: 'localPart', max: 15, required: false }),
+    });
+    logEvent({
+      actor: request.account.email,
+      action: 'me.mailbox_assigned',
+      subject: mailbox.address,
+      detail: JSON.stringify({ status: mailbox.status }),
+      ip: request.ip,
+    });
+    return { mailbox };
+  });
+
+  /**
+   * Opt out to a personal address, or come back to the Telno one. The mailbox is
+   * never deleted: a customer who returns finds their address and their mail.
+   */
+  app.patch('/me/mailbox', async (request) => {
+    const body = request.body || {};
+    const mode = v.oneOf(body.mode, ['telno', 'personal'], 'mode');
+    const mailbox =
+      mode === 'personal'
+        ? await optOut(request.account, v.email(body.personalEmail, { name: 'personalEmail' }))
+        : await useTelnoAddress(request.account);
+    logEvent({
+      actor: request.account.email,
+      action: 'me.mailbox_mode',
+      subject: mode,
+      detail: mailbox.personalEmail || mailbox.address,
+      ip: request.ip,
+    });
+    return { mailbox };
+  });
+
+  /* ------------------------------------------------------------- greetings -- */
+
+  const ownLine = (account, id) => {
+    const row = db_.get(
+      `SELECT e.*, n.e164 FROM extensions e LEFT JOIN numbers n ON n.id = e.number_id WHERE e.id = ?`,
+      [id]
+    );
+    if (!row || row.account_id !== account.id) throw notFound('That line is not on your account');
+    return row;
+  };
+
+  app.get('/me/line/:id/greeting', async (request) => {
+    const row = ownLine(request.account, request.params.id);
+    return { greeting: greetingView(row, request.account) };
+  });
+
+  /**
+   * The greeting is spoken from what the customer types. An empty field means
+   * the default sentence about their own line, never silence.
+   */
+  app.put('/me/line/:id/greeting', async (request) => {
+    const row = ownLine(request.account, request.params.id);
+    if (!row.voicemail) throw badRequest('This line has no voicemail box to greet a caller from');
+    const body = request.body || {};
+    const greeting = await saveLineGreeting(row.id, {
+      unavailable: v.str(body.unavailable, { name: 'unavailable', max: 600, required: false }),
+      busy: v.str(body.busy, { name: 'busy', max: 600, required: false }),
+      voice: v.str(body.voice, { name: 'voice', max: 60, required: false }),
+    });
+    logEvent({
+      actor: request.account.email,
+      action: 'me.greeting_updated',
+      subject: row.extension,
+      ip: request.ip,
+    });
+    return { greeting };
+  });
+
+  /** Hear the greeting exactly as the switch will play it. */
+  app.get('/me/line/:id/greeting/audio', async (request, reply) => {
+    const row = ownLine(request.account, request.params.id);
+    const kind = request.query?.kind === 'busy' ? 'busy' : 'unavail';
+    const audio = readGreeting(row.extension, kind);
+    if (!audio) throw notFound('This line has no recorded greeting yet');
+    reply.type('audio/wav');
+    return audio;
+  });
+
+  /**
+   * What changed on the customer's own lines, in the customer's words.
+   *
+   * The audit trail is the record; this is the part of it a subscriber is
+   * entitled to see about their own line, so forwarding, voicemail and
+   * do-not-disturb changes are described and nothing else is. Both edits from
+   * this portal and edits an operator made in the console are shown, because a
+   * line that changed without the customer touching it is exactly what they need
+   * to be able to see.
+   */
+  app.get('/me/activity', async (request) => {
+    const account = request.account;
+    const extensions = db_
+      .all('SELECT extension FROM extensions WHERE account_id = ?', [account.id])
+      .map((row) => String(row.extension));
+    if (!extensions.length) return { items: [] };
+    const rows = db_.all(
+      `SELECT id, at, actor, subject, detail FROM events
+        WHERE action IN ('me.line_updated', 'telephony.extension_updated')
+          AND subject IN (${extensions.map(() => '?').join(', ')})
+        ORDER BY at DESC, id DESC
+        LIMIT 50`,
+      extensions
+    );
+    const items = [];
+    for (const row of rows) {
+      for (const change of describeLineChange(row.detail)) {
+        items.push({
+          id: `${row.id}-${change.field}`,
+          at: row.at,
+          extension: row.subject,
+          field: change.field,
+          text: change.text,
+          actor:
+            String(row.actor).toLowerCase() === String(account.email).toLowerCase() ? 'you' : 'support',
+        });
+      }
+    }
+    return { items: items.slice(0, 30) };
+  });
+
+  /** The catalog, for a customer who wants to move up or down a plan. */
+  app.get('/me/plans', async () => ({ plans: entitlementPlans() }));
+}
+
+/** The plans the portal may show: the ones on sale, without the add-on flags. */
+function entitlementPlans() {
+  const rows = db_.all(
+    "SELECT * FROM plans WHERE active = 1 AND COALESCE(internal, 0) = 0 ORDER BY audience, sort_order, price_cents"
+  );
+  return rows.map((row) => planView(row, []));
+}
+
+/* ----------------------------------------------------------- ownership -- */
+
+const inList = (column, values) => `${column} IN (${values.map(() => '?').join(', ')})`;
+
+/**
+ * Everything one account owns: its lines, the numbers behind them, and the
+ * E.164 addresses those numbers answer on. Every query below starts here, so
+ * "my calls" cannot become "every call" by leaving a filter out.
+ */
+function ownedScope(accountId) {
+  const lines = db_.all(
+    `SELECT e.*, n.e164 FROM extensions e
+       LEFT JOIN numbers n ON n.id = e.number_id
+      WHERE e.account_id = ?
+      ORDER BY CAST(e.extension AS INTEGER), e.extension`,
+    [accountId]
+  );
+  const numbers = db_.all(
+    `SELECT DISTINCT n.* FROM numbers n
+       LEFT JOIN extensions e ON e.number_id = n.id
+      WHERE n.account_id = ? OR e.account_id = ?
+      ORDER BY n.e164`,
+    [accountId, accountId]
+  );
+  return {
+    lines,
+    numbers,
+    extensions: [...new Set(lines.map((line) => line.extension).filter(Boolean))],
+    numberIds: [...new Set(numbers.map((row) => row.id).filter(Boolean))],
+    e164: [...new Set(numbers.map((row) => row.e164).filter(Boolean))],
+  };
+}
+
+/** A WHERE fragment for tables that carry some of those columns, or null. */
+function scopeFilter(scope, { extension = false, from = '', to = '', numberId = true } = {}) {
+  const clauses = [];
+  const params = [];
+  if (extension && scope.extensions.length) {
+    clauses.push(inList('extension', scope.extensions));
+    params.push(...scope.extensions);
+  }
+  if (numberId && scope.numberIds.length) {
+    clauses.push(inList('number_id', scope.numberIds));
+    params.push(...scope.numberIds);
+  }
+  if (from && scope.e164.length) {
+    clauses.push(inList(from, scope.e164));
+    params.push(...scope.e164);
+  }
+  if (to && scope.e164.length) {
+    clauses.push(inList(to, scope.e164));
+    params.push(...scope.e164);
+  }
+  return clauses.length ? { sql: `(${clauses.join(' OR ')})`, params } : null;
+}
+
+const callBelongsTo = (scope, row) =>
+  scope.extensions.includes(row.extension) ||
+  scope.e164.includes(row.to_number) ||
+  scope.e164.includes(row.from_number);
+
+const voicemailBelongsTo = (scope, row) =>
+  scope.extensions.includes(row.extension) || scope.numberIds.includes(row.number_id);
+
+const messageBelongsTo = (scope, row) =>
+  scope.numberIds.includes(row.number_id) ||
+  scope.e164.includes(row.from_e164) ||
+  scope.e164.includes(row.to_e164);
+
+const faxBelongsTo = (scope, row) =>
+  scope.numberIds.includes(row.number_id) ||
+  scope.e164.includes(row.from_e164) ||
+  scope.e164.includes(row.to_e164);
+
+/**
+ * The fax, if this account may look at it.
+ *
+ * A fax belongs to the number on it — the one that received it or the one that
+ * sent it — so an inbound fax is as much the customer's as an outbound one. The
+ * registry belongs to the operator besides: an administrator opening a fax's
+ * pages is doing the operator's work, and their own numbers are not the
+ * boundary of what they may read. `direction` narrows the answer where the
+ * caller is about to act on it (only an outbound fax can be sent or attached).
+ */
+function ownedFax(account, id, direction = '') {
+  const row = db_.get('SELECT * FROM faxes WHERE id = ?', [id]);
+  const staff = (account.account_kind || 'staff') !== 'customer';
+  const wrongKind = direction && row && row.direction !== direction;
+  if (!row || wrongKind || (!staff && !faxBelongsTo(ownedScope(account.id), row))) {
+    throw notFound('That fax is not on your account');
+  }
+  return row;
+}
+
+const customerFaxView = (row) => ({
+  id: row.id,
+  direction: row.direction,
+  from: formatNumber(row.from_e164),
+  to: formatNumber(row.to_e164),
+  pages: row.pages || 0,
+  status: row.status,
+  subject: row.subject || '',
+  body: row.body || '',
+  error: row.error || '',
+  at: row.at,
+  attachmentUrl: row.attachment ? `/api/me/fax/${row.id}/attachment` : '',
+});
+
+const agentView = (row, scope) => {
+  const number = scope.numbers.find((item) => item.id === row.number_id);
+  return {
+    id: row.id,
+    name: row.name,
+    greeting: row.greeting || '',
+    status: row.status,
+    number: number ? formatNumber(number.e164) : '',
+    callsHandled: row.calls_handled || 0,
+    avgHandlingSec: row.avg_handling_sec || 0,
+    updatedAt: row.updated_at,
+  };
+};
+
+/** Streams one stored audio file or attachment; the caller has proven ownership. */
+function streamMedia(reply, name) {
+  const info = describeMedia(name);
+  if (!info) throw notFound('No file stored for this record');
+  reply.header('accept-ranges', 'bytes');
+  reply.header('cache-control', 'private, no-store');
+  reply.header('content-length', info.size);
+  return reply.type(info.type || 'application/octet-stream').send(readStream(name));
+}

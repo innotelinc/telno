@@ -1,0 +1,21 @@
+{
+  "tenant": "Denovo Credit Corp",
+  "lines": [
+    {
+      "port": 1,
+      "label": "Front desk",
+      "user": "7745057135",
+      "authId": "7745057135",
+      "password": "set-me",
+      "voicemail": "*97"
+    },
+    {
+      "port": 2,
+      "label": "Back office",
+      "user": "8579901777",
+      "authId": "8579901777",
+      "password": "set-me",
+      "voicemail": "*97"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
-# Build inputs are copied explicitly; everything else is host state that would
-# only invalidate the cache or leak a secret into a layer.
+# Host state, never a build input. The platform image is built from
+# apps/platform (see build.sh), so this file only keeps a stray root-context
+# build from dragging the checkout's history and secrets into a layer.
 .git
 .gitignore
 .github
@@ -14,4 +15,3 @@ node_modules
 docs
 certs
 telno*.tar.gz
-apps/imports

@@ -1,0 +1,146 @@
+name: checks
+
+# Every console is a dependency-free ES module tree, so the meaningful check is that
+# every file parses and the plan builder still produces what the device expects.
+# That is cheap enough to run on every push and every pull request.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs once rather than per runtime: it inspects the tracked tree, so the answer
+  # cannot differ between Node versions.
+  secrets:
+    name: No committed credentials
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tracked tree
+        run: bash .github/scripts/guard-secrets.sh
+
+  syntax:
+    name: Console checks (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 20 is the floor declared in every package.json; the newer one catches
+        # anything that has started warning on a more recent runtime.
+        node: ['20', '22']
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Node version
+        run: node --version
+
+      - name: T54W console
+        run: npm run check
+
+      - name: HT802 console
+        run: npm run check:ht802
+
+      - name: DP750 console
+        run: npm run check:dp750
+
+      - name: Landing page
+        run: npm run check:hub
+
+      # Named separately from the aggregate run below. The DP750 suite is the one
+      # that exercises the provisioning gate, the read-back apply and the MAC-named
+      # file against a fake base, and it is the suite a Node discovery change would
+      # drop without this step noticing.
+      - name: DP750 console behaviour
+        run: npm --prefix dp750 test
+
+      # The same single command a developer runs, so the aggregate cannot rot
+      # into a green-but-incomplete suite unnoticed.
+      - name: Every console's behaviour
+        run: npm test
+
+      - name: Provisioning still builds a plan
+        working-directory: ht802
+        run: |
+          node --input-type=module -e "
+          import { normalisePlan, valuesForPlan, buildXml } from './server/provisioning.mjs';
+          const plan = normalisePlan({
+            lines: [
+              { port: 1, user: '1001', password: 'x', server: '127.0.0.1' },
+              { port: 2, user: '1002', password: 'x', server: '127.0.0.1' },
+            ],
+          });
+          const blocking = plan.problems.filter((p) => p.severity !== 'skip');
+          if (blocking.length) {
+            console.error(JSON.stringify(blocking, null, 2));
+            process.exit(1);
+          }
+          const { values } = valuesForPlan(plan);
+          // Port N must be pinned to profile N, or a port can end up on the other
+          // port's server — the failure this console exists to prevent.
+          if (values.P4150 !== '0' || values.P4151 !== '1') {
+            console.error('profile binding wrong:', values.P4150, values.P4151);
+            process.exit(1);
+          }
+          const xml = buildXml(plan, { mac: '001122334455' });
+          if (!xml.includes('<P4151>1</P4151>')) {
+            console.error('profile binding missing from the provisioning file');
+            process.exit(1);
+          }
+          console.log('plan ok:', Object.keys(values).sort().join(' '));
+          "
+
+      - name: Registration diagnostic refuses to invent a server
+        working-directory: ht802
+        run: |
+          node --input-type=module -e "
+          import { probeRegistration } from './server/registrar.mjs';
+          let refused = false;
+          try {
+            await probeRegistration({ user: '1001', authId: '1001', password: 'x', server: '' });
+          } catch (error) {
+            refused = error.code === 'no_server';
+          }
+          if (!refused) {
+            console.error('a line with no server was not rejected');
+            process.exit(1);
+          }
+          console.log('diagnostic rejects a line with no server');
+          "
+
+      # The DP750 base has two strides: credentials by one, server by 700. A plan
+      # that got this wrong would still build, and register nothing.
+      - name: DP750 plan keeps each account family on its own stride
+        working-directory: dp750
+        run: |
+          node --input-type=module -e "
+          import { normalisePlan, valuesForPlan } from './server/provisioning.mjs';
+          const plan = normalisePlan({
+            accounts: [
+              { account: 1, user: '201', password: 'x', server: '127.0.0.1' },
+              { account: 2, user: '202', password: 'y', server: '127.0.0.1' },
+            ],
+          });
+          const blocking = plan.problems.filter((p) => p.severity !== 'skip');
+          if (blocking.length) {
+            console.error(JSON.stringify(blocking, null, 2));
+            process.exit(1);
+          }
+          const { values } = valuesForPlan(plan);
+          const wrong = [['P4061', '202'], ['P4121', 'y'], ['P747', '127.0.0.1'], ['P4151', '1']]
+            .filter(([key, want]) => values[key] !== want);
+          if (wrong.length) {
+            console.error('account 2 landed in the wrong place:', JSON.stringify(wrong));
+            process.exit(1);
+          }
+          console.log('plan ok:', Object.keys(values).sort().join(' '));
+          "

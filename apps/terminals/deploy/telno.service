@@ -1,0 +1,51 @@
+[Unit]
+# telno.service — the whole estate as one service.
+#
+# The hub and the three consoles are one product line, so they get one unit:
+# `systemctl restart telno` restarts the estate, and `journalctl -u telno` is the
+# one place their output goes. Install to /etc/systemd/system/telno.service; the
+# README explains the paths this assumes.
+Description=Telno estate — landing page and the T54W, HT802 and DP750 consoles
+Documentation=file:///opt/telno-terminals/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=telno
+Group=telno
+WorkingDirectory=/opt/telno-terminals
+
+# Credentials and addresses live here, not in this file: a platform API key should
+# not be world-readable in /etc. `-` means the estate still starts without it, and
+# each console then reports itself as unlinked.
+EnvironmentFile=-/etc/telno/estate.env
+Environment=NODE_ENV=production
+
+ExecStart=/usr/bin/node scripts/start-all.mjs
+
+# A console that dies takes the set with it, so let the set come back rather than
+# leaving an operator with two of three products and no obvious reason.
+Restart=on-failure
+RestartSec=5
+# The consoles run children of their own; stop them with the unit, not after it.
+KillMode=mixed
+TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
+
+# The estate reads phones on the LAN and writes its provisioning files and nothing
+# else. A console that needs more than that is a bug worth failing on.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/opt/telno-terminals
+
+[Install]
+WantedBy=multi-user.target

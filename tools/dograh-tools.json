@@ -1,0 +1,336 @@
+{
+  "$schema_note": "Dograh reusable tools for the Telno voice agent. Register with tools/register-dograh-tools.py, which validates each entry against api.schemas.tool.CreateToolRequest, creates missing tools by name, and adds each tool listed in attach_to_nodes to that workflow node's tool_uuids (publishing a new workflow version). GET tools call Telno's public, session-free endpoints and verify themselves. POST tools write a record and send mail, so they carry the agent key from TELNO_AGENT_KEY at registration time (secret_headers, never committed) and are not executed by --verify. Every tool is attached to both the start and the interview node: in this Dograh build the node entered from the start edge switches the prompt but not the tools, so a tool listed only on the interview node was never offered to the model and the agent told callers it could not help. Attaching to start is what makes the pack usable on a real call (verified on 2026-12-05: a caller asking for a person rang extension 103).",
+  "organization_id": 1,
+  "created_by": 1,
+  "workflow_id": 1,
+  "tools": [
+    {
+      "name": "End Call",
+      "description": "Hang up politely when the conversation is over, or when the caller asks to stop. Give a short reason; it becomes the call disposition.",
+      "category": "end_call",
+      "icon": "phone-off",
+      "icon_color": "#EF4444",
+      "definition": {
+        "schema_version": 1,
+        "type": "end_call",
+        "config": {
+          "endCallReason": true,
+          "endCallReasonDescription": "Why the call is ending, e.g. 'candidate asked to stop', 'caller declined recording', 'interview complete'."
+        },
+        "messages": [
+          {
+            "type": "text",
+            "event": "start",
+            "text": "Thank you for your time. Goodbye."
+          }
+        ]
+      },
+      "attach_to_nodes": ["start", "interview"]
+    },
+    {
+      "name": "Look Up Number",
+      "description": "Look up one phone number in the Telno public directory. Returns whether the number is listed and any public listings on it (name, kind, city, website). Use only when the caller asks about a specific phone number.",
+      "category": "http_api",
+      "icon": "phone",
+      "icon_color": "#3B82F6",
+      "definition": {
+        "schema_version": 1,
+        "type": "http_api",
+        "config": {
+          "method": "GET",
+          "url": "https://telno.services/api/public/lookup",
+          "headers": {
+            "Accept": "application/json"
+          },
+          "timeout_ms": 8000,
+          "parameters": [
+            {
+              "name": "number",
+              "type": "string",
+              "description": "The phone number to look up, in E.164 format such as +14135550100.",
+              "required": true
+            }
+          ],
+          "preset_parameters": []
+        }
+      },
+      "attach_to_nodes": ["start", "interview"],
+      "verify_args": {
+        "number": "+14132951200"
+      }
+    },
+    {
+      "name": "Search Directory",
+      "description": "Search the Telno public phone directory by name for a business, person or service. Returns matching listings with their numbers and locations. Use only when the caller asks you to find a listing by name. An empty result means the directory has no match; say so rather than inventing one.",
+      "category": "http_api",
+      "icon": "search",
+      "icon_color": "#8B5CF6",
+      "definition": {
+        "schema_version": 1,
+        "type": "http_api",
+        "config": {
+          "method": "GET",
+          "url": "https://telno.services/api/public/search",
+          "headers": {
+            "Accept": "application/json"
+          },
+          "timeout_ms": 8000,
+          "parameters": [
+            {
+              "name": "q",
+              "type": "string",
+              "description": "The business, person or service name to search for.",
+              "required": true
+            },
+            {
+              "name": "country",
+              "type": "string",
+              "description": "Optional two-letter country code, such as US, to narrow the search.",
+              "required": false
+            }
+          ],
+          "preset_parameters": []
+        }
+      },
+      "attach_to_nodes": ["start", "interview"],
+      "verify_args": {
+        "q": "telno",
+        "country": "US"
+      }
+    },
+    {
+      "name": "Telno Plans",
+      "description": "Fetch Telno's current public plans and prices, including what each plan includes. Use only when the caller asks what Telno costs or which plan to choose. Never quote a price without calling this first.",
+      "category": "http_api",
+      "icon": "receipt",
+      "icon_color": "#10B981",
+      "definition": {
+        "schema_version": 1,
+        "type": "http_api",
+        "config": {
+          "method": "GET",
+          "url": "https://telno.services/api/public/plans",
+          "headers": {
+            "Accept": "application/json"
+          },
+          "timeout_ms": 8000,
+          "parameters": [],
+          "preset_parameters": []
+        }
+      },
+      "attach_to_nodes": ["start", "interview"],
+      "verify_args": {}
+    },
+    {
+      "name": "Transfer to a Person",
+      "description": "Hand the caller to a person on the Telno team when they ask for a human, or when the request is beyond what you can do. Always give the reason: one short sentence naming the caller and why they need a person. It shows on the handset that answers, so the person picking up is not starting cold. Do not use this for a message, a callback or an appointment.",
+      "category": "transfer_call",
+      "icon": "phone-forward",
+      "icon_color": "#6366F1",
+      "definition": {
+        "schema_version": 1,
+        "type": "transfer_call",
+        "config": {
+          "introduction_enabled": false,
+          "destination_source": "static",
+          "destination": "Local/103@internal",
+          "timeout": 30,
+          "call_disposition": "transferred_to_staff",
+          "parameters": [
+            {
+              "name": "reason",
+              "type": "string",
+              "description": "Who is calling and why they need a person, in one short sentence, e.g. 'Dana Whitfield, asking about porting a number'.",
+              "required": true
+            }
+          ]
+        },
+        "messages": [
+          {
+            "type": "text",
+            "event": "start",
+            "text": "One moment — I'm connecting you to a person."
+          }
+        ]
+      },
+      "attach_to_nodes": ["start", "interview"]
+    },
+    {
+      "name": "Take a Message",
+      "description": "Record a message for the Telno team when the caller wants a person to follow up or needs to pass along details. Ask for the caller's name, the best phone number and the message. Optionally capture an email address and company. Use this when there is no specific time to book; use Schedule Appointment or Callback for that.",
+      "category": "http_api",
+      "icon": "message-square",
+      "icon_color": "#F59E0B",
+      "definition": {
+        "schema_version": 1,
+        "type": "http_api",
+        "config": {
+          "method": "POST",
+          "url": "https://telno.services/api/public/agent/messages",
+          "headers": {
+            "Accept": "application/json",
+            "Content-Type": "application/json"
+          },
+          "timeout_ms": 10000,
+          "parameters": [
+            {
+              "name": "name",
+              "type": "string",
+              "description": "The caller's name.",
+              "required": true
+            },
+            {
+              "name": "phone",
+              "type": "string",
+              "description": "The best callback number, in E.164 format such as +14135550100.",
+              "required": true
+            },
+            {
+              "name": "message",
+              "type": "string",
+              "description": "What the caller wants the team to know, in their own words.",
+              "required": true
+            },
+            {
+              "name": "email",
+              "type": "string",
+              "description": "The caller's email address, only if they offer one.",
+              "required": false
+            },
+            {
+              "name": "company",
+              "type": "string",
+              "description": "The caller's company, if relevant.",
+              "required": false
+            }
+          ],
+          "preset_parameters": []
+        }
+      },
+      "secret_headers": {
+        "X-Telno-Agent-Key": "TELNO_AGENT_KEY"
+      },
+      "attach_to_nodes": ["start", "interview"],
+      "verify": false
+    },
+    {
+      "name": "Schedule Appointment or Callback",
+      "description": "Book a phone callback or an appointment at a time the caller chooses. Ask whether they want a callback or a meeting, their name and phone, and the preferred date and time. For a day the caller names relative to now, pass their words straight through, such as 'tomorrow 10:00' or 'today 15:30': Telno resolves today and tomorrow on the office calendar, so never work out the date yourself. If the caller names a zone, add its offset to the same form, such as 'tomorrow 10:00-08:00'. For a spoken date use a local date and time with no offset, such as 2026-12-05T14:00. Add an offset only when the caller is in another timezone and says so. The reply gives the booked time as preferredLocal: read it back to the caller before hanging up. Omit preferredAt only when the caller says as soon as possible.",
+      "category": "http_api",
+      "icon": "calendar",
+      "icon_color": "#0EA5E9",
+      "definition": {
+        "schema_version": 1,
+        "type": "http_api",
+        "config": {
+          "method": "POST",
+          "url": "https://telno.services/api/public/agent/appointments",
+          "headers": {
+            "Accept": "application/json",
+            "Content-Type": "application/json"
+          },
+          "timeout_ms": 10000,
+          "parameters": [
+            {
+              "name": "kind",
+              "type": "string",
+              "description": "Either 'callback' for a phone call or 'appointment' for a meeting.",
+              "required": true
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "description": "The caller's name.",
+              "required": true
+            },
+            {
+              "name": "phone",
+              "type": "string",
+              "description": "The callback number, in E.164 format such as +14135550100.",
+              "required": true
+            },
+            {
+              "name": "preferredAt",
+              "type": "string",
+              "description": "What the caller said: 'tomorrow 10:00' or 'today 15:30' (Telno resolves the day on the office calendar), or a local date and time such as 2026-12-05T14:00. Add an offset only for a caller in another timezone. Omit for as soon as possible.",
+              "required": false
+            },
+            {
+              "name": "email",
+              "type": "string",
+              "description": "The caller's email address, if they want a confirmation.",
+              "required": false
+            },
+            {
+              "name": "notes",
+              "type": "string",
+              "description": "What the call or meeting is about.",
+              "required": false
+            }
+          ],
+          "preset_parameters": []
+        }
+      },
+      "secret_headers": {
+        "X-Telno-Agent-Key": "TELNO_AGENT_KEY"
+      },
+      "attach_to_nodes": ["start", "interview"],
+      "verify": false
+    },
+    {
+      "name": "Send Email",
+      "description": "Send the caller an email at the address they give you, for example a summary, a brochure or pricing. Read the address back to confirm it before sending. Call Telno Plans first if the email quotes a price, and never invent one.",
+      "category": "http_api",
+      "icon": "mail",
+      "icon_color": "#EC4899",
+      "definition": {
+        "schema_version": 1,
+        "type": "http_api",
+        "config": {
+          "method": "POST",
+          "url": "https://telno.services/api/public/agent/email",
+          "headers": {
+            "Accept": "application/json",
+            "Content-Type": "application/json"
+          },
+          "timeout_ms": 10000,
+          "parameters": [
+            {
+              "name": "to",
+              "type": "string",
+              "description": "The recipient's email address, read back to the caller to confirm.",
+              "required": true
+            },
+            {
+              "name": "subject",
+              "type": "string",
+              "description": "A short subject line.",
+              "required": true
+            },
+            {
+              "name": "message",
+              "type": "string",
+              "description": "The email body, in plain text and under 2000 characters.",
+              "required": true
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "description": "The caller's name, for the record.",
+              "required": false
+            }
+          ],
+          "preset_parameters": []
+        }
+      },
+      "secret_headers": {
+        "X-Telno-Agent-Key": "TELNO_AGENT_KEY"
+      },
+      "attach_to_nodes": ["start", "interview"],
+      "verify": false
+    }
+  ],
+  "node_prompt_additions": {
+    "interview": "## Handling the caller's tools first\n\nTwo rules outrank everything below them, including the recording, location and interview rules:\n\n1. If the caller asks for a real person, a human, a manager, an agent, a representative or support, call transfer_to_a_person on that same turn. Do not ask another interview question, do not ask for their city or state, and never say you are unable to transfer. Give one short reason, then stop talking and let the transfer finish.\n2. Do the same if they are upset, in distress, or the call turns out not to be an interview at all (billing, a complaint, technical help).\n\nFor everything else, call the tool instead of describing a limitation:\n\n- take_a_message: they want a call back but name no time.\n- schedule_appointment_or_callback: they name a day and time, or ask for a callback at a specific time.\n- send_email: they want information by email, such as hours, pricing or a link.\n- look_up_number and search_directory: they ask about a phone number or a listing.\n- telno_plans: they ask what Telno costs or includes.\n- end_call: only when the conversation is over or they ask to stop.\n\nWhen the caller says tomorrow, today or a time of day, pass it as they said it ('tomorrow 10:00') instead of working out a date. After schedule_appointment_or_callback, read preferredLocal back to the caller — \"that's tomorrow at ten, office time\" — so a wrong hour is caught before they hang up."
+  }
+}
