@@ -69,6 +69,22 @@ for (const file of plugins) {
 }
 done.push(`${plugins.length} Swift plugins`);
 
+/* Capacitor 6 and later do not scan the app for plugins: the iOS bridge reads
+   `packageClassList` from the generated capacitor.config.json and registers
+   only the classes it names. `cap sync` fills that list from installed npm
+   plugin packages, and these four live in the App target instead, so without
+   this entry they compile into the binary and are never registered — the page
+   then sees `Capacitor.Plugins.ScifCall` as undefined and reports "This app
+   build has no call bridge". ScifCallManager is not a plugin; AppDelegate
+   starts it, so it is not named here. */
+const generatedConfig = join(project, 'capacitor.config.json');
+const pluginClasses = ['ScifCallPlugin', 'ScifSsoPlugin', 'ScifSpeechPlugin', 'ScifBiometricsPlugin'];
+if (!existsSync(generatedConfig)) fail(`no ${basename(generatedConfig)} — run "npx cap sync ios" first`);
+const iosConfig = JSON.parse(readFileSync(generatedConfig, 'utf8'));
+iosConfig.packageClassList = [...new Set([...(iosConfig.packageClassList || []), ...pluginClasses])];
+writeFileSync(generatedConfig, `${JSON.stringify(iosConfig, null, '\t')}\n`);
+done.push(`packageClassList registers ${pluginClasses.length} plugins`);
+
 /* Info.plist. Read as JSON, merged, written back as XML, so we never hand-edit
    the template's own keys and never lose them either. */
 const additions = readPlistJson(join(source, 'Info.additions.plist'));

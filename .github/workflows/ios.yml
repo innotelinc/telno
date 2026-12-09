@@ -221,6 +221,16 @@ jobs:
             }
           done
           echo "Five plugins in Sources"
+          # Capacitor registers only the classes packageClassList names, and
+          # `cap sync` fills that list from npm plugins. A build that compiles
+          # these but omits them here has no bridge in the WebView.
+          for plugin in ScifCallPlugin ScifSsoPlugin ScifSpeechPlugin ScifBiometricsPlugin; do
+            grep -q "\"$plugin\"" ios/App/App/capacitor.config.json || {
+              echo "$plugin is missing from packageClassList — the app would have no call bridge"
+              exit 1
+            }
+          done
+          echo "Four plugins in packageClassList"
           /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' ios/App/App/Info.plist | tr '\n' ' '
           echo
           /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' ios/App/App/Info.plist
