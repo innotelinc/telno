@@ -1,0 +1,74 @@
+/**
+ * Inbound texts, from the carrier and from the switch.
+ *
+ * The switch path needs no route at all: the dialplan writes the text to the
+ * inbox and `sweepSmsInbox` picks it up. This route is the other way in — the
+ * carrier posting to a URL it was given — which works even on a trunk whose
+ * SIP MESSAGE handling is not set up yet.
+ *
+ * A carrier has no session, so this is under `/api/public`: the token in the URL
+ * is what proves the caller is the carrier, and it is compared in constant time.
+ * Both paths end in `recordInbound`, which is what makes a text that arrives
+ * twice one row.
+ */
+import { config } from '../config.js';
+import { logEvent } from '../lib/audit.js';
+import { recordInbound, smsStatus, tokenMatches } from '../lib/sms.js';
+
+export default async function smsRoutes(app) {
+  await app.register(async (scope) => {
+    // VoIP.ms posts a form, not JSON. Parsing it here keeps the rest of the API
+    // strict about content types.
+    scope.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (request, body, done) => {
+      try {
+        done(null, Object.fromEntries(new URLSearchParams(body || '')));
+      } catch (err) {
+        done(err);
+      }
+    });
+
+    // The carrier's portal saves a callback URL by asking it for one first; a GET
+    // is answered so "save" cannot fail on a 405.
+    scope.get('/public/sms/voipms', async (request, reply) => reply.type('text/plain').send('ok'));
+
+    scope.post(
+      '/public/sms/voipms',
+      { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        const body = request.body && typeof request.body === 'object' ? request.body : {};
+        const token = String(request.headers['x-sms-token'] || request.query?.token || body.token || '');
+        if (!tokenMatches(token)) {
+          // 401 rather than 200: a wrong token is a configuration fault an
+          // operator has to see, not a delivery that silently vanishes.
+          logEvent({ actor: 'carrier', action: 'sms.webhook_rejected', detail: 'bad token', ip: request.ip });
+          reply.status(401);
+          return { error: { code: 'bad_token', message: 'The SMS callback token does not match' } };
+        }
+        const result = recordInbound({
+          from: body.from || body.src || body.caller || body.sender,
+          to: body.to || body.did || body.dst,
+          body: body.message || body.body || body.text || body.content,
+          type: body.type || body.content_type || '',
+          media: body.media || body.media_url || body.mediaUrl,
+          providerId: body.id || body.message_id || body.uid,
+        });
+        // A retry the carrier made after it already succeeded is answered 200:
+        // the text is stored, and asking it to try again would only repeat that.
+        reply.status(result.duplicate ? 200 : 201);
+        return { ok: true, kind: result.channel, id: result.id, duplicate: result.duplicate };
+      }
+    );
+  });
+
+  /**
+   * What the Messages and Health screens can say about this install.
+   *
+   * Staff only: the answer carries the callback URL, and that URL carries the
+   * token. Left open, anyone on the internet could read the token and post
+   * texts into the console as if they were the carrier.
+   */
+  app.get('/sms/health', { preHandler: app.requireRole('owner', 'operator') }, async () => ({
+    ...(await smsStatus()),
+    publicUrl: config.publicUrl,
+  }));
+}

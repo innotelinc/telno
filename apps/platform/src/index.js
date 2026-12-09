@@ -7,6 +7,7 @@ import { startTelephony } from './telephony/index.js';
 import { ami } from './telephony/ami.js';
 import { startLineEvents } from './routes/softphone.js';
 import { startFax } from './lib/fax.js';
+import { startSms } from './lib/sms.js';
 import { writeConfigs } from './telephony/provision.js';
 import { startReminderSweep } from './lib/reminders.js';
 import { startRentalSweep } from './lib/rentals.js';
@@ -120,6 +121,9 @@ ami().once('connected', async () => {
 // turns what the switch already received into rows — including anything that
 // arrived while the API was restarting.
 startFax();
+// Texts are handed over the same way a fax is, so the inbox is swept from boot:
+// a text that arrived while the API was restarting is still on the volume.
+startSms();
 // Line events (a call ringing, a call parked) drive the push that wakes a
 // phone. They are followed from boot because the phone that is not in the
 // console is the one that most needs the call.

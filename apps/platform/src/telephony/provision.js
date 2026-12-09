@@ -295,6 +295,11 @@ function pjsip(extensions, trunks, tls = tlsPaths()) {
       `[${id}-endpoint]`,
       'type=endpoint',
       `context=${safe(trunk.context, 'from-trunk')}`,
+      // A text is not a call, so there is no channel for chan_pjsip to hand an
+      // inbound MESSAGE to: it looks up `message_context` on the endpoint that
+      // identified the sender. Without it the switch answers with no route and
+      // the text is dropped, while the call path looks perfectly healthy.
+      'message_context=sms-in',
       // An endpoint callerid is not just the outbound default: chan_pjsip also
       // stamps it onto calls arriving on the trunk, which replaced the real
       // caller's number with the trunk DID. Take the identity the carrier sent;
@@ -531,6 +536,10 @@ const anyContact = (num) =>
 
 /** Where the switch keeps received documents and outbound staging files. */
 export const faxDir = () => String(config.fax.dir || join(config.dataDir, 'faxes')).replace(/\/+$/, '');
+
+/** Where the dialplan leaves a received text for the API's sweep to read. */
+export const smsInboxPath = () =>
+  `${String(config.sms.dir || join(config.dataDir, 'sms')).replace(/\/+$/, '')}/in`;
 
 function faxConf() {
   return [
@@ -847,6 +856,30 @@ function dialplan(
     '[from-internal]',
     'exten => _X.,1,Goto(internal,${EXTEN},1)',
     'exten => _+X.,1,Goto(outbound,${EXTEN},1)',
+    ''
+  );
+
+  // A received text never reaches [from-trunk]: it is a SIP MESSAGE, not a call,
+  // and chan_pjsip runs it in the trunk endpoint's `message_context`. This is
+  // that context. The switch cannot call the platform, so the text is written to
+  // the data volume as a receipt the API sweeps up — the same hand-over fax
+  // reception uses. `al` appends and ends the line, so a text is four header
+  // lines followed by its body.
+  out.push(
+    ';[sms] texts the carrier delivered over SIP, handed to the platform',
+    '[sms-in]',
+    'exten => _X.,1,NoOp(SMS from ${MESSAGE(from)} to ${MESSAGE_DATA(X-SMS-To)})',
+    ` same => n,Set(TELNO_SMS_FILE=${smsInboxPath()}/\${UNIQUEID}.msg)`,
+    // The carrier names the DID it addressed; an X-SMS-To that is absent falls
+    // back to the line the routing context recorded for this call.
+    ' same => n,Set(TELNO_SMS_DID=${MESSAGE_DATA(X-SMS-To)})',
+    ' same => n,Set(TELNO_SMS_DID=${IF($["${TELNO_SMS_DID}"=""]?${TELNO_DID}:${TELNO_SMS_DID})})',
+    ' same => n,Set(FILE(${TELNO_SMS_FILE},,,al)=from: ${MESSAGE(from)})',
+    ' same => n,Set(FILE(${TELNO_SMS_FILE},,,al)=to: ${TELNO_SMS_DID})',
+    ' same => n,Set(FILE(${TELNO_SMS_FILE},,,al)=type: ${MESSAGE_DATA(Content-Type)})',
+    ' same => n,Set(FILE(${TELNO_SMS_FILE},,,al)=body:)',
+    ' same => n,Set(FILE(${TELNO_SMS_FILE},,,al)=${MESSAGE(body)})',
+    ' same => n,Hangup()',
     ''
   );
 

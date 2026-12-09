@@ -282,12 +282,20 @@ function migrate(db) {
     // fax line sends with. Existing rows get the text preset.
     ['faxes', 'preset', "TEXT NOT NULL DEFAULT 'letter'"],
     ['numbers', 'fax_preset', "TEXT NOT NULL DEFAULT 'letter'"],
+    // The carrier's (or the switch's) own name for a text. Unique, so the same
+    // text arriving over SIP and over the carrier's callback — or a callback the
+    // carrier retried — is one row rather than two unread messages.
+    ['messages', 'provider_id', 'TEXT'],
   ];
   for (const [table, column, type] of additions) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
   }
+  // Inbound texts are deduplicated on the carrier's id. NULLs are allowed to
+  // repeat in SQLite's unique index, so the outbound rows and the texts that
+  // arrived without an id are unaffected.
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_provider ON messages (provider_id)');
 
   // Existing rows predate the custom flag. A greeting that is the platform's
   // own two-sentence default is marked not-custom, so it can be refreshed;
