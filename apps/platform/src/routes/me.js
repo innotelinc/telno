@@ -1,19 +1,24 @@
 import { extname } from 'node:path';
 import { db_, newId, now } from '../db/index.js';
-import { formatNumber } from '../lib/e164.js';
+import { formatNumber, normalizeNumber } from '../lib/e164.js';
 import { entitlementFor, planView, subscriptionForAccount, subscriptionView } from '../lib/subscriptions.js';
 import { payUrlForInvoice, stripeConfigured } from '../lib/payments.js';
 import { publicBrand } from '../lib/brand.js';
 import { itemsFor } from '../lib/invoicing.js';
 import { profileView, saveProfile } from '../lib/profile.js';
 import { config } from '../config.js';
-import { notFound, badRequest, forbidden } from '../lib/errors.js';
+import { conflict, notFound, badRequest, forbidden } from '../lib/errors.js';
 import * as v from '../lib/validate.js';
 import { logEvent } from '../lib/audit.js';
 import { sendFax } from '../lib/fax.js';
 import { EXT_FOR_TYPE, describeMedia, mediaName, readStream, saveMedia } from '../lib/media.js';
 import { resolveNumber } from '../lib/registry.js';
-import { normalizeForwardTarget } from '../lib/extensions.js';
+import { lineForNewNumber, normalizeForwardTarget } from '../lib/extensions.js';
+import * as voipms from '../lib/carriers/voipms.js';
+import { monthPeriod, nextPeriod, parseBillingDate, recordRentalCharge } from '../lib/rentals.js';
+import { syncNumberToListing } from '../lib/profile.js';
+import { syncMailboxNumbers } from '../lib/mail-accounts.js';
+import { dograhConnection, listTools } from '../lib/dograh.js';
 import { ensureAccountGreetings, generateLineGreetings, greetingView, readGreeting, saveLineGreeting } from '../lib/greetings.js';
 import { assignMailbox, mailboxRow, mailboxViewFor, optOut, useTelnoAddress } from '../lib/mail-accounts.js';
 import * as stalwart from '../lib/stalwart.js';
@@ -122,6 +127,26 @@ export default async function meRoutes(app) {
   const voiceAgentsEntitled = (account) =>
     (account.account_kind || 'staff') !== 'customer' ||
     (entitlementFor(account).features || []).includes('voice-agents');
+
+  /**
+   * Whether this account may add a number of its own.
+   *
+   * A number is a recurring charge, so it needs an account in good standing and
+   * a live plan — the same line that decides whether the portal opens at all. A
+   * suspended account is refused in its own words rather than in a code.
+   */
+  const requirePurchasable = (account) => {
+    if (account.suspended_at) {
+      throw forbidden('This account is suspended. Settle the balance, or contact support, before adding a number.');
+    }
+    if ((account.account_kind || 'staff') === 'customer' && !entitlementFor(account).active) {
+      throw forbidden('A live plan is needed before adding a number.');
+    }
+  };
+  // A person who buys numbers by mistake, or a script that found the endpoint,
+  // should not be able to run up a carrier bill. Five is a small business.
+  const MAX_NUMBERS_PER_ACCOUNT = 5;
+  const retailPriceCents = () => Number(config.voipms.monthlyCostCents) || 0;
 
   const ownLines = (accountId) =>
     db_.all(
@@ -537,6 +562,159 @@ export default async function meRoutes(app) {
     db_.run(`UPDATE voice_agents SET ${sets}, updated_at = ? WHERE id = ?`, [...Object.values(patch), now(), row.id]);
     logEvent({ actor: request.account.email, action: 'me.agent_updated', subject: row.name, detail: JSON.stringify(patch), ip: request.ip });
     return { agent: agentView(db_.get('SELECT * FROM voice_agents WHERE id = ?', [row.id]), scope) };
+  });
+
+  /**
+   * The tools the agent answering this account may call.
+   *
+   * Gated on the voice-agents entitlement, in the same way — and by the same
+   * function — as the agent routes: an add-on that is not paid for gets no tool
+   * list, and the portal renders the shop window instead. A truly empty answer
+   * (not subscribed) is a 200 with `enabled: false`, because it is a state the
+   * page has to draw, not an error it has to report.
+   */
+  app.get('/me/voice-tools', async (request) => {
+    if (!voiceAgentsEntitled(request.account)) {
+      return { enabled: false, reason: 'voice_agents_not_in_plan', items: [] };
+    }
+    const connection = dograhConnection();
+    if (!connection.configured) return { enabled: true, configured: false, items: [], error: '' };
+    try {
+      return { enabled: true, configured: true, items: await listTools(connection), error: '' };
+    } catch (err) {
+      return { enabled: true, configured: true, items: [], error: err.message };
+    }
+  });
+
+  /**
+   * Numbers available to buy, for the customer's own account.
+   *
+   * Only a candidate list: nothing is reserved by searching, and a number can be
+   * taken between the search and the order. The carrier's refusal is reported as
+   * it comes, because "that number went while you were deciding" is a real
+   * answer and better than a generic failure.
+   */
+  app.get('/me/numbers/available', async (request) => {
+    requirePurchasable(request.account);
+    const query = v.str(request.query?.query, { name: 'query', max: 20, required: false });
+    const region = v.str(request.query?.region, { name: 'region', max: 2, required: false });
+    if (!query && !region) throw badRequest('Search by area code or by state');
+    const result = await voipms.searchNumbers({ country: 'US', region, query, limit: 12 });
+    return {
+      ...result,
+      // What the number costs a month, so the price is on the button rather than
+      // on a later invoice nobody expected.
+      priceCents: retailPriceCents(),
+      currency: config.voipms.currency,
+    };
+  });
+
+  /**
+   * Buy one number for this account.
+   *
+   * The same three records the operator's purchase writes: the number row (with
+   * its rent and the account that holds it), the month's rent charge, and the
+   * line the number answers — which is what gives a customer a second extension
+   * rather than a second DID ringing the first one. The carrier is ordered
+   * before any of that, so a refusal leaves nothing half-written here.
+   */
+  app.post('/me/numbers', async (request, reply) => {
+    const account = request.account;
+    requirePurchasable(account);
+
+    const held = db_.get('SELECT COUNT(*) AS n FROM numbers WHERE account_id = ?', [account.id])?.n || 0;
+    if (held >= MAX_NUMBERS_PER_ACCOUNT) {
+      throw forbidden(
+        `This account already holds ${held} numbers. Contact support if you need more than ${MAX_NUMBERS_PER_ACCOUNT}.`
+      );
+    }
+
+    const raw = v.str(request.body?.e164, { name: 'e164', max: 40 });
+    const parsed = normalizeNumber(raw);
+    if (!parsed.ok) throw badRequest(`That is not a usable number (${parsed.reason})`);
+    if (db_.get('SELECT id FROM numbers WHERE e164 = ?', [parsed.e164])) {
+      throw conflict(`${formatNumber(parsed.e164)} is already on this platform`);
+    }
+
+    // The carrier is the authority on whether the number is free, so it is
+    // ordered before a registry row exists. A refusal then leaves nothing to
+    // clean up here — a half-bought number is worse than a failed one.
+    voipms.assertConfigured();
+    await voipms.orderNumber(parsed.e164, { note: account.email || '' });
+    const number = resolveNumber(parsed.e164, {
+      source: 'voipms',
+      status: 'active',
+      carrier: 'voip.ms',
+      lineType: 'voip',
+      visibility: 'unlisted',
+    });
+
+    let info = null;
+    try {
+      info = await voipms.numberInfo(number.e164);
+    } catch {
+      info = null;
+    }
+
+    const stamp = now();
+    const cost = retailPriceCents();
+    const nextBilling =
+      parseBillingDate(info?.nextBillingAt) || `${nextPeriod()}-01T00:00:00.000Z`;
+    db_.run(
+      `UPDATE numbers
+          SET provider = 'voipms', provider_ref = ?, status = 'active',
+              monthly_cost_cents = ?, cost_currency = ?, rented_at = ?, next_billing_at = ?,
+              account_id = ?, carrier = 'voip.ms', region = COALESCE(NULLIF(region, ''), ?), updated_at = ?
+        WHERE id = ?`,
+      [
+        voipms.providerDid(number.e164),
+        cost,
+        config.voipms.currency,
+        stamp,
+        nextBilling,
+        account.id,
+        info?.description || '',
+        stamp,
+        number.id,
+      ]
+    );
+
+    const row = db_.get('SELECT * FROM numbers WHERE id = ?', [number.id]);
+    recordRentalCharge(row, { period: monthPeriod() });
+    syncNumberToListing(row.id);
+    const line = lineForNewNumber({
+      accountId: account.id,
+      email: account.email || '',
+      numberId: row.id,
+    });
+    // The mailbox is named after the first number and aliased for the rest, so
+    // a second number has to reach it too.
+    await syncMailboxNumbers(account.id).catch(() => null);
+    const applied = await applyAfterChange(request).catch(() => null);
+
+    logEvent({
+      actor: account.email,
+      action: 'me.number_bought',
+      subject: row.e164,
+      detail: JSON.stringify({ cost, extension: line?.extension || '' }),
+      ip: request.ip,
+    });
+    reply.status(201);
+    return {
+      number: {
+        id: row.id,
+        e164: row.e164,
+        display: formatNumber(row.e164),
+        monthlyCostCents: cost,
+        currency: config.voipms.currency,
+        nextBillingAt: row.next_billing_at,
+      },
+      line: line ? { id: line.id, extension: line.extension } : null,
+      applied: applied || null,
+      message: line
+        ? `${formatNumber(row.e164)} is live on extension ${line.extension}. Rent is on the next bill.`
+        : `${formatNumber(row.e164)} is live. Rent is on the next bill.`,
+    };
   });
 
   /**

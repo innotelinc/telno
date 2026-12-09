@@ -758,7 +758,13 @@ export default function Customer() {
 
         {tab === 'calls' ? <CallsTab /> : null}
 
-        {tab === 'extensions' ? <ExtensionsTab lines={lines} /> : null}
+        {tab === 'extensions' ? (
+          <ExtensionsTab
+            lines={lines}
+            onChanged={() => load()}
+            canBuy={(data?.user?.kind || 'staff') === 'customer'}
+          />
+        ) : null}
 
         {tab === 'trunks' ? <TrunksTab /> : null}
 

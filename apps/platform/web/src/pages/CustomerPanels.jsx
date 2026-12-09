@@ -425,6 +425,45 @@ export function AgentsTab() {
   const [items, setItems] = useState(null);
   const [drafts, setDrafts] = useState({});
   const [busy, setBusy] = useState('');
+  // What the agent may do on a call. The route answers `enabled: false` when the
+  // voice-agents add-on is not on the account, which is the same gate the agent
+  // routes use — the list never appears without the subscription.
+  const [tools, setTools] = useState(null);
+
+  useEffect(() => {
+    api
+      .get('/me/voice-tools')
+      .then(setTools)
+      .catch(() => setTools({ enabled: false, items: [] }));
+  }, []);
+
+  const toolsCard =
+    tools?.enabled && tools.items?.length ? (
+      <Card
+        title="What your agent can do"
+        subtitle="Actions it can take during a call, on your account"
+      >
+        <div className="row wrap" style={{ gap: 8 }}>
+          {tools.items.map((tool) => (
+            <Badge key={tool.uuid} tone="neutral">
+              {tool.name}
+            </Badge>
+          ))}
+        </div>
+        <p className="tiny dim" style={{ margin: '8px 0 0' }}>
+          A caller can leave a message, book a callback, ask for an email or be handed to a person. What is filed
+          appears in your Messages and activity, and support can change which of these an agent may use.
+        </p>
+      </Card>
+    ) : tools?.enabled ? (
+      <Card title="What your agent can do" subtitle="No tools are attached to your agent yet">
+        <p className="tiny dim" style={{ margin: 0 }}>
+          {tools.error
+            ? `Could not read the tool list right now: ${tools.error}`
+            : 'Support attaches the actions an agent may take. Ask for messages, callbacks, email or a transfer.'}
+        </p>
+      </Card>
+    ) : null;
 
   const load = async () => {
     try {
@@ -458,17 +497,21 @@ export function AgentsTab() {
   if (!items) return <Loading rows={3} />;
   if (!items.length) {
     return (
-      <Card title="Voice agents" subtitle="Agents answering your numbers">
-        <Empty icon="wave" title="No agent on your numbers yet">
-          An agent can answer your line, greet callers and take a message. Ask support to attach one to your number and
-          it appears here, ready to manage.
-        </Empty>
-      </Card>
+      <div className="stack" style={{ gap: 14 }}>
+        {toolsCard}
+        <Card title="Voice agents" subtitle="Agents answering your numbers">
+          <Empty icon="wave" title="No agent on your numbers yet">
+            An agent can answer your line, greet callers and take a message. Ask support to attach one to your number and
+            it appears here, ready to manage.
+          </Empty>
+        </Card>
+      </div>
     );
   }
 
   return (
     <div className="stack" style={{ gap: 14 }}>
+      {toolsCard}
       {items.map((agent) => (
         <Card
           key={agent.id}
@@ -691,7 +734,7 @@ function GreetingEditor({ line, onClose }) {
   );
 }
 
-export function ExtensionsTab({ lines = [] }) {
+export function ExtensionsTab({ lines = [], onChanged, canBuy = false }) {
   const [greetingFor, setGreetingFor] = useState(null);
   return (
     <>
@@ -747,8 +790,150 @@ export function ExtensionsTab({ lines = [] }) {
           </Empty>
         )}
       </Card>
+      {canBuy ? <BuyNumberCard onChanged={onChanged} /> : null}
       {greetingFor ? <GreetingEditor line={greetingFor} onClose={() => setGreetingFor(null)} /> : null}
     </>
+  );
+}
+
+/**
+ * A number of your own, bought here rather than by asking support.
+ *
+ * The price is on the button because a number is a monthly charge: somebody
+ * adding one should see what it costs before they press it, not on the next
+ * invoice. The rent is billed, not charged to a card now — the same rule the
+ * rest of the account follows.
+ */
+export function BuyNumberCard({ onChanged }) {
+  const toast = useToast();
+  const [query, setQuery] = useState('');
+  const [region, setRegion] = useState('');
+  const [results, setResults] = useState(null);
+  const [price, setPrice] = useState(null);
+  const [searching, setSearching] = useState(false);
+  const [busy, setBusy] = useState('');
+
+  const money = (cents, currency = 'USD') =>
+    new Intl.NumberFormat('en-US', { style: 'currency', currency }).format((Number(cents) || 0) / 100);
+
+  const search = async (event) => {
+    event?.preventDefault?.();
+    if (!query.trim() && !region.trim()) {
+      toast.error('Search by area code or state', 'For example 413, or MA.');
+      return;
+    }
+    setSearching(true);
+    try {
+      const params = new URLSearchParams();
+      if (query.trim()) params.set('query', query.trim());
+      if (region.trim()) params.set('region', region.trim().toUpperCase());
+      const data = await api.get(`/me/numbers/available?${params.toString()}`);
+      setResults(data.items || []);
+      setPrice({ cents: data.priceCents, currency: data.currency });
+      if (!(data.items || []).length) {
+        toast.error('Nothing free there', 'Try another area code, or a state code such as MA.');
+      }
+    } catch (err) {
+      setResults([]);
+      toast.error('Could not search for numbers', err.message);
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const buy = async (item) => {
+    const amount = money(item.monthlyCostCents ?? price?.cents, item.currency || price?.currency);
+    if (
+      !window.confirm(
+        `Add ${item.display || item.e164} for ${amount} a month? It becomes a new extension on your account, and the rent is added to your next bill.`
+      )
+    ) {
+      return;
+    }
+    setBusy(item.e164);
+    try {
+      const data = await api.post('/me/numbers', { e164: item.e164 });
+      toast.success('Number added', data.message);
+      setResults((rows) => (rows || []).filter((row) => row.e164 !== item.e164));
+      onChanged?.();
+    } catch (err) {
+      toast.error('Could not add that number', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <Card
+      title="Add another number"
+      subtitle="A second number becomes a line of its own, with its own extension"
+    >
+      <form className="stack" onSubmit={search}>
+        <div className="grid two">
+          <Input
+            label="Area code or first digits"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="413"
+            hint="Type an area code to see what is free in it."
+          />
+          <Input
+            label="State (optional)"
+            value={region}
+            onChange={(event) => setRegion(event.target.value)}
+            placeholder="MA"
+            hint="A two-letter state code narrows the search."
+          />
+        </div>
+        <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
+          <Button type="submit" variant="primary" icon="search" loading={searching}>
+            Search numbers
+          </Button>
+          {price ? (
+            <span className="tiny dim">
+              Each number is {money(price.cents, price.currency)} a month, billed on your account.
+            </span>
+          ) : (
+            <span className="tiny dim">Nothing is bought until you pick one of the numbers found.</span>
+          )}
+        </div>
+      </form>
+
+      {results === null ? null : results.length ? (
+        <div className="table-wrap" style={{ marginTop: 12 }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Number</th>
+                <th>Region</th>
+                <th>Monthly</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {results.map((item) => (
+                <tr key={item.e164}>
+                  <td className="mono">{item.display || item.e164}</td>
+                  <td className="tiny dim">{item.region || '—'}</td>
+                  <td className="mono tiny">
+                    {money(item.monthlyCostCents ?? price?.cents, item.currency || price?.currency)}
+                  </td>
+                  <td className="right">
+                    <Button size="sm" loading={busy === item.e164} onClick={() => buy(item)}>
+                      Add number
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="tiny dim" style={{ margin: '12px 0 0' }}>
+          Nothing came back for that search. Try another area code or state.
+        </p>
+      )}
+    </Card>
   );
 }
 
