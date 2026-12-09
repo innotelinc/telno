@@ -5,7 +5,7 @@ import { notFound, badRequest } from '../lib/errors.js';
 import * as v from '../lib/validate.js';
 import { logEvent } from '../lib/audit.js';
 import { applyAfterChange } from '../telephony/index.js';
-import { chargesForNumber } from '../lib/rentals.js';
+import { chargesForNumber, repriceCurrentMonth } from '../lib/rentals.js';
 import { assignNumberBilling, releaseNumberBilling } from '../lib/number-lifecycle.js';
 import { syncNumberToListing } from '../lib/profile.js';
 import { syncMailboxNumbers } from '../lib/mail-accounts.js';
@@ -309,6 +309,18 @@ export default async function registryRoutes(app) {
     // Text, photo or mixed: what this line sends when nobody chooses.
     if (body.faxPreset !== undefined) patch.fax_preset = v.oneOf(body.faxPreset, ['letter', 'photo', 'mixed'], 'faxPreset');
     if (body.trust !== undefined) patch.trust_score = v.integer(body.trust, { name: 'trust', min: 0, max: 100 });
+    // What the carrier charges for this line each month. 0 is allowed and means
+    // "not priced": the screen then shows no rent rather than an invented one.
+    if (body.monthlyCostCents !== undefined) {
+      patch.monthly_cost_cents = v.integer(body.monthlyCostCents, {
+        name: 'monthlyCostCents',
+        min: 0,
+        max: 10_000_00,
+      });
+    }
+    if (body.currency !== undefined) {
+      patch.cost_currency = (v.str(body.currency, { name: 'currency', max: 3, required: false }) || 'USD').toUpperCase();
+    }
     // Handing a number to a customer, or taking it back: by account email, like
     // every other assignment in the console, and '' releases it.
     if (body.account !== undefined) {
@@ -343,6 +355,10 @@ export default async function registryRoutes(app) {
         await syncMailboxNumbers(accountId);
       }
     }
+    // A corrected price is booked in the same action: waiting for the sweep
+    // would leave this month's bill claiming the old figure.
+    const rent =
+      body.monthlyCostCents !== undefined || body.currency !== undefined ? repriceCurrentMonth(fresh) : null;
     logEvent({
       actor: request.account?.email || request.apiKey?.label || 'api',
       action: 'registry.number_updated',
@@ -350,7 +366,13 @@ export default async function registryRoutes(app) {
       detail: JSON.stringify(patch),
       ip: request.ip,
     });
-    return { number: numberView(fresh), billing };
+    return {
+      number: numberView(fresh),
+      billing,
+      rent: rent
+        ? { period: rent.period, amountCents: rent.amount_cents, currency: rent.currency, status: rent.status }
+        : null,
+    };
   }));
 
   app.post('/numbers/:id/listings', async (request, reply) => {

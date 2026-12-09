@@ -654,6 +654,24 @@ function NumberDetail({ id, onClose, onChanged }) {
     }
   };
 
+  /**
+   * Rent is typed in dollars and stored in cents.
+   *
+   * The carrier bills a monthly figure, so that is the number an operator knows;
+   * sending it as typed and rounding once here is what keeps the tie between the
+   * screen and the row the bill is built from.
+   */
+  const saveRent = async (value) => {
+    const dollars = Number(String(value).replace(/[^0-9.]/g, ''));
+    if (!Number.isFinite(dollars) || dollars < 0) {
+      toast.error('Rent needs a dollar amount', 'Use digits only, for example 0.85');
+      return;
+    }
+    const cents = Math.round(dollars * 100);
+    if (cents === data.number.monthlyCostCents) return;
+    await patch({ monthlyCostCents: cents });
+  };
+
   const verify = async () => {
     try {
       await api.post(`/numbers/${id}/verify`, {});
@@ -803,6 +821,18 @@ function NumberDetail({ id, onClose, onChanged }) {
               placeholder="Region or carrier"
             />
           </div>
+
+          {data.number.provider ? (
+            <div className="grid two" style={{ gap: 12 }}>
+              <Input
+                label={`Rent (${data.number.currency} / month)`}
+                defaultValue={(data.number.monthlyCostCents / 100).toFixed(2)}
+                onBlur={(event) => saveRent(event.target.value)}
+                placeholder="0.85"
+                hint="What the carrier charges for this line. Saving re-prices this month's rent."
+              />
+            </div>
+          ) : null}
 
           <dl className="kv">
             <dt>National</dt>

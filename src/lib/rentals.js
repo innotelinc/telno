@@ -62,6 +62,34 @@ export function recordRentalCharge(number, { period = monthPeriod(), amountCents
 }
 
 /**
+ * Re-price the month a number is in.
+ *
+ * Correcting what a line costs is not a new month: while the period is still
+ * pending its row is rewritten, so the bill says what the line cost rather than
+ * what it was first typed as. A month already invoiced is history and is left
+ * alone, and a price set to zero voids an unpaid row instead of billing nothing.
+ */
+export function repriceCurrentMonth(number, { period = monthPeriod() } = {}) {
+  if (!number) return null;
+  const amount = Math.round(Number(number.monthly_cost_cents || 0));
+  const existing = db_.get('SELECT * FROM number_charges WHERE number_id = ? AND period = ?', [number.id, period]);
+  if (!(amount > 0)) {
+    if (existing && existing.status === 'pending') {
+      db_.run("UPDATE number_charges SET status = 'void' WHERE id = ?", [existing.id]);
+    }
+    return null;
+  }
+  if (!existing) return recordRentalCharge(number, { period });
+  if (existing.status !== 'pending') return existing;
+  db_.run('UPDATE number_charges SET amount_cents = ?, currency = ? WHERE id = ?', [
+    amount,
+    number.cost_currency || config.voipms.currency,
+    existing.id,
+  ]);
+  return db_.get('SELECT * FROM number_charges WHERE id = ?', [existing.id]);
+}
+
+/**
  * The month's rent for every live rental.
  *
  * Called at boot and on a timer. `created` counts the rows this pass added, so
