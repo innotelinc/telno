@@ -21,7 +21,7 @@ import { config } from '../config.js';
  * somebody else's firmware.
  */
 
-export const PROFILE_KINDS = ['telno', 'terminal', 'compat'];
+export const PROFILE_KINDS = ['telno', 'terminal', 'compat', 'yealink'];
 
 /**
  * `compat` is the one deliberate exception to "no vendor schemas".
@@ -52,7 +52,7 @@ export function cantusEndpoint() {
 /** URL the device fetches, by MAC. */
 export function provisioningUrl(device, kind = 'telno') {
   const mac = String(device?.mac || '').replace(/[^A-Fa-f0-9]/g, '').toLowerCase();
-  const ext = kind === 'telno' ? 'json' : 'xml';
+  const ext = kind === 'telno' ? 'json' : kind === 'yealink' ? 'cfg' : 'xml';
   return `${config.provisioning.baseUrl}/provision/${kind}/${mac || 'unknown'}.${ext}`;
 }
 
@@ -216,8 +216,70 @@ function compatProfile({ device, extension, token }) {
   };
 }
 
+/**
+ * The one vendor schema a desk phone needs.
+ *
+ * A Yealink handset keeps the name it shows for its own line in its own config:
+ * the platform's caller ID sits on every call it places, but the label on the
+ * handset stays whatever somebody typed into the phone. Auto-provisioning is the
+ * only way that label follows a rename, so this serializer writes the line —
+ * including `account.1.display_name` and `account.1.label` — straight from the
+ * extension row. A phone pointed at this URL once then re-fetches on its own.
+ *
+ * Keys are the documented Yealink auto-provisioning names, deliberately only the
+ * ones needed to place the line: an unknown key is a setting that silently
+ * blanks something on the handset.
+ */
+function yealinkProfile({ device, extension, token }) {
+  const line = identityBlock({ device, extension });
+  // The extension's name, not the inventory label: "T54W desk phone" is what the
+  // console calls the hardware, and it is not what a caller should see.
+  const name = String(line?.displayName || line?.label || '').slice(0, 40);
+  const host = config.cantus.sipEdge
+    ? config.cantus.sipEdge.split(':')[0]
+    : config.provisioning.sipDomain;
+  const lines = [
+    '#!version:1.0.0.1',
+    '# Telno auto-provisioning for a Yealink handset.',
+    '# The line is described by the platform, not by a template: rename the',
+    '# extension in the console and the next fetch carries the new name.',
+    'auto_provision.repeat.enable = 1',
+    'auto_provision.repeat.minutes = 60',
+  ];
+  if (line) {
+    lines.push(
+      'account.1.enable = 1',
+      `account.1.label = ${name}`,
+      `account.1.display_name = ${name}`,
+      `account.1.user_name = ${line.extension}`,
+      `account.1.auth_name = ${line.extension}`,
+      `account.1.password = ${line.secret}`,
+      `account.1.sip_server.1.address = ${host}`,
+      `account.1.sip_server.1.port = ${config.provisioning.sipPort}`,
+      // 0 is UDP. TLS is not offered here: the switch presents its own
+      // certificate on the WSS port, and a desk phone with no trust store to put
+      // it in would simply stop registering.
+      'account.1.sip_server.1.transport = 0',
+      'account.1.sip_server.1.expires = 120',
+      'account.1.sip_server.1.retry_counts = 3'
+    );
+  } else {
+    lines.push('account.1.enable = 0');
+  }
+  // The check-in secret stays a comment: this file is fetched over plain HTTPS
+  // and a phone that has it can prove it is alive, but the token the platform
+  // rotates on each fetch is only meaningful to our own heartbeat endpoint.
+  lines.push(`# check-in: ${checkInUrl()} (token ${token || 'none'})`, '');
+  return {
+    fileName: `${slug(device?.name || name)}.cfg`,
+    contentType: 'text/plain',
+    body: `${lines.join('\n')}\n`,
+  };
+}
+
 export function buildProfile(kind, payload) {
   if (kind === 'compat') return compatProfile(payload);
+  if (kind === 'yealink') return yealinkProfile(payload);
   return kind === 'terminal' ? terminalProfile(payload) : telnoProfile(payload);
 }
 

@@ -18,11 +18,11 @@ import { logEvent } from '../lib/audit.js';
  * whether it came from this file or was typed in by hand.
  */
 
-const KIND_BY_EXT = { json: 'telno', xml: 'terminal' };
+const KIND_BY_EXT = { json: 'telno', xml: 'terminal', cfg: 'yealink' };
 
 function resolveKind(kind, file) {
   const clean = String(kind || '').toLowerCase();
-  if (['telno', 'terminal', 'compat'].includes(clean)) return clean;
+  if (['telno', 'terminal', 'compat', 'yealink'].includes(clean)) return clean;
   const ext = String(file || '').toLowerCase().split('.').pop();
   return KIND_BY_EXT[ext] || 'telno';
 }
@@ -80,7 +80,12 @@ function serve(request, reply, kindParam, file) {
   reply
     .type(built.contentType)
     .header('Cache-Control', 'no-store')
-    .header('Content-Disposition', `attachment; filename="${device.mac.replace(/:/g, '').toLowerCase()}.${kind === 'terminal' ? 'xml' : 'json'}"`);
+    .header(
+      'Content-Disposition',
+      `attachment; filename="${device.mac.replace(/:/g, '').toLowerCase()}.${
+        kind === 'terminal' ? 'xml' : kind === 'yealink' ? 'cfg' : 'json'
+      }"`
+    );
   return built.body;
 }
 
@@ -99,7 +104,9 @@ export async function registerProvisioning(app) {
         `  Telno endpoint   ${provisioningServer()}/provision/telno/<mac>.json`,
         `  Terminal         ${provisioningServer()}/provision/terminal/<mac>.xml`,
         `  Stock unit       ${provisioningServer()}/provision/compat/<mac>.xml`,
-        '    (the last one is the device\'s own schema, for a box with no edge in front of it)',
+        '    (the one above is the device\'s own schema, for a box with no edge in front of it)',
+        `  Yealink handset  ${provisioningServer()}/provision/yealink/<mac>.cfg`,
+        '    (writes the extension name, credentials and server; point the phone here once)',
         '',
         `Voice protocol in every profile: Cantus 1.0 at ${cantusEndpoint()}.`,
         config.cantus.sipEdge
