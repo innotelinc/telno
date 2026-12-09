@@ -78,6 +78,9 @@ const numberRow = (lineId, numberId) =>
     [numberId, lineId, lineId]
   );
 
+const isPrimary = (lineId, numberId) =>
+  String(db_.get('SELECT number_id AS id FROM extensions WHERE id = ?', [lineId])?.id || '') === String(numberId);
+
 const displayOf = (number) => (number?.e164 ? formatNumber(number.e164) : '');
 
 /** What the panel shows for one number: its own words, or the line's. */
@@ -232,7 +235,7 @@ export async function saveNumberGreeting(lineId, numberId, { unavailable, busy, 
       ]
     );
   }
-  return numberGreetingView(line, { id: numberId, e164: number.e164, primary: false });
+  return numberGreetingView(line, { id: numberId, e164: number.e164, primary: isPrimary(lineId, numberId) });
 }
 
 /** A recording of this number's own, normalised to what the switch plays. */
