@@ -41,6 +41,14 @@
 		<false/>
 	</dict>
 
+	<!-- The shell loads the console from the deployment, and WebKit only follows
+	     `server.url` into a domain declared app-bound. One entry, the platform's
+	     own name; the app-bound list is what keeps the WebView from wandering. -->
+	<key>WKAppBoundDomains</key>
+	<array>
+		<string>telno.services</string>
+	</array>
+
 	<!-- App Store Connect asks every uploaded build whether it uses
 	     non-exempt encryption, and a build that has not answered sits in
 	     TestFlight as "Missing Compliance" and cannot be tested. This app uses

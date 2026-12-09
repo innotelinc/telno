@@ -85,7 +85,7 @@ test('a failed forward lands on the forwarding line\'s voicemail', () => {
   );
   // The target keeps the box it inherited instead of substituting its own.
   assert.ok(
-    lineBlock('103').includes('VoiceMail(${IF($["${TELNO_VMBOX}" != ""]?${TELNO_VMBOX}:103)}@default,us)'),
+    lineBlock('103').includes('VoiceMail(${IF($["${TELNO_VMBOX}" != ""]?${TELNO_VMBOX}:103)}@${IF($["${TELNO_VMCTX}" != ""]?${TELNO_VMCTX}:default)},us)'),
     lineBlock('103')
   );
 });

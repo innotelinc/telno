@@ -1,3 +1,4 @@
+import { contextForNumberId, numberGreetingContexts } from '../lib/number-greetings.js';
 import { writeFileSync, mkdirSync, existsSync, chmodSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -628,6 +629,12 @@ function dialplan(
   // asked to ring on the way.
   const mailbox = (num) => `\${IF($["\${TELNO_VMBOX}" != ""]?\${TELNO_VMBOX}:${num})}`;
 
+  // Which voicemail context answers. A number with a greeting of its own sets
+  // `__TELNO_VMCTX` in [registry] before the call reaches the line, so the
+  // greeting a caller hears belongs to the number they dialled; every other
+  // call uses the line's own mailbox.
+  const vmContext = () => '\${IF($["\${TELNO_VMCTX}" != ""]?\${TELNO_VMCTX}:default)}';
+
   // A handset configured to read P-Asserted-Identity shows the number alone
   // when the header is missing, even though the From name is right there — and
   // a handoff reason travels in exactly that From name. Assert the identity the
@@ -646,7 +653,7 @@ function dialplan(
       // `s` skips the switch's own "please leave your message after the tone,
       // hang up or press # for more options". The line's greeting is the only
       // prompt a caller hears, then the beep and the recording.
-      actions.push(`VoiceMail(${mailbox(num)}@default,bs)`);
+      actions.push(`VoiceMail(${mailbox(num)}@${vmContext()},bs)`);
     } else if (ext.forward_to) {
       // A forward is a fallback, not a diversion: the line rings first, the way
       // somebody standing beside the phone expects, and only an unanswered call
@@ -677,7 +684,7 @@ function dialplan(
         `ExecIf($["${anyContact(num)}" != ""]?Dial(${ringTargets(num)},25,tTb(telno-callid^s^1)))`
       );
       if (ext.voicemail) {
-        actions.push(`VoiceMail(${mailbox(num)}@default,us)`);
+        actions.push(`VoiceMail(${mailbox(num)}@${vmContext()},us)`);
       } else {
         // A line with no box of its own is still a legal forward target, and a
         // call that reached it by forwarding belongs to the line that forwarded
@@ -1022,10 +1029,15 @@ function dialplan(
         );
         continue;
       }
+      // A number with a greeting of its own answers through its own voicemail
+      // context; the folders behind it are the line's, so the message still
+      // lands in the mailbox the console reads.
+      const numberContext = contextForNumberId(did.number_id);
       out.push(
         `exten => ${digits},1,NoOp(${plain(did.display_name)} <- ${plain(did.e164)})`,
         ` same => n,Set(__TELNO_DID=${plain(did.e164)})`,
         ` same => n,Set(__TELNO_CALL=\${PJSIP_HEADER(read,call-id)})`,
+        ...(numberContext ? [` same => n,Set(__TELNO_VMCTX=${numberContext})`] : []),
         ...(isFax ? [] : recordLines),
         ` same => n,${goto}`,
         `exten => _+${digits},1,Goto(${digits},1)`
@@ -1276,6 +1288,18 @@ function voicemail(extensions) {
     // email is a delivery address and belongs in the third column.
     lines.push(
       `${safe(ext.extension)} => ${safe(ext.extension)},${plain(ext.display_name)},${plain(ext.email) || 'voicemail@localhost'}`
+    );
+  }
+  // One context per number that greets its callers itself. The mailbox keeps the
+  // line's own id and credentials, so a message left here belongs to the line.
+  for (const entry of numberGreetingContexts()) {
+    const context = contextForNumberId(entry.number_id);
+    if (!context) continue;
+    lines.push(
+      '',
+      `; ${plain(entry.e164)} greets its own callers, messages stay with the line`,
+      `[${context}]`,
+      `${safe(entry.extension)} => ${safe(entry.extension)},${plain(entry.display_name)},${plain(entry.email) || 'voicemail@localhost'}`
     );
   }
   return lines.join('\n') + '\n';

@@ -114,7 +114,44 @@ export function mergePdfs(inputs, output) {
   return { ok: existsSync(output), error: existsSync(output) ? '' : 'gs produced no file' };
 }
 
-function runGhostscript(input, output) {
+/**
+ * How a document is rendered before it goes on the wire.
+ *
+ * A fax over T.30 cannot carry 600 dpi: the protocol's finest mode is superfine,
+ * 204 x 391 dpi, and a page rasterised at 600 would be rejected or silently
+ * crammed into the same 1728-pixel row. Superfine is therefore the sharpest a
+ * text page can actually arrive at, and that is what `letter` renders at.
+ * `photo` trades rows for dots — halftoned at standard resolution, which is what
+ * a picture looks like on thermal paper — and `mixed` keeps superfine while
+ * halftoning so a page that is part text and part picture does not turn to mud.
+ */
+export const FAX_PRESETS = {
+  letter: {
+    label: 'Letter · text',
+    resolution: '204x391',
+    dither: '',
+    note: 'Superfine G3 (204x391) — the sharpest text a fax machine accepts.',
+  },
+  photo: {
+    label: 'Photo',
+    resolution: '204x196',
+    dither: '-dDITHERPPI=80',
+    note: 'Standard G3 with halftoning — a photograph on thermal paper.',
+  },
+  mixed: {
+    label: 'Mixed',
+    resolution: '204x391',
+    dither: '-dDITHERPPI=120',
+    note: 'Superfine with halftoning — text stays readable on a page with pictures.',
+  },
+};
+
+/** Anything unrecognised falls back to the text preset rather than failing. */
+export const normalizePreset = (value) =>
+  Object.hasOwn(FAX_PRESETS, String(value || '')) ? String(value) : 'letter';
+
+function runGhostscript(input, output, preset = 'letter') {
+  const chosen = FAX_PRESETS[normalizePreset(preset)];
   const result = spawnSync(
     'gs',
     [
@@ -123,7 +160,8 @@ function runGhostscript(input, output) {
       '-dBATCH',
       '-dSAFER',
       '-sDEVICE=tiffg3',
-      '-r204x196',
+      `-r${chosen.resolution}`,
+      ...(chosen.dither ? [chosen.dither] : []),
       '-dFIXEDMEDIA',
       '-dPDFFitPage',
       '-dAlignToPixels=1',
@@ -192,6 +230,7 @@ function postscriptFor(text, stationId) {
 export function stageDocument(row) {
   const d = ensureFaxDirs();
   const output = stagedPath(row.id);
+  const preset = normalizePreset(row.preset);
   const gsVersion = ghostscript();
 
   if (row.attachment) {
@@ -205,7 +244,7 @@ export function stageDocument(row) {
     if (!gsVersion) {
       return { ok: false, error: 'ghostscript is not installed, so a PDF or image cannot be turned into a fax page' };
     }
-    const converted = runGhostscript(source, output);
+    const converted = runGhostscript(source, output, preset);
     return converted.ok ? { ok: true, path: output, pages: 0 } : converted;
   }
 
@@ -216,7 +255,7 @@ export function stageDocument(row) {
   }
   const psPath = join(d.out, `${row.id}.ps`);
   writeFileSync(psPath, postscriptFor(body, config.fax.stationId), 'utf8');
-  const converted = runGhostscript(psPath, output);
+  const converted = runGhostscript(psPath, output, preset);
   try {
     unlinkSync(psPath);
   } catch {

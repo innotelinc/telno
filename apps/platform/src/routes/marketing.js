@@ -9,6 +9,7 @@ import {
   campaignView,
   claimBatch,
   contactView,
+  dialerCandidates,
   finishContact,
   generateReport,
   importContacts,
@@ -94,8 +95,16 @@ export default async function marketingRoutes(app) {
     const agents = db_
       .all('SELECT id, name, status, voice FROM voice_agents ORDER BY name')
       .map((row) => ({ id: row.id, name: row.name, status: row.status, voice: row.voice }));
+    // A campaign rings a handset before it dials the customer, so the dialer has
+    // to be a line a person answers. A fax line is one nobody answers, and an
+    // auto-detect line may be a machine; neither is offered.
     const dialers = db_
-      .all('SELECT extension, display_name FROM extensions WHERE enabled = 1 ORDER BY extension')
+      .all(
+        `SELECT e.extension, e.display_name FROM extensions e
+           LEFT JOIN numbers n ON n.id = e.number_id
+          WHERE e.enabled = 1 AND COALESCE(n.fax_mode, 'voice') = 'voice'
+          ORDER BY e.extension`
+      )
       .map((row) => ({ extension: row.extension, displayName: row.display_name }));
 
     const totals = campaigns.reduce(
@@ -199,8 +208,19 @@ export default async function marketingRoutes(app) {
   });
 
   app.get('/marketing/campaigns/:id', async (request) => {
+    if (!db_.get('SELECT id FROM campaigns WHERE id = ?', [request.params.id])) {
+      throw notFound('Campaign not found');
+    }
+    // The switch gives up inside the ring and dial windows, so a contact still
+    // saying `calling` long after that has no call behind it. Release it, or the
+    // row reports a call that ended and the next click is refused.
+    db_.run(
+      `UPDATE campaign_contacts SET status = 'queued'
+        WHERE campaign_id = ? AND status = 'calling'
+          AND (called_at IS NULL OR julianday('now') - julianday(called_at) > ?)`,
+      [request.params.id, STALE_CALL_MS / 86400000]
+    );
     const campaign = campaignFor(request.params.id);
-    if (!campaign) throw notFound('Campaign not found');
     const contacts = db_
       .all('SELECT * FROM campaign_contacts WHERE campaign_id = ? ORDER BY created_at DESC LIMIT 500', [campaign.id])
       .map(contactView);
@@ -240,6 +260,13 @@ export default async function marketingRoutes(app) {
         if (!extension) return '';
         if (!db_.get('SELECT extension FROM extensions WHERE extension = ?', [extension])) {
           throw badRequest('That dialer extension does not exist');
+        }
+        if (db_.get(
+          `SELECT 1 FROM extensions e JOIN numbers n ON n.id = e.number_id
+            WHERE e.extension = ? AND n.fax_mode <> 'voice'`,
+          [extension]
+        )) {
+          throw badRequest(`${extension}'s number is not a voice line, so it cannot be a campaign's dialer`);
         }
         return extension;
       },
@@ -383,9 +410,11 @@ export default async function marketingRoutes(app) {
     // not whichever extension sorts first and happens to be a switched-off desk
     // phone. When the switch cannot say what is registered, keep the old order.
     const up = await registeredAors();
-    const lines = db_.all(
-      `SELECT e.extension FROM extensions e JOIN numbers n ON n.id = e.number_id
-        WHERE e.enabled = 1 ORDER BY e.extension`
+    const lines = dialerCandidates(
+      db_.all(
+        `SELECT e.extension, n.fax_mode FROM extensions e JOIN numbers n ON n.id = e.number_id
+          WHERE e.enabled = 1 ORDER BY e.extension`
+      )
     );
     const dialer =
       campaign.dialer_extension ||
@@ -396,11 +425,15 @@ export default async function marketingRoutes(app) {
     // The generated context exists only for a line with a number of its own, so
     // checking the row here is what keeps an originate from naming nothing.
     const line = db_.get(
-      `SELECT e.extension, n.e164 FROM extensions e JOIN numbers n ON n.id = e.number_id
+      `SELECT e.extension, n.e164, n.fax_mode FROM extensions e JOIN numbers n ON n.id = e.number_id
         WHERE e.extension = ? AND e.enabled = 1`,
       [dialer]
     );
     if (!line || !line.e164) throw badRequest(`${dialer} has no number assigned, so it cannot call out`);
+    // The picker offers voice lines only, but an API client can name anything.
+    if (line.fax_mode !== 'voice') {
+      throw badRequest(`${dialer}'s number is set to ${line.fax_mode}, so a machine may answer it. Give it a voice line as its dialer, or set that number to voice.`);
+    }
     // A line with nothing registered still accepts the originate: the Local
     // channel is created, the dialplan runs and the ring finds no device, so the
     // console said "Calling…" while nothing rang anywhere and the call died 25

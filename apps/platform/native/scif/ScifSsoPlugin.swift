@@ -70,7 +70,7 @@ public class ScifSsoPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPres
             }
             session.presentationContextProvider = self
             // Not ephemeral: the Authentik session should outlive this sheet, or
-            // every sign-in asks for the password and the second-factor again.
+            // every sign-in asks for the password and the second factor again.
             session.prefersEphemeralWebBrowserSession = false
             self.session = session
             if !session.start() {

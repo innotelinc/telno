@@ -18,7 +18,7 @@ process.env.NODE_ENV = 'test';
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'telno-dialer-line-'));
 process.env.SESSION_SECRET = 'test-only-session-secret';
 
-const { pickDialer } = await import('../src/lib/marketing.js');
+const { dialerCandidates, pickDialer } = await import('../src/lib/marketing.js');
 const { lineIsUp } = await import('../src/routes/telephony.js');
 
 const lines = [{ extension: '101' }, { extension: '102' }, { extension: '103' }];
@@ -39,4 +39,30 @@ test('nothing registered keeps the lowest extension', () => {
 
 test('no lines at all names nothing, so the route can explain itself', () => {
   assert.equal(pickDialer([], () => false), '');
+});
+
+test('a fax line is never a dialer, however low its extension', () => {
+  const rows = [
+    { extension: '101', fax_mode: 'voice' },
+    { extension: '102', fax_mode: 'fax' },
+  ];
+  const pool = dialerCandidates(rows);
+  assert.deepEqual(pool.map((row) => row.extension), ['101']);
+  assert.equal(pickDialer(pool, () => true), '101');
+});
+
+test('an auto-detect line is not auto-picked: it may answer with a machine', () => {
+  const rows = [
+    { extension: '101', fax_mode: 'auto' },
+    { extension: '103', fax_mode: 'voice' },
+  ];
+  assert.deepEqual(dialerCandidates(rows).map((row) => row.extension), ['103']);
+});
+
+test('a fax-only office has no dialer at all, so the route can say so', () => {
+  assert.deepEqual(dialerCandidates([{ extension: '102', fax_mode: 'fax' }]), []);
+});
+
+test('a line with no fax mode recorded counts as voice', () => {
+  assert.equal(dialerCandidates([{ extension: '101', fax_mode: '' }, { extension: '103' }]).length, 2);
 });

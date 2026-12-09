@@ -618,6 +618,110 @@ function CreateExtension({ onClose, onSaved, availableNumbers = [], availableAcc
  * delete-and-recreate that would lose its secret and its mailbox. The direct
  * number keeps its own pencil: it is a registry row, not a field of the line.
  */
+/**
+ * Per-number voicemail greetings for one line.
+ *
+ * A line that answers more than one number can greet callers differently on
+ * each, while every message still arrives in the line's one voicemail. The copy
+ * here names numbers and never an internal identifier, because the same screen
+ * serves every tenant on the platform.
+ */
+function NumberGreetings({ line }) {
+  const [numbers, setNumbers] = useState(null);
+  const [drafts, setDrafts] = useState({});
+  const [busy, setBusy] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    api
+      .get(`/extensions/${line.id}/greetings`)
+      .then((data) => {
+        if (live) setNumbers(data.numbers || []);
+      })
+      .catch(() => {
+        if (live) setNumbers([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [line.id]);
+
+  if (!numbers || numbers.length < 2) return null;
+
+  const save = async (number) => {
+    setBusy(number.numberId);
+    try {
+      const draft = drafts[number.numberId];
+      const result = await api.put(`/extensions/${line.id}/numbers/${number.numberId}/greeting`, {
+        unavailable: draft === undefined ? number.unavailable : draft,
+      });
+      setNumbers((current) =>
+        current.map((entry) => (entry.numberId === number.numberId ? result.number : entry)),
+      );
+      setDrafts((current) => ({ ...current, [number.numberId]: undefined }));
+      toast.success(
+        result.number.own ? 'Greeting saved' : 'Back to the line’s greeting',
+        result.number.own
+          ? `${number.display} greets its own callers. Messages still arrive in this line’s voicemail.`
+          : `${number.display} greets callers the same way the line does.`,
+      );
+    } catch (error) {
+      toast.error('Could not save the greeting', error.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      <span className="tiny dim">Greetings by number</span>
+      <p className="tiny dim" style={{ margin: 0 }}>
+        Each number can greet callers in its own words. Messages still arrive in this line’s voicemail,
+        whichever number was dialled.
+      </p>
+      {numbers.map((number) => {
+        const draft = drafts[number.numberId];
+        const value = draft === undefined ? number.unavailable : draft;
+        return (
+          <div key={number.numberId} className="panel" style={{ padding: 12 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span className="mono small">{number.display}</span>
+              <Badge tone={number.own ? 'info' : 'neutral'}>
+                {number.own ? 'Own greeting' : 'Line’s greeting'}
+              </Badge>
+            </div>
+            <Textarea
+              value={value}
+              onChange={(event) => setDrafts({ ...drafts, [number.numberId]: event.target.value })}
+              rows={2}
+              maxLength={600}
+              placeholder={number.effectiveUnavailable || 'The words this line greets with today.'}
+              hint={
+                number.uploaded?.unavail && number.own
+                  ? 'A recording of its own is playing. Save words here to replace it.'
+                  : 'Leave this empty and the number greets callers the way the line does.'
+              }
+            />
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={busy === number.numberId}
+                onClick={() => save({ ...number, unavailable: '' })}
+              >
+                Use the line’s greeting
+              </Button>
+              <Button size="sm" loading={busy === number.numberId} onClick={() => save(number)}>
+                Save
+              </Button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function EditExtension({ row, onClose, onSaved }) {
   const toast = useToast();
   const [form, setForm] = useState({
@@ -908,6 +1012,7 @@ function EditExtension({ row, onClose, onSaved }) {
       </p>
       {form.voicemail ? (
         <div className="stack" style={{ gap: 10, marginTop: 4 }}>
+          <NumberGreetings line={row} />
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
             <span className="tiny dim">Voicemail greeting</span>
             <div className="row" style={{ gap: 6 }}>

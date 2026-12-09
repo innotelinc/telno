@@ -19,6 +19,13 @@ import {
   saveGreetingAudio,
   saveLineGreeting,
 } from '../lib/greetings.js';
+import {
+  numberGreetingsFor,
+  pruneNumberGreetings,
+  readNumberGreeting,
+  saveNumberGreeting,
+  saveNumberGreetingAudio,
+} from '../lib/number-greetings.js';
 import { mailboxAddressForLine, staffMailboxAlias, syncMailboxNumbers } from '../lib/mail-accounts.js';
 import { cloneConfigured, clonesFor, createClone, removeClone } from '../lib/voice-clone.js';
 import { badRequest, forbidden, notFound, conflict } from '../lib/errors.js';
@@ -447,6 +454,8 @@ export default async function telephonyRoutes(app) {
         accountId: patch.account_id !== undefined ? patch.account_id : row.account_id,
       });
     }
+    // A number that stopped answering this line takes its greeting with it.
+    if (additionalChanged || patch.number_id !== undefined) pruneNumberGreetings(row.id);
     // Linking a number moves the registry row with the line: the old one goes
     // back to the pool, and the new one is owned by this line's account.
     const nextNumberId = patch.number_id !== undefined ? patch.number_id : row.number_id;
@@ -504,6 +513,7 @@ export default async function telephonyRoutes(app) {
   writeRoute('delete', '/extensions/:id', { preHandler: requireWrite }, async (request) => {
     const row = db_.get('SELECT * FROM extensions WHERE id = ?', [request.params.id]);
     if (!row) throw notFound('Extension not found');
+    pruneNumberGreetings(row.id);
     db_.run('DELETE FROM extensions WHERE id = ?', [row.id]);
     releaseNumber(row.number_id);
     logEvent({ actor:   actorOf(request), action: 'telephony.extension_deleted', subject: row.extension, ip: request.ip });
@@ -617,6 +627,92 @@ export default async function telephonyRoutes(app) {
     const kind = request.query?.kind === 'busy' ? 'busy' : 'unavail';
     const audio = readGreeting(line.extension, kind);
     if (!audio) throw notFound('This line has no recorded greeting yet');
+    reply.type('audio/wav');
+    return audio;
+  });
+
+  /* --------------------------------------------------- greetings by number -- */
+  /**
+   * Each number a line answers can greet its callers in its own words.
+   *
+   * The messages do not split: whatever number a caller dialled, the recording
+   * lands in the line's one mailbox. The greeting is the only thing that
+   * follows the number, which is what a customer porting a second number in
+   * actually wants — one inbox, two ways of answering it.
+   */
+  const numbersOfLine = (line) => [
+    ...(line.e164 ? [{ id: line.number_id, e164: line.e164, primary: true }] : []),
+    ...secondaryNumbers(line.id).map((entry) => ({ id: entry.id, e164: entry.e164, primary: false })),
+  ];
+
+  app.get('/extensions/:id/greetings', async (request) => {
+    const line = lineFor(request.params.id);
+    if (!line) throw notFound('Extension not found');
+    return {
+      greeting: greetingView(line, accountOf(line)),
+      numbers: numberGreetingsFor(line, numbersOfLine(line)),
+    };
+  });
+
+  app.put(
+    '/extensions/:id/numbers/:numberId/greeting',
+    { preHandler: requireWrite },
+    async (request) => {
+      const line = lineFor(request.params.id);
+      if (!line) throw notFound('Extension not found');
+      const body = request.body || {};
+      const unavailable = v.str(body.unavailable, { name: 'unavailable', max: 600, required: false });
+      const busy = v.str(body.busy, { name: 'busy', max: 600, required: false });
+      const voice = v.str(body.voice, { name: 'voice', max: 60, required: false });
+      const number = await saveNumberGreeting(line.id, request.params.numberId, { unavailable, busy, voice });
+      // The switch needs the context this number answers in, so a greeting
+      // that appears or disappears is an apply, not just a row write.
+      await syncSwitch(request).catch(() => null);
+      logEvent({
+        actor: actorOf(request),
+        action: 'telephony.number_greeting_updated',
+        subject: number.display || line.extension,
+        detail: JSON.stringify({ own: number.own }),
+        ip: request.ip,
+      });
+      return { number };
+    }
+  );
+
+  app.put(
+    '/extensions/:id/numbers/:numberId/greeting/audio',
+    { preHandler: requireWrite, bodyLimit: 4 * 1024 * 1024 },
+    async (request) => {
+      const line = lineFor(request.params.id);
+      if (!line) throw notFound('Extension not found');
+      const body = request.body || {};
+      const kind = body.kind === 'busy' ? 'busy' : 'unavail';
+      const encoded = String(body.base64 || '').replace(/^data:[^;]+;base64,/, '');
+      if (!encoded) throw badRequest('Choose an audio file first');
+      const buffer = Buffer.from(encoded, 'base64');
+      if (!buffer.length) throw badRequest('That file had no audio in it');
+      if (buffer.length > 4 * 1024 * 1024) throw badRequest('A greeting recording must be 4 MB or smaller');
+      const number = await saveNumberGreetingAudio(line.id, request.params.numberId, kind, buffer);
+      await syncSwitch(request).catch(() => null);
+      logEvent({
+        actor: actorOf(request),
+        action: 'telephony.number_greeting_uploaded',
+        subject: number.display || line.extension,
+        detail: kind,
+        ip: request.ip,
+      });
+      return { number };
+    }
+  );
+
+  app.get('/extensions/:id/numbers/:numberId/greeting/audio', async (request, reply) => {
+    const line = lineFor(request.params.id);
+    if (!line) throw notFound('Extension not found');
+    const number = numbersOfLine(line).find((entry) => entry.id === request.params.numberId);
+    if (!number) throw notFound('That number does not answer this line');
+    const kind = request.query?.kind === 'busy' ? 'busy' : 'unavail';
+    const audio = readNumberGreeting(line, number.e164, kind);
+    if (!audio) throw notFound('This number has no recording of its own yet');
     reply.type('audio/wav');
     return audio;
   });

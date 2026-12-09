@@ -190,6 +190,18 @@ export const contactView = (row) => {
  * first, and the click-to-call then rang nothing. Take the first line the switch
  * can see and fall back to the old order when it cannot see any of them.
  */
+/**
+ * Until now a campaign with no dialer line took the lowest registered extension,
+ * and a fax line is registered and sorts early: the click-to-call rang the fax
+ * machine while the console promised a call, so nobody was on the line to be
+ * connected and the contact sat in `calling`. A dialer has to be a line a person
+ * answers, so only unambiguous voice lines are picked; `auto` stays out because
+ * the machine at the other end may be a fax, and `fax` obviously so. An operator
+ * can still name one by hand.
+ */
+export const dialerCandidates = (rows) =>
+  rows.filter((row) => String(row.fax_mode || 'voice') === 'voice');
+
 export const pickDialer = (lines, isUp) =>
   (lines.find((line) => isUp(line.extension)) || lines[0])?.extension || '';
 

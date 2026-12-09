@@ -2130,3 +2130,77 @@ table.table {
     max-height: 300px;
   }
 }
+
+/* ------------------------------------------------------- full-screen dialog --
+ * A report is read as a document, not scrolled through a letterbox. `fill`
+ * takes the viewport the overlay already reserves, the dialog becomes a column,
+ * and only the panes inside it scroll — never the page behind it.
+ */
+.dialog.fill {
+  width: min(1320px, 100%);
+  height: calc(100dvh - 36px);
+  max-height: calc(100dvh - 36px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.dialog.fill .dialog-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+/* Two columns inside the fill: transcript on the left, the graded reading on
+ * the right, side by side so the whole report is one screen. */
+.interview-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(320px, 1fr);
+  gap: 18px;
+  height: 100%;
+  min-height: 0;
+}
+.interview-report > .ir-main,
+.interview-report > .ir-side {
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.interview-report .ir-replay {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+/* The replay keeps its own two columns — transcript beside the live analysis
+ * rail — and only grows to the height the pane gives it. Flattening it to a flex
+ * column stacked the stage over its siblings instead of beside the rail. */
+.interview-report .ir-replay .interview-replay {
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+}
+.interview-report .ir-replay .replay-stage,
+.interview-report .ir-replay .replay-analysis {
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.interview-report .ir-replay .replay-analysis {
+  overflow: auto;
+}
+.interview-report .ir-replay .replay-stream {
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+@media (max-width: 1080px) {
+  .interview-report { grid-template-columns: minmax(0, 1fr); }
+  .dialog.fill { height: calc(100dvh - 24px); max-height: calc(100dvh - 24px); }
+  .interview-report > .ir-main,
+  .interview-report > .ir-side { overflow: visible; }
+  .interview-report { overflow: auto; }
+}
