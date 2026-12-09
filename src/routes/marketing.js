@@ -95,12 +95,14 @@ export default async function marketingRoutes(app) {
     const agents = db_
       .all('SELECT id, name, status, voice FROM voice_agents ORDER BY name')
       .map((row) => ({ id: row.id, name: row.name, status: row.status, voice: row.voice }));
-    // A fax line is a dialer choice nobody can answer, so it is not offered.
+    // A campaign rings a handset before it dials the customer, so the dialer has
+    // to be a line a person answers. A fax line is one nobody answers, and an
+    // auto-detect line may be a machine; neither is offered.
     const dialers = db_
       .all(
         `SELECT e.extension, e.display_name FROM extensions e
            LEFT JOIN numbers n ON n.id = e.number_id
-          WHERE e.enabled = 1 AND COALESCE(n.fax_mode, 'voice') <> 'fax'
+          WHERE e.enabled = 1 AND COALESCE(n.fax_mode, 'voice') = 'voice'
           ORDER BY e.extension`
       )
       .map((row) => ({ extension: row.extension, displayName: row.display_name }));
@@ -261,10 +263,10 @@ export default async function marketingRoutes(app) {
         }
         if (db_.get(
           `SELECT 1 FROM extensions e JOIN numbers n ON n.id = e.number_id
-            WHERE e.extension = ? AND n.fax_mode = 'fax'`,
+            WHERE e.extension = ? AND n.fax_mode <> 'voice'`,
           [extension]
         )) {
-          throw badRequest(`${extension} is a fax line, so it cannot be a campaign's dialer`);
+          throw badRequest(`${extension}'s number is not a voice line, so it cannot be a campaign's dialer`);
         }
         return extension;
       },
@@ -428,9 +430,9 @@ export default async function marketingRoutes(app) {
       [dialer]
     );
     if (!line || !line.e164) throw badRequest(`${dialer} has no number assigned, so it cannot call out`);
-    // The auto-pick skips lines a machine may answer, but a campaign can name one.
-    if (line.fax_mode === 'fax') {
-      throw badRequest(`${dialer} is a fax line, so it cannot work this campaign — give it a voice line as its dialer`);
+    // The picker offers voice lines only, but an API client can name anything.
+    if (line.fax_mode !== 'voice') {
+      throw badRequest(`${dialer}'s number is set to ${line.fax_mode}, so a machine may answer it. Give it a voice line as its dialer, or set that number to voice.`);
     }
     // A line with nothing registered still accepts the originate: the Local
     // channel is created, the dialplan runs and the ring finds no device, so the
