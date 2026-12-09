@@ -1,6 +1,6 @@
 {
   "appId": "us.innotel.scif",
-  "appName": "Telno",
+  "appName": "Telno SCIF",
   "webDir": "www",
   "server": {
     "url": "https://telno.services/softphone?window=1&scif=1",

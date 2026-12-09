@@ -1177,6 +1177,21 @@ CREATE TABLE IF NOT EXISTS mail_accounts (
   updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+-- -------------------------------------------------------------- voice clones --
+-- A voice cloned from one short recording, held by the provider under its own
+-- id. The row is what a greeting points at (`greeting_voice = clone:<id>`), so
+-- deleting it here stops the clone being used anywhere on this platform even if
+-- the provider keeps the voice.
+CREATE TABLE IF NOT EXISTS voice_clones (
+  id               TEXT PRIMARY KEY,
+  account_id       TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  name             TEXT NOT NULL DEFAULT '',
+  provider         TEXT NOT NULL DEFAULT 'elevenlabs',
+  provider_voice   TEXT NOT NULL DEFAULT '',
+  created_by       TEXT NOT NULL DEFAULT '',
+  created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
 CREATE TABLE IF NOT EXISTS mail_aliases (
   address         TEXT PRIMARY KEY,
   mail_account_id TEXT NOT NULL REFERENCES mail_accounts (id) ON DELETE CASCADE,

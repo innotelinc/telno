@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { recordedWav } from '../wav.js';
 import {
   Badge,
   Button,
@@ -636,6 +637,101 @@ function EditExtension({ row, onClose, onSaved }) {
   const [composing, setComposing] = useState('');
   const [uploading, setUploading] = useState('');
   const [error, setError] = useState('');
+  // The voice the greeting is spoken in. Empty is the platform's own; a cloned
+  // voice is the account's own recording, learned by the provider behind
+  // ELEVENLABS_API_KEY. Clones belong to the account, not the line.
+  const [voice, setVoice] = useState(row.greetingVoice || '');
+  const [clones, setClones] = useState({ configured: false, items: [] });
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [cloneName, setCloneName] = useState('');
+  const [cloneSample, setCloneSample] = useState(null);
+  const [cloneBusy, setCloneBusy] = useState('');
+  const [cloneError, setCloneError] = useState('');
+
+  useEffect(() => {
+    api
+      .get('/voice-clones')
+      .then((data) => setClones({ configured: !!data.configured, items: data.items || [] }))
+      .catch(() => {
+        /* the greeting still saves with the platform voice */
+      });
+  }, []);
+
+  /** A sample from the microphone, decoded by this page like the voiceprint one. */
+  const recordCloneSample = async () => {
+    setCloneBusy('record');
+    setCloneError('');
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot reach the microphone');
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      try {
+        const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(
+          (candidate) => window.MediaRecorder?.isTypeSupported?.(candidate)
+        );
+        const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+        const chunks = [];
+        recorder.ondataavailable = (event) => {
+          if (event.data?.size) chunks.push(event.data);
+        };
+        const done = new Promise((resolve) => {
+          recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }));
+        });
+        recorder.start();
+        // Twenty seconds of ordinary speech is more than a clone needs and less
+        // than anyone is willing to talk to a dialog.
+        await new Promise((resolve) => setTimeout(resolve, 20000));
+        recorder.stop();
+        const wav = await recordedWav(await done, { maxSeconds: 30 });
+        setCloneSample({ base64: wav.base64, seconds: wav.seconds });
+      } finally {
+        stream.getTracks().forEach((track) => track.stop());
+      }
+    } catch (err) {
+      setCloneError(err.message);
+    } finally {
+      setCloneBusy('');
+    }
+  };
+
+  const chooseCloneSample = async (file) => {
+    if (!file) return;
+    setCloneError('');
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('That file could not be read'));
+        reader.readAsDataURL(file);
+      });
+      setCloneSample({ base64: dataUrl });
+    } catch (err) {
+      setCloneError(err.message);
+    }
+  };
+
+  const createClone = async () => {
+    if (!cloneSample) return;
+    setCloneBusy('create');
+    setCloneError('');
+    try {
+      const result = await api.post('/voice-clones', {
+        name: cloneName,
+        base64: cloneSample.base64,
+        mime: 'audio/wav',
+      });
+      const data = await api.get('/voice-clones');
+      setClones({ configured: !!data.configured, items: data.items || [] });
+      setVoice(result.clone.voice);
+      setCloneOpen(false);
+      setCloneName('');
+      setCloneSample(null);
+      toast.success('Voice cloned', 'Save the greeting to hear it on the next call.');
+    } catch (err) {
+      setCloneError(err.message);
+    } finally {
+      setCloneBusy('');
+    }
+  };
 
   const save = async () => {
     if (!form.displayName.trim()) {
@@ -655,7 +751,9 @@ function EditExtension({ row, onClose, onSaved }) {
     if (form.voiceAgentsOptOut !== !!row.voiceAgentsOptOut) patch.voiceAgentsOptOut = form.voiceAgentsOptOut;
     const greetingChanged =
       form.voicemail &&
-      (greeting.unavailable !== (row.greetingUnavailable || '') || greeting.busy !== (row.greetingBusy || ''));
+      (greeting.unavailable !== (row.greetingUnavailable || '') ||
+        greeting.busy !== (row.greetingBusy || '') ||
+        voice !== (row.greetingVoice || ''));
     if (!Object.keys(patch).length && !greetingChanged) {
       setError('Nothing has changed yet.');
       return;
@@ -666,7 +764,7 @@ function EditExtension({ row, onClose, onSaved }) {
       if (Object.keys(patch).length) await api.patch(`/extensions/${row.id}`, patch);
       let spoken = null;
       if (greetingChanged) {
-        const result = await api.put(`/extensions/${row.id}/greeting`, greeting);
+        const result = await api.put(`/extensions/${row.id}/greeting`, { ...greeting, voice });
         spoken = result.greeting;
       }
       toast.success(
@@ -886,6 +984,96 @@ function EditExtension({ row, onClose, onSaved }) {
                 : 'Generated for every line. Leave empty to keep the default.'
             }
           />
+          <div className="row wrap" style={{ justifyContent: 'space-between', alignItems: 'flex-end', gap: 8 }}>
+            <Select label="Voice" value={voice} onChange={(event) => setVoice(event.target.value)}>
+              <option value="">Platform voice</option>
+              {clones.items.map((clone) => (
+                <option key={clone.id} value={clone.voice}>
+                  {clone.name} (cloned)
+                </option>
+              ))}
+              {voice && !clones.items.some((clone) => clone.voice === voice) ? (
+                <option value={voice}>Cloned voice (no longer on this account)</option>
+              ) : null}
+            </Select>
+            <Button size="sm" variant="ghost" icon="wave" onClick={() => setCloneOpen((open) => !open)}>
+              Clone a voice
+            </Button>
+          </div>
+          <p className="tiny dim" style={{ margin: 0 }}>
+            {clones.configured
+              ? 'A cloned voice speaks the greeting in that voice. Saving the greeting re-records it.'
+              : voice
+                ? 'Voice cloning is not configured on this platform; saving this line falls back to the platform voice.'
+                : 'Store ELEVENLABS_API_KEY in the vault (Settings) to clone a voice from a recording.'}
+          </p>
+          {cloneOpen ? (
+            <div className="panel" style={{ padding: 12 }}>
+              <div className="stack">
+                <Input
+                  label="Name this voice"
+                  value={cloneName}
+                  onChange={(event) => setCloneName(event.target.value)}
+                  placeholder="Front desk"
+                  hint="What the panel calls it. It is stored against this account."
+                />
+                <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon="mic"
+                    loading={cloneBusy === 'record'}
+                    onClick={recordCloneSample}
+                  >
+                    {cloneBusy === 'record' ? 'Recording 20 s…' : cloneSample ? 'Record again' : 'Record 20 seconds'}
+                  </Button>
+                  <label className="btn ghost sm" style={{ cursor: 'pointer' }}>
+                    Upload a sample
+                    <input
+                      type="file"
+                      accept="audio/*"
+                      style={{ display: 'none' }}
+                      onChange={(event) => {
+                        chooseCloneSample(event.target.files?.[0]);
+                        event.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {cloneSample ? (
+                    <span className="tiny dim">
+                      {cloneSample.seconds ? `${cloneSample.seconds}s sample ready` : 'Sample ready'}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="tiny dim" style={{ margin: 0 }}>
+                  One person speaking clearly, no music, no second voice. The sample goes to the voice provider and
+                  the clone is kept on this account; record only a voice you have the right to use.
+                </p>
+                {cloneError ? <p className="tiny" style={{ color: 'var(--danger)' }}>{cloneError}</p> : null}
+                <div className="row" style={{ gap: 6 }}>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={cloneBusy === 'create'}
+                    disabled={!cloneSample || cloneBusy === 'record'}
+                    onClick={createClone}
+                  >
+                    Create the clone
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setCloneOpen(false);
+                      setCloneError('');
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
       {error ? <p className="tiny" style={{ color: 'var(--danger)' }}>{error}</p> : null}

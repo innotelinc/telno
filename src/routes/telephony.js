@@ -20,6 +20,7 @@ import {
   saveLineGreeting,
 } from '../lib/greetings.js';
 import { mailboxAddressForLine, staffMailboxAlias, syncMailboxNumbers } from '../lib/mail-accounts.js';
+import { cloneConfigured, clonesFor, createClone, removeClone } from '../lib/voice-clone.js';
 import { badRequest, forbidden, notFound, conflict } from '../lib/errors.js';
 import { callHistoryPolicyView } from '../lib/call-history.js';
 import * as v from '../lib/validate.js';
@@ -83,6 +84,9 @@ const extensionView = (row) => {
     // The greeting text the panel edits, and whether a file is on the switch.
     greetingUnavailable: row.greeting_unavail || '',
     greetingBusy: row.greeting_busy || '',
+    // The voice the greeting is spoken in: empty is the platform's own,
+    // `clone:<id>` is a voice cloned from a recording.
+    greetingVoice: row.greeting_voice || '',
     greetingUpdatedAt: row.greeting_updated_at || null,
     greetingUploaded: {
       unavail: !!row.greeting_unavail_upload,
@@ -615,6 +619,67 @@ export default async function telephonyRoutes(app) {
     if (!audio) throw notFound('This line has no recorded greeting yet');
     reply.type('audio/wav');
     return audio;
+  });
+
+  /* --------------------------------------------------------- cloned voices -- */
+
+  /**
+   * Cloned voices on this account.
+   *
+   * `configured` is reported even when there are none, so the panel can say
+   * whether cloning is a key away or simply not set up on this deployment.
+   */
+  app.get('/voice-clones', async (request) => ({
+    configured: cloneConfigured(),
+    items: clonesFor(request.account.id),
+  }));
+
+  /**
+   * Clone a voice from a recording.
+   *
+   * The sample arrives as base64 like every other audio upload here, so the
+   * console needs no multipart client. The row is created only after the
+   * provider accepts the sample, so a failed clone leaves nothing behind.
+   */
+  app.post(
+    '/voice-clones',
+    { preHandler: requireWrite, bodyLimit: 6 * 1024 * 1024 },
+    async (request, reply) => {
+      const body = request.body || {};
+      const encoded = String(body.base64 || '').replace(/^data:[^;]+;base64,/, '');
+      if (!encoded) throw badRequest('Record or choose a sample first');
+      const buffer = Buffer.from(encoded, 'base64');
+      if (!buffer.length) throw badRequest('That sample had no audio in it');
+      const clone = await createClone({
+        accountId: request.account.id,
+        name: v.str(body.name, { name: 'name', max: 60, required: false }),
+        buffer,
+        mime: v.str(body.mime, { name: 'mime', max: 60, required: false }) || 'audio/wav',
+        actor: actorOf(request),
+      });
+      logEvent({
+        actor: actorOf(request),
+        action: 'telephony.voice_cloned',
+        subject: clone.id,
+        detail: clone.name,
+        ip: request.ip,
+      });
+      reply.status(201);
+      return { clone };
+    }
+  );
+
+  /** Forget a clone. Lines already pointing at it fall back to the platform voice. */
+  app.delete('/voice-clones/:id', { preHandler: requireWrite }, async (request) => {
+    const result = await removeClone(request.account.id, request.params.id);
+    if (!result.removed) throw notFound('That cloned voice is not on this account');
+    logEvent({
+      actor: actorOf(request),
+      action: 'telephony.voice_clone_removed',
+      subject: request.params.id,
+      ip: request.ip,
+    });
+    return result;
   });
 
   // ---------------------------------------------------------------- trunks --

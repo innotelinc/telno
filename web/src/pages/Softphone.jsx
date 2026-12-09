@@ -110,6 +110,27 @@ function explain(error, status) {
   return message;
 }
 
+/**
+ * Hold, as the switch understands it.
+ *
+ * A hold is not a mute: the far end has to be told, or the caller keeps hearing
+ * whatever the microphone picks up. Every media section is offered `inactive`,
+ * which both ends agree on — nothing is sent, nothing is received — and Asterisk
+ * reads a remote `inactive` as a hold, so the caller can be given music instead
+ * of the room. The local mute below is still applied, because a re-INVITE takes
+ * a moment and the room should not be audible while it travels.
+ */
+function holdDescription(description) {
+  const lines = String(description?.sdp || '').split('\r\n');
+  let inMedia = false;
+  const out = lines.map((line) => {
+    if (line.startsWith('m=')) inMedia = true;
+    if (inMedia && /^a=(sendrecv|sendonly|recvonly)$/.test(line)) return 'a=inactive';
+    return line;
+  });
+  return { ...description, sdp: out.join('\r\n') };
+}
+
 const fmtDuration = (ms) => {
   const total = Math.max(0, Math.floor(ms / 1000));
   const m = Math.floor(total / 60);
@@ -139,6 +160,10 @@ export default function Softphone() {
   const [dial, setDial] = useState('');
   const [call, setCall] = useState(null);
   const [muted, setMuted] = useState(false);
+  // Held is real state, not a look: it is true only once the switch answered the
+  // re-INVITE that took the call off send/receive.
+  const [held, setHeld] = useState(false);
+  const heldRef = useRef(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [incoming, setIncoming] = useState(false);
@@ -461,6 +486,11 @@ export default function Softphone() {
 
   const stopMedia = useCallback(() => {
     releaseWarmMicrophone();
+    // A call that ended is not on hold. Without this the next call would start
+    // with the far end muted and the hold button already pressed.
+    heldRef.current = false;
+    setHeld(false);
+    if (remoteAudioRef.current) remoteAudioRef.current.muted = false;
     // The mask graph must not outlive the call: an AudioContext left open keeps
     // the tab's audio pipeline awake and holds the microphone indicator on.
     const mask = maskRef.current;
@@ -841,9 +871,12 @@ export default function Softphone() {
    * does nothing there.
    */
   useEffect(() => {
-    if (!session) return undefined;
+    // Not gated on a live SIP session: a phone that can ring is worth having
+    // even while the line is locked or reconnecting, and a session that comes
+    // and goes would otherwise keep unregistering the handset.
+    if (!extension) return undefined;
     return watchCalls({
-      extension: session.extension.extension,
+      extension,
       onIncoming: (call) => {
         // The switch parks a call it cannot hand to a registered phone, and the
         // push carries the space it is waiting in.
@@ -1121,8 +1154,45 @@ export default function Softphone() {
     const next = !muted;
     pc.getSenders()
       .filter((sender) => sender.track?.kind === 'audio')
-      .forEach((sender) => (sender.track.enabled = !next));
+      // Unmuting while on hold must not put the microphone back into the call:
+      // the hold is what stops it, not the mute switch.
+      .forEach((sender) => (sender.track.enabled = !next && !heldRef.current));
     setMuted(next);
+  };
+
+  /**
+   * Put the call on hold, or take it off.
+   *
+   * The audio stops in both directions first, then the switch is told with a
+   * re-INVITE; if that re-INVITE is refused the audio is put back, because a hold
+   * the far end never learned about would leave the line looking held while the
+   * caller was still hearing the room.
+   */
+  const toggleHold = async () => {
+    const session = sessionRef.current;
+    if (!session || call?.state !== 'incall') return;
+    const next = !heldRef.current;
+    const pc = pcRef.current;
+    const setLocal = (on) => {
+      pc?.getSenders()
+        .filter((sender) => sender.track?.kind === 'audio')
+        .forEach((sender) => (sender.track.enabled = !on && !muted));
+      if (remoteAudioRef.current) remoteAudioRef.current.muted = on;
+    };
+    setLocal(next);
+    // The offer is built from this on the next line, so setting it here is what
+    // makes this particular re-INVITE the hold one.
+    session.sessionDescriptionHandlerModifiersReInvite = next ? [holdDescription] : [];
+    try {
+      await session.invite({ sessionDescriptionHandlerOptions: { iceGatheringTimeout: 1500 } });
+      heldRef.current = next;
+      setHeld(next);
+      sendPresence(next ? 'hold' : 'incall', call?.peer || '');
+    } catch (err) {
+      session.sessionDescriptionHandlerModifiersReInvite = next ? [] : [holdDescription];
+      setLocal(heldRef.current);
+      toast.error(next ? 'Could not hold the call' : 'Could not resume the call', err.message);
+    }
   };
 
   const toggleCamera = async () => {
@@ -1588,6 +1658,15 @@ export default function Softphone() {
                 <Button variant="ghost" icon={muted ? 'micOff' : 'mic'} onClick={toggleMute} disabled={!inCall}>
                   {muted ? 'Unmute' : 'Mute'}
                 </Button>
+                <Button
+                  variant={held ? 'primary' : 'ghost'}
+                  icon={held ? 'play' : 'pause'}
+                  onClick={toggleHold}
+                  disabled={call?.state !== 'incall'}
+                  title={held ? 'Bring the caller back' : 'Stop both sides of the audio and tell the switch'}
+                >
+                  {held ? 'Resume' : 'Hold'}
+                </Button>
                 <span className="row" style={{ gap: 6, alignItems: 'center' }} title="Call volume">
                   <Icon name="volume" size={14} />
                   <input
@@ -1652,6 +1731,7 @@ export default function Softphone() {
                           : 'Dialing…'}
                     </Badge>
                     {call.direction === 'inbound' ? <Badge tone="info">inbound</Badge> : null}
+                    {held ? <Badge tone="warning">on hold</Badge> : null}
                     {secure ? <Badge tone="success">DTLS-SRTP</Badge> : null}
                     {scif.enabled ? <Badge tone="info">SCIF</Badge> : null}
                     {reconnecting ? <Badge tone="warning" dot="warn">reconnecting</Badge> : null}

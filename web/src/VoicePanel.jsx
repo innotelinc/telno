@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { Badge, Button, Card, Empty, Input, Switch, useToast } from './ui';
 import { recognitionSupported, startDictation } from './speech';
+import { isNativeShell, pushLink } from './native';
 import { recordedWav } from './wav';
 
 /**
@@ -20,18 +21,23 @@ export default function VoicePanel({ extension, onTicket }) {
   const [heard, setHeard] = useState('');
   const [result, setResult] = useState(null);
   const [push, setPush] = useState(null);
+  // What the native half says about this phone. A registered line and a phone
+  // that can ring are two different facts, and this is the second one.
+  const [link, setLink] = useState(null);
   const [error, setError] = useState('');
   const stopSpeech = useRef(null);
 
   const load = useCallback(async () => {
     if (!extension) return;
     try {
-      const [voice, devices] = await Promise.all([
+      const [voice, devices, bridge] = await Promise.all([
         api.get(`/voice/status?extension=${encodeURIComponent(extension)}`),
         api.get(`/softphone/push?extension=${encodeURIComponent(extension)}`),
+        pushLink().catch(() => null),
       ]);
       setStatus(voice);
       setPush(devices);
+      setLink(bridge);
       setError('');
     } catch (err) {
       setError(err.message);
@@ -336,20 +342,35 @@ export default function VoicePanel({ extension, onTicket }) {
                     {push?.status?.enabled
                       ? push?.devices?.length
                         ? `${push.devices.length} device(s) registered · ${push.status.environment}`
-                        : 'No phone registered yet — install the SCIF app and sign in on this line'
+                        : link && !link.bridge
+                          ? link.native
+                            ? 'This app build has no call bridge — install the current TestFlight build of Telno SCIF'
+                            : 'Open the Telno SCIF app on the iPhone and sign in on this line'
+                          : link?.error
+                            ? `The phone could not be reached: ${link.error}`
+                            : link?.token
+                              ? 'This phone has a push token and the platform has not stored it yet — it retries every few seconds'
+                              : isNativeShell()
+                                ? 'Waiting for Apple to issue this phone a push token — leave the app open a moment'
+                                : 'No phone registered yet — install the Telno SCIF app and sign in on this line'
                       : 'Apple push is off on this platform (APNS_ENABLED=false)'}
                   </div>
                 </div>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon="phone"
-                  loading={busy === 'ring'}
-                  disabled={!push?.status?.enabled || !push?.devices?.length}
-                  onClick={ringNow}
-                >
-                  Test ring
-                </Button>
+                <div className="row" style={{ gap: 6 }}>
+                  <Button size="sm" variant="ghost" icon="refresh" onClick={load}>
+                    Check again
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon="phone"
+                    loading={busy === 'ring'}
+                    disabled={!push?.status?.enabled || !push?.devices?.length}
+                    onClick={ringNow}
+                  >
+                    Test ring
+                  </Button>
+                </div>
               </div>
               {push?.status?.problem && push.status.enabled ? (
                 <p className="tiny" style={{ color: 'var(--warning)', margin: '6px 0 0' }}>

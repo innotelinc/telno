@@ -99,6 +99,20 @@ function fromEspeak(text) {
 export async function synthesize(text, { voice = '' } = {}) {
   const speech = cleanSpeech(text);
   if (!speech) throw new Error('There is nothing to speak');
+  // A cloned voice is a provider voice id behind a row on this platform. It is
+  // imported lazily so the two modules do not import each other: this file is
+  // the one that owns normalisation, and the clone module borrows it.
+  if (String(voice).startsWith('clone:')) {
+    const { speakClone } = await import('./voice-clone.js');
+    try {
+      return { buffer: await speakClone(String(voice).slice(6), speech), provider: 'clone' };
+    } catch (error) {
+      // A greeting that cannot be spoken in the cloned voice still has to exist:
+      // the caller hears the platform voice, and the panel says why.
+      const spoken = await synthesize(speech);
+      return { ...spoken, provider: `${spoken.provider} (clone failed: ${error.message})` };
+    }
+  }
   let endpointError = '';
   if (ttsUrl()) {
     try {
