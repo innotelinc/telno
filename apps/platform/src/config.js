@@ -439,6 +439,13 @@ export const config = {
     // Days after the final notice before service is suspended. The exact date is
     // printed in the notice, so 0 means "today" and is not offered.
     suspendGraceDays: Math.max(0, int(env.SUSPEND_GRACE_DAYS, 14)),
+    // What a caller hears when a suspended line answers. Spoken once by the
+    // platform's own voice and played from the switch's sounds directory, so a
+    // suspended number costs no AI call and no per-minute charge to apologise.
+    suspendMessage: String(
+      env.SUSPEND_MESSAGE ||
+        'The service on this number is suspended because the account has an unpaid balance. Please contact billing to restore service.'
+    ).slice(0, 600),
 
     // Rent on the bill. A number's monthly cost is recorded in the ledger by the
     // rental sweep; this switch decides whether it also becomes a line on the

@@ -74,6 +74,9 @@ export default function Billing() {
   const [history, setHistory] = useState(null);
   const [accounts, setAccounts] = useState([]);
   const [accountSummary, setAccountSummary] = useState(null);
+  // Every account a person can switch off, joined to its Authentik identity.
+  const [customers, setCustomers] = useState(null);
+  const [customerSummary, setCustomerSummary] = useState(null);
   const [stripeTest, setStripeTest] = useState(null);
   const [testing, setTesting] = useState(false);
   const [repairing, setRepairing] = useState(false);
@@ -91,18 +94,21 @@ export default function Billing() {
 
   const load = async () => {
     try {
-      const [data, dunning, rentData, hookData] = await Promise.all([
+      const [data, dunning, rentData, hookData, people] = await Promise.all([
         api.get(`/billing/invoices${tab ? `?status=${tab}` : ''}`),
         api.get('/billing/accounts'),
         api.get('/billing/rent'),
         // A convenience, not a dependency: if Stripe is unreachable the
         // invoices still have to load.
         api.get('/billing/payments/webhook').catch(() => null),
+        api.get('/billing/customers').catch(() => null),
       ]);
       setItems(data.items);
       setSummary(data.summary);
       setAccounts(dunning.items || []);
       setAccountSummary(dunning.summary || null);
+      setCustomers(people?.items || null);
+      setCustomerSummary(people?.summary || null);
       setRent(rentData);
       setWebhook(hookData?.webhook || null);
     } catch (err) {
@@ -476,6 +482,44 @@ export default function Billing() {
       await refreshWebhook();
     } finally {
       setRepairing(false);
+    }
+  };
+
+  /**
+   * The admin panel's switch. Suspension is a billing identity plus an
+   * Authentik user plus the switch, so the toast names what actually changed
+   * rather than only saying "suspended".
+   */
+  const setSuspended = async (customer, suspend) => {
+    if (suspend && !window.confirm(`Suspend ${customer.email}? Its lines stop ringing and its sign-in is disabled.`)) {
+      return;
+    }
+    setBusy(`customer:${customer.id}`);
+    try {
+      const data = await api.post(
+        `/billing/customers/${customer.id}/${suspend ? 'suspend' : 'reinstate'}`,
+        suspend ? { reason: 'suspended from Billing' } : {}
+      );
+      load();
+      if (suspend) {
+        toast.success(
+          `${customer.email} suspended`,
+          `${data.extensionsOff} line(s) off, sign-in ${
+            data.identity?.ok ? 'disabled in Authentik' : `not disabled (${data.identity?.reason || 'unknown'})`
+          }, callers hear the suspension message.`
+        );
+      } else {
+        toast.success(
+          `${customer.email} reinstated`,
+          `${data.extensionsRestored} line(s) back on, sign-in ${
+            data.identity?.ok ? 'restored in Authentik' : `not restored (${data.identity?.reason || 'unknown'})`
+          }.`
+        );
+      }
+    } catch (err) {
+      toast.error(suspend ? 'Could not suspend the account' : 'Could not reinstate the account', err.message);
+    } finally {
+      setBusy('');
     }
   };
 
@@ -877,6 +921,87 @@ export default function Billing() {
         )}
       </Card>
 
+      <Card
+        title="Customer accounts"
+        subtitle="Switch a customer off by hand — lines stop ringing and the Authentik sign-in is disabled with them"
+        actions={
+          customerSummary ? (
+            <span className="tiny dim">
+              {customerSummary.suspended} suspended · {customerSummary.active} signed-in
+              {customerSummary.missing ? ` · ${customerSummary.missing} without an identity` : ''}
+            </span>
+          ) : null
+        }
+      >
+        {!customers ? (
+          <Loading rows={3} />
+        ) : customers.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Account</th>
+                  <th>Authentik</th>
+                  <th className="align-right">Lines</th>
+                  <th className="align-right">Balance</th>
+                  <th>State</th>
+                  <th className="align-right">Suspend</th>
+                </tr>
+              </thead>
+              <tbody>
+                {customers.map((customer) => (
+                  <tr key={customer.id}>
+                    <td className="tiny">
+                      {customer.name}
+                      {customer.name !== customer.email ? <div className="tiny dim">{customer.email}</div> : null}
+                    </td>
+                    <td className="tiny">
+                      <Badge
+                        tone={
+                          customer.identity === 'active'
+                            ? 'success'
+                            : customer.identity === 'disabled'
+                              ? 'danger'
+                              : customer.identity === 'missing'
+                                ? 'warning'
+                                : 'neutral'
+                        }
+                      >
+                        {customer.identity === 'unknown' ? 'unknown' : customer.identity}
+                      </Badge>
+                    </td>
+                    <td className="align-right tiny mono">{customer.extensions}</td>
+                    <td className="align-right tiny mono nowrap">
+                      {money(customer.overdueCents, customer.currency)}
+                    </td>
+                    <td>
+                      <Badge tone={customer.state === 'suspended' ? 'danger' : 'neutral'}>{customer.state}</Badge>
+                    </td>
+                    <td className="align-right">
+                      {customer.canSuspend ? (
+                        <Button
+                          size="sm"
+                          variant={customer.state === 'suspended' ? 'ghost' : 'danger'}
+                          icon={customer.state === 'suspended' ? 'check' : 'pause'}
+                          loading={busy === `customer:${customer.id}`}
+                          onClick={() => setSuspended(customer, customer.state !== 'suspended')}
+                        >
+                          {customer.state === 'suspended' ? 'Reinstate' : 'Suspend'}
+                        </Button>
+                      ) : (
+                        <span className="tiny dim">owner</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="tiny dim">No accounts yet. A customer is created when somebody signs up or is onboarded.</div>
+        )}
+      </Card>
+
       {stripeTest ? (
         <Modal
           title="Stripe connection"
@@ -998,14 +1123,21 @@ export default function Billing() {
                     <td className="tiny mono nowrap">{invoice.invoiceNo}</td>
                     <td className="tiny">
                       {invoice.accountName}
+                      {invoice.billable ? null : <Badge tone="warning">no account</Badge>}
                       {invoice.email ? <div className="tiny dim">{invoice.email}</div> : null}
                       {invoice.numbers ? <div className="tiny dim mono">{invoice.numbers}</div> : null}
                     </td>
                     <td className="tiny dim nowrap">{day(invoice.periodStart)} – {day(invoice.periodEnd)}</td>
                     <td className="align-right tiny mono nowrap">
                       {money(invoice.amountCents, invoice.currency)}
-                      {invoice.itemCount ? <div className="tiny dim">{invoice.itemCount} lines</div> : null}
-                      {invoice.rentPeriod ? <div className="tiny dim">rent {invoice.rentPeriod}</div> : null}
+                      {invoice.itemCount ? (
+                        <div className="tiny dim">
+                          {invoice.itemCount} {invoice.itemCount === 1 ? 'line' : 'lines'}
+                        </div>
+                      ) : null}
+                      {invoice.rentPeriod && invoice.rentLines ? (
+                        <div className="tiny dim">rent {invoice.rentPeriod}</div>
+                      ) : null}
                     </td>
                     <td className="tiny dim nowrap" title={invoice.dueAt || ''}>{day(invoice.dueAt)}</td>
                     <td className="tiny dim nowrap">

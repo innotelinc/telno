@@ -53,10 +53,14 @@ import {
 } from '../lib/invoicing.js';
 import {
   billingAccount,
+  ensureBillingAccount,
   escalationPolicy,
   listBillingAccounts,
+  owed,
   reinstateAccount,
+  suspendAccount,
 } from '../lib/escalation.js';
+import { identitySnapshot } from '../lib/authentik.js';
 import * as v from '../lib/validate.js';
 
 /* ------------------------------------------------------------------ utils -- */
@@ -262,6 +266,13 @@ const invoiceView = (row) => ({
   // How many lines the total is made of. The list shows the count; the detail
   // shows the lines themselves.
   itemCount: row.item_count ?? 0,
+  // Rent lines only, so a plan-only bill does not claim a month of rent.
+  rentLines: row.rent_line_count ?? 0,
+  // Whether a real account stands behind this invoice. A bill addressed only
+  // to an email — or left over from a deleted demo account — cannot be
+  // suspended, reminded through the ledger or paid into an account, and the
+  // list has to say so instead of offering buttons that would fail.
+  billable: !!row.billable,
   // The part of the bill a card subscription already collected. Shown so the
   // customer can see the plan on their bill without being charged for it twice.
   coveredCents: row.covered_cents ?? 0,
@@ -275,6 +286,10 @@ const invoiceDetail = (row) => ({ ...invoiceView(row), items: itemsFor(row.id) }
 /** Reminder counts come from the ledger, so they cannot be stale. */
 const INVOICE_SELECT = `SELECT i.*,
     (SELECT COUNT(*) FROM invoice_items it WHERE it.invoice_id = i.id) AS item_count,
+    (SELECT COUNT(*) FROM invoice_items it
+      WHERE it.invoice_id = i.id AND it.kind = 'number_rent') AS rent_line_count,
+    (SELECT 1 FROM accounts a
+      WHERE a.id = i.account_id OR lower(a.email) = lower(i.email) LIMIT 1) AS billable,
     (SELECT COALESCE(SUM(it.amount_cents), 0) FROM invoice_items it
       WHERE it.invoice_id = i.id AND it.settled_by = 'subscription') AS covered_cents,
     (SELECT COUNT(*) FROM invoice_reminders r WHERE r.invoice_id = i.id AND r.status = 'sent') AS reminder_count,
@@ -1716,6 +1731,128 @@ export default async function workspaceRoutes(app) {
         owedCents: items.reduce((total, row) => (row.currency === 'USD' ? total + row.overdueCents : total), 0),
       },
     };
+  });
+
+  /**
+   * The accounts a person can suspend, with the identity behind each one.
+   *
+   * Billing and Authentik are two records of the same customer, and a
+   * suspension only works when both agree: switching off an extension while the
+   * Authentik user can still sign in leaves the customer half in service. This
+   * is the list the admin panel toggles, so it includes accounts that have never
+   * been invoiced — an operator may need to switch off a line before any bill
+   * exists.
+   */
+  app.get('/billing/customers', async () => {
+    const rows = db_.all(
+      `SELECT a.id, a.email, a.name, a.company, a.role, a.account_kind, a.suspended_at,
+              b.id AS billing_id, b.state AS billing_state, b.suspend_on, b.suspend_reason,
+              (SELECT COUNT(*) FROM extensions e WHERE e.account_id = a.id) AS extensions,
+              (SELECT COUNT(*) FROM numbers n WHERE n.account_id = a.id) AS numbers
+         FROM accounts a
+         LEFT JOIN billing_accounts b ON b.email = lower(a.email)
+        ORDER BY a.name COLLATE NOCASE, a.email`
+    );
+    const identities = await identitySnapshot(rows.map((row) => row.email)).catch(() => ({}));
+    const configured = Object.keys(identities || {}).length > 0;
+    const items = rows.map((row) => {
+      const balance = owed(row.email);
+      const identity = identities[String(row.email || '').toLowerCase()];
+      return {
+        id: row.id,
+        billingId: row.billing_id || null,
+        email: row.email,
+        name: row.name || row.company || row.email,
+        company: row.company || '',
+        role: row.role,
+        kind: row.account_kind || 'staff',
+        state: row.billing_state || (row.suspended_at ? 'suspended' : 'current'),
+        suspendOn: row.suspend_on || null,
+        suspendReason: row.suspend_reason || '',
+        loginBlocked: !!row.suspended_at,
+        extensions: row.extensions,
+        numbers: row.numbers,
+        overdueCents: balance.cents,
+        currency: balance.currency,
+        // 'unknown' is the honest answer when the identity provider cannot be
+        // read at all: it is not the same as a missing user.
+        identity: configured ? (identity?.exists ? (identity.active ? 'active' : 'disabled') : 'missing') : 'unknown',
+        canSuspend: row.role !== 'owner',
+      };
+    });
+    return {
+      items,
+      summary: {
+        accounts: items.length,
+        suspended: items.filter((row) => row.state === 'suspended').length,
+        active: items.filter((row) => row.identity === 'active').length,
+        disabled: items.filter((row) => row.identity === 'disabled').length,
+        missing: items.filter((row) => row.identity === 'missing').length,
+        identityConfigured: configured,
+      },
+    };
+  });
+
+  /**
+   * Switch one customer off by hand.
+   *
+   * The sweep suspends on its own schedule; this is the operator's toggle, so it
+   * does not require a final notice first. It does the same work — extensions
+   * off, logins blocked, Authentik identity deactivated, switch reloaded — and
+   * is audited with the reason that was typed.
+   */
+  app.post('/billing/customers/:id/suspend', { preHandler: requireWrite }, async (request) => {
+    const account = db_.get('SELECT * FROM accounts WHERE id = ?', [request.params.id]);
+    if (!account) throw notFound('Account not found');
+    if (account.role === 'owner') throw conflict('The owner account is never suspended');
+    ensureBillingAccount(account.email, { name: account.company || account.name });
+    const reason = v.str(request.body?.reason, { name: 'reason', max: 120, required: false }) || 'operator suspension';
+    const result = await suspendAccount(account.email, {
+      actor: request.account.email,
+      reason,
+      force: true,
+    });
+    if (result.action !== 'suspended') {
+      throw conflict(
+        result.reason === 'already-suspended'
+          ? 'This account is already suspended'
+          : 'This account could not be suspended'
+      );
+    }
+    logEvent({
+      actor: request.account.email,
+      action: 'billing.account_suspended_manual',
+      subject: account.email,
+      detail: `${reason}: ${result.extensionsOff} extension(s) off, authentik ${
+        result.identity?.ok ? 'disabled' : result.identity?.reason || 'unknown'
+      }`,
+      ip: request.ip,
+    });
+    return result;
+  });
+
+  /** The toggle's other half: bring a manually suspended account back on. */
+  app.post('/billing/customers/:id/reinstate', { preHandler: requireWrite }, async (request) => {
+    const account = db_.get('SELECT * FROM accounts WHERE id = ?', [request.params.id]);
+    if (!account) throw notFound('Account not found');
+    ensureBillingAccount(account.email, { name: account.company || account.name });
+    const result = await reinstateAccount(account.email, {
+      actor: request.account.email,
+      reason: 'operator override',
+    });
+    if (result.action !== 'reinstated') {
+      throw conflict('This account is not suspended');
+    }
+    logEvent({
+      actor: request.account.email,
+      action: 'billing.account_reinstated_manual',
+      subject: account.email,
+      detail: `${result.extensionsRestored} extension(s) back on, authentik ${
+        result.identity?.ok ? 'active' : result.identity?.reason || 'unknown'
+      }`,
+      ip: request.ip,
+    });
+    return result;
   });
 
   app.get('/billing/accounts/:id', async (request) => {

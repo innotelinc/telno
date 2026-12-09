@@ -27,6 +27,9 @@ export default function System() {
   const [command, setCommand] = useState('core show version');
   const [entries, setEntries] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [lastReset, setLastReset] = useState(null);
   const logRef = useRef(null);
 
   const load = async () => {
@@ -66,6 +69,36 @@ export default function System() {
   };
 
   const connected = status?.connected === true;
+
+  /**
+   * Wipe the platform. The API refuses anything but the exact word, and so does
+   * this button: a reset is not a dropdown item, it is a decision typed out.
+   */
+  const reset = async () => {
+    if (confirmText.trim().toUpperCase() !== 'RESET') {
+      toast.error('Type RESET to confirm', 'Nothing has been deleted.');
+      return;
+    }
+    if (!window.confirm('Delete every account, line, call, bill and file on this install? A backup is taken first.')) {
+      return;
+    }
+    setResetting(true);
+    try {
+      const result = await api.post('/system/reset', { confirm: 'RESET' });
+      setLastReset(result);
+      setConfirmText('');
+      toast.success(
+        'Platform reset',
+        `${result.tables} table(s) and ${result.files} file(s) cleared. ${
+          result.backup?.name ? `Backup ${result.backup.name} kept.` : 'No backup could be written.'
+        }`
+      );
+    } catch (err) {
+      toast.error('Reset failed', err.message);
+    } finally {
+      setResetting(false);
+    }
+  };
 
   return (
     <>
@@ -164,6 +197,49 @@ export default function System() {
             ))
           )}
         </div>
+      </Card>
+
+      <Card
+        title="System reset"
+        subtitle="Remove every account, line, call, message, bill and file — the schema, vault and your own owner login stay"
+      >
+        <div className="inline-notice bad" style={{ marginBottom: 12 }}>
+          <Badge tone="danger">destructive</Badge>
+          <div className="notice-text">
+            <strong>This cannot be undone from the console.</strong>
+            <span>
+              A backup is written to the data volume before anything is deleted, so a reset can still be reversed from
+              Settings → Backups. The Authentik identities themselves are not touched.
+            </span>
+          </div>
+        </div>
+        <div className="row wrap" style={{ gap: 10, alignItems: 'flex-end' }}>
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <Input
+              label="Type RESET to confirm"
+              value={confirmText}
+              onChange={(event) => setConfirmText(event.target.value)}
+              placeholder="RESET"
+            />
+          </div>
+          <Button
+            variant="danger"
+            icon="trash"
+            loading={resetting}
+            disabled={confirmText.trim().toUpperCase() !== 'RESET'}
+            onClick={reset}
+          >
+            Reset everything
+          </Button>
+        </div>
+        {lastReset ? (
+          <div className="tiny dim" style={{ marginTop: 12 }}>
+            Last reset cleared {lastReset.tables} table(s) and {lastReset.files} file(s)
+            {lastReset.removed?.invoices !== undefined ? `, including ${lastReset.removed.invoices} invoice(s)` : ''}.
+            {lastReset.backup?.name ? ` Backup ${lastReset.backup.name} was kept.` : ' No backup was written.'}
+            {lastReset.switch?.reloaded ? ' The switch was reloaded with no lines.' : ''}
+          </div>
+        ) : null}
       </Card>
     </>
   );

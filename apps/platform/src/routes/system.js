@@ -23,6 +23,7 @@ import {
   runBackup,
   stageRestore,
 } from '../lib/backup.js';
+import { resetEverything } from '../lib/reset.js';
 import * as v from '../lib/validate.js';
 
 const domainView = (row) => ({
@@ -142,6 +143,24 @@ export default async function systemRoutes(app) {
     if (!result.ok) throw notFound(`No backup named ${name}`);
     logEvent({ actor: request.account.email, action: 'backup.deleted', subject: name });
     return { deleted: true, name, items: listBackups() };
+  });
+
+  /**
+   * Wipe the platform back to a clean install.
+   *
+   * Owner-only and gated on a typed confirmation, because there is no undo in
+   * the API: the route takes a backup first, keeps the acting owner and the
+   * vault, and reports exactly what went. Anything less than the word RESET is
+   * refused before a single row is touched.
+   */
+  app.post('/system/reset', { preHandler: app.requireRole('owner') }, async (request) => {
+    const confirm = String(request.body?.confirm || '').trim().toUpperCase();
+    if (confirm !== 'RESET') throw badRequest('Type RESET to confirm the wipe');
+    const result = await resetEverything({
+      by: request.account.email,
+      keepAccountId: request.account.id,
+    });
+    return result;
   });
 
   app.post('/system/apply', { preHandler: app.requireRole('owner', 'operator') }, async (request) => {
