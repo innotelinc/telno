@@ -9,6 +9,7 @@ import {
   campaignView,
   claimBatch,
   contactView,
+  dialerCandidates,
   finishContact,
   generateReport,
   importContacts,
@@ -199,8 +200,19 @@ export default async function marketingRoutes(app) {
   });
 
   app.get('/marketing/campaigns/:id', async (request) => {
+    if (!db_.get('SELECT id FROM campaigns WHERE id = ?', [request.params.id])) {
+      throw notFound('Campaign not found');
+    }
+    // The switch gives up inside the ring and dial windows, so a contact still
+    // saying `calling` long after that has no call behind it. Release it, or the
+    // row reports a call that ended and the next click is refused.
+    db_.run(
+      `UPDATE campaign_contacts SET status = 'queued'
+        WHERE campaign_id = ? AND status = 'calling'
+          AND (called_at IS NULL OR julianday('now') - julianday(called_at) > ?)`,
+      [request.params.id, STALE_CALL_MS / 86400000]
+    );
     const campaign = campaignFor(request.params.id);
-    if (!campaign) throw notFound('Campaign not found');
     const contacts = db_
       .all('SELECT * FROM campaign_contacts WHERE campaign_id = ? ORDER BY created_at DESC LIMIT 500', [campaign.id])
       .map(contactView);
@@ -240,6 +252,13 @@ export default async function marketingRoutes(app) {
         if (!extension) return '';
         if (!db_.get('SELECT extension FROM extensions WHERE extension = ?', [extension])) {
           throw badRequest('That dialer extension does not exist');
+        }
+        if (db_.get(
+          `SELECT 1 FROM extensions e JOIN numbers n ON n.id = e.number_id
+            WHERE e.extension = ? AND n.fax_mode = 'fax'`,
+          [extension]
+        )) {
+          throw badRequest(`${extension} is a fax line, so it cannot be a campaign's dialer`);
         }
         return extension;
       },
@@ -383,9 +402,11 @@ export default async function marketingRoutes(app) {
     // not whichever extension sorts first and happens to be a switched-off desk
     // phone. When the switch cannot say what is registered, keep the old order.
     const up = await registeredAors();
-    const lines = db_.all(
-      `SELECT e.extension FROM extensions e JOIN numbers n ON n.id = e.number_id
-        WHERE e.enabled = 1 ORDER BY e.extension`
+    const lines = dialerCandidates(
+      db_.all(
+        `SELECT e.extension, n.fax_mode FROM extensions e JOIN numbers n ON n.id = e.number_id
+          WHERE e.enabled = 1 ORDER BY e.extension`
+      )
     );
     const dialer =
       campaign.dialer_extension ||
@@ -396,11 +417,15 @@ export default async function marketingRoutes(app) {
     // The generated context exists only for a line with a number of its own, so
     // checking the row here is what keeps an originate from naming nothing.
     const line = db_.get(
-      `SELECT e.extension, n.e164 FROM extensions e JOIN numbers n ON n.id = e.number_id
+      `SELECT e.extension, n.e164, n.fax_mode FROM extensions e JOIN numbers n ON n.id = e.number_id
         WHERE e.extension = ? AND e.enabled = 1`,
       [dialer]
     );
     if (!line || !line.e164) throw badRequest(`${dialer} has no number assigned, so it cannot call out`);
+    // The auto-pick skips lines a machine may answer, but a campaign can name one.
+    if (line.fax_mode === 'fax') {
+      throw badRequest(`${dialer} is a fax line, so it cannot work this campaign — give it a voice line as its dialer`);
+    }
     // A line with nothing registered still accepts the originate: the Local
     // channel is created, the dialplan runs and the ring finds no device, so the
     // console said "Calling…" while nothing rang anywhere and the call died 25
