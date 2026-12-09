@@ -157,6 +157,9 @@ CREATE TABLE IF NOT EXISTS number_requests (
                 CHECK (status IN ('requested', 'matched', 'declined', 'fulfilled', 'canceled')),
   invoice_id    TEXT,
   handled_by    TEXT NOT NULL DEFAULT '',
+  -- When the deposit stopped being owed: applied to the number, or credited
+  -- back because the number was not found. One timestamp, so it happens once.
+  deposit_returned_at TEXT,
   created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

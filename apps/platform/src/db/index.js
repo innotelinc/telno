@@ -289,6 +289,11 @@ function migrate(db) {
     // The workflow a persona became in the Voice Agent GUI. Stored so a re-push
     // updates that workflow instead of creating a second one with the same name.
     ['voice_agents', 'dograh_workflow_id', 'INTEGER'],
+    // A vanity deposit is answered once: applied to the number when it is found,
+    // credited back when it is not. The timestamp is what stops a second answer
+    // — a decline after a fulfil, or a double click — crediting the account
+    // twice for money it only paid once.
+    ['number_requests', 'deposit_returned_at', 'TEXT'],
   ];
   for (const [table, column, type] of additions) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((existing) => existing.name === column)) {

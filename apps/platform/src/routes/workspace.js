@@ -457,6 +457,57 @@ export default async function workspaceRoutes(app) {
   });
 
   /**
+   * Give a vanity deposit back on the invoice that billed it.
+   *
+   * Nothing was taken from a card: the deposit is a line the customer can read,
+   * so answering the request is a second line — a discount on the same invoice
+   * — rather than a refund through a processor. The timestamp is the guard:
+   * a request answered twice, or declined after it was filled, must not credit
+   * the account for money it only paid once.
+   */
+  function returnDeposit(row, reason) {
+    const cents = Number(row.deposit_cents) || 0;
+    if (!cents || row.deposit_returned_at) return null;
+    const invoice = row.invoice_id ? db_.get('SELECT * FROM invoices WHERE id = ?', [row.invoice_id]) : null;
+    if (!invoice || invoice.status === 'void') return null;
+    addItem(invoice.id, {
+      kind: 'discount',
+      description: `${reason} — ${row.requested}`.slice(0, 200),
+      amountCents: -cents,
+      period: invoice.rent_period || monthPeriod(),
+    });
+    recalcInvoice(invoice.id);
+    db_.run('UPDATE number_requests SET deposit_returned_at = ? WHERE id = ?', [now(), row.id]);
+    return { invoice: invoice.invoice_no, cents: -cents };
+  }
+
+  /**
+   * Tell the customer what became of their request.
+   *
+   * The queue is staff-facing, so without this the only trace of an answer is
+   * a bill they have to go and read. Best effort on purpose: a mail provider
+   * that is down must not undo a number that is already live, so a failure is
+   * logged and the action stands.
+   */
+  async function tellCustomer(row, { subject, text }) {
+    const account = db_.get('SELECT email FROM accounts WHERE id = ?', [row.account_id]);
+    if (!account?.email) return null;
+    try {
+      return await deliverNotice({ to: account.email, subject, text });
+    } catch (err) {
+      logEvent({
+        actor: 'system',
+        action: 'number_request.notice_failed',
+        subject: row.wanted,
+        detail: err.message,
+      });
+      return null;
+    }
+  }
+
+  const money = (cents) => `$${(Math.abs(Number(cents) || 0) / 100).toFixed(2)}`;
+
+  /**
    * Vanity numbers customers asked for, newest first.
    *
    * The deposit is already on their invoice, so this list is a work queue:
@@ -498,14 +549,25 @@ export default async function workspaceRoutes(app) {
       now(),
       row.id,
     ]);
+    // A request we could not fill is a deposit the customer does not owe: it
+    // comes back off the invoice that billed it, and they are told so.
+    const returned = status === 'declined' ? returnDeposit(row, 'Vanity deposit returned') : null;
+    if (status === 'declined') {
+      await tellCustomer(row, {
+        subject: `Vanity number request: ${row.requested}`,
+        text: returned
+          ? `We could not find ${row.requested}, so the ${money(returned.cents)} deposit has been credited on invoice ${returned.invoice}.`
+          : `We could not find ${row.requested}. Nothing further is owed for it.`,
+      });
+    }
     logEvent({
       actor: request.account.email,
       action: 'number_request.updated',
       subject: row.wanted,
-      detail: `${row.status} -> ${status}`,
+      detail: `${row.status} -> ${status}${returned ? ' (deposit returned)' : ''}`,
       ip: request.ip,
     });
-    return { ok: true, status };
+    return { ok: true, status, deposit: returned };
   });
 
   /**
@@ -585,23 +647,7 @@ export default async function workspaceRoutes(app) {
 
     // The deposit was billed when the customer asked; getting them the number is
     // what it was for, so it comes back as a discount on that same invoice.
-    let applied = null;
-    const depositCents = Number(vanity.deposit_cents) || 0;
-    if (depositCents > 0) {
-      const invoice = vanity.invoice_id
-        ? db_.get('SELECT * FROM invoices WHERE id = ?', [vanity.invoice_id])
-        : invoiceForMonth(account.id).invoice;
-      if (invoice && invoice.status !== 'void') {
-        addItem(invoice.id, {
-          kind: 'discount',
-          description: `Vanity deposit applied — ${vanity.requested}`.slice(0, 200),
-          amountCents: -depositCents,
-          period: invoice.rent_period || monthPeriod(),
-        });
-        recalcInvoice(invoice.id);
-        applied = { invoice: invoice.invoice_no, cents: -depositCents };
-      }
-    }
+    const applied = returnDeposit(vanity, 'Vanity deposit applied');
 
     db_.run('UPDATE number_requests SET status = ?, handled_by = ?, updated_at = ? WHERE id = ?', [
       'fulfilled',
@@ -609,6 +655,12 @@ export default async function workspaceRoutes(app) {
       now(),
       vanity.id,
     ]);
+    await tellCustomer(vanity, {
+      subject: `Your number ${formatNumber(row.e164)} is live`,
+      text: applied
+        ? `${formatNumber(row.e164)} is now on your account${line ? `, extension ${line.extension}` : ''}. The ${money(applied.cents)} deposit has been taken off invoice ${applied.invoice}.`
+        : `${formatNumber(row.e164)} is now on your account${line ? `, extension ${line.extension}` : ''}.`,
+    });
     logEvent({
       actor: request.account.email,
       action: 'number_request.fulfilled',
