@@ -326,6 +326,17 @@ jobs:
             -destination 'generic/platform=iOS' -archivePath "$PWD/build/App.xcarchive" \
             "${SIGNING_ARGS[@]}" \
             archive
+          # An unsigned archive carries no entitlements at all: Xcode writes
+          # `archived-expanded-entitlements.xcent` only while it signs, and the
+          # export re-signs with what it finds. Without this the shipped app has
+          # no `aps-environment`, PushKit never issues a VoIP token, and the
+          # console waits for one that will never arrive — build 26 shipped
+          # exactly that, and installed perfectly.
+          if [ "$SIGNING_STYLE" != "imported" ]; then
+            python3 scripts/ios-entitlements.py xcent \
+              "$PWD/build/App.xcarchive/Products/Applications/App.app" \
+              "$TEAM_ID" "$APP_BUNDLE_ID"
+          fi
 
       - name: Export the .ipa
         if: ${{ !inputs.prepare_only }}
@@ -345,6 +356,12 @@ jobs:
           # .ipa, not from the project, because that is what Apple receives.
           unzip -p "$PWD/build/ipa/"*.ipa Payload/App.app/Info.plist > "$RUNNER_TEMP/ipa-Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$RUNNER_TEMP/ipa-Info.plist"
+          # And the push entitlement, read back from the shipped binary's own
+          # signature: a build that installs and can never be rung has to fail
+          # here, on a runner, instead of on someone's phone.
+          for ipa in "$PWD"/build/ipa/*.ipa; do
+            python3 scripts/ios-entitlements.py check "$ipa"
+          done
 
       - name: Upload the build as an artifact
         if: ${{ !inputs.prepare_only }}
