@@ -196,11 +196,27 @@ export function trunkForChannel(channel) {
  * `PJSIP/webrtc-101,25,tT` in the trunk column. The leg is the fact that
  * settles it — a call on `cantus-edge` came from the carrier, whatever the
  * dialplan does with it afterwards.
+ *
+ * `ingress` is the context the leg entered the switch in, which the dialplan
+ * leaves behind. A carrier call that arrives on a trunk endpoint enters in
+ * `from-trunk` and is then handed to `[registry]` and `[internal]` to ring a
+ * line; judged by where it ended, every answered DID was written down as an
+ * internal call from the line it rang (`callerid="Customer Support" <103>`).
+ * The context it entered in survives that walk, so an inbound leg is
+ * recognised however far the dialplan has moved it.
  */
-export function directionFor(context, channel = '') {
+export function directionFor(context, channel = '', ingress = '') {
   const ctx = String(context ?? '');
-  if (ctx.startsWith('outbound')) return 'outbound';
-  if (ctx.startsWith('from-trunk') || ctx.startsWith('from-pstn')) return 'inbound';
+  const entered = String(ingress ?? '');
+  if (ctx.startsWith('outbound') || entered.startsWith('outbound')) return 'outbound';
+  if (
+    ctx.startsWith('from-trunk') ||
+    ctx.startsWith('from-pstn') ||
+    entered.startsWith('from-trunk') ||
+    entered.startsWith('from-pstn')
+  ) {
+    return 'inbound';
+  }
   if (legFromChannel(channel) === EDGE_ENDPOINT) return 'inbound';
   return 'internal';
 }
@@ -281,7 +297,14 @@ export function mergeFields(existing = {}, patch = {}) {
       rank(DIRECTION_RANK, patch.direction) > rank(DIRECTION_RANK, existing.direction)
         ? patch.direction
         : existing.direction || patch.direction || 'inbound',
-    from_number: realCaller(existing.from_number) || realCaller(patch.from_number),
+    // The caller is named by the leg that came in from outside. A leg inside
+    // the platform reports the endpoint's own callerid — the extension the call
+    // was handed to — so it must not displace the outside caller, whichever of
+    // the two legs is heard first.
+    from_number:
+      patch.direction === 'inbound' && realCaller(patch.from_number)
+        ? realCaller(patch.from_number)
+        : realCaller(existing.from_number) || realCaller(patch.from_number),
     to_number: destinationFor(existing.to_number, patch.to_number),
     extension: existing.extension || patch.extension || '',
     trunk: existing.trunk || patch.trunk || '',

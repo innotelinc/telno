@@ -26,6 +26,11 @@ const legs = new Map();
 // it came from. That channel is the same string the Newchannel event carried, so
 // the record can be resolved exactly instead of guessed from a time window.
 const channelKeys = new Map();
+// The context each leg entered the switch in, kept past its hangup: cdr_manager
+// sends the record after the Hangup, and for an inbound carrier call this is
+// the only fact that still says from-trunk once the dialplan has handed the
+// call to `internal` to ring a line.
+const ingressContexts = new Map();
 // MixMonitor reports its file when recording starts and stops; the call row is
 // stamped with it so the console can play the audio back after the hangup.
 const recordings = new Map();
@@ -147,6 +152,15 @@ function rememberLeg(leg, key) {
 }
 
 /** Remember which call a channel belongs to, so a nameless CDR can be placed. */
+function rememberIngress(uniqueid, context) {
+  if (!uniqueid || !context) return;
+  ingressContexts.set(uniqueid, context);
+  if (ingressContexts.size > 2000) ingressContexts.delete(ingressContexts.keys().next().value);
+}
+
+/** The context a leg entered in, remembered past the hangup that dropped it. */
+const ingressFor = (uniqueid) => ingressContexts.get(uniqueid) || '';
+
 function rememberChannel(channel, key) {
   if (!channel || !key) return;
   channelKeys.set(channel, key);
@@ -241,6 +255,7 @@ export function ingestEvent(msg) {
       case 'Newchannel': {
         const call = callKey(msg);
         rememberChannel(msg.Channel, call);
+        rememberIngress(msg.Uniqueid, msg.Context || '');
         track(msg.Uniqueid, {
           from: msg.CallerIDNum || 'unknown',
           to: msg.Exten || '',
@@ -284,7 +299,7 @@ export function ingestEvent(msg) {
         // here as well: the record can arrive before or after this event.
         rememberChannel(msg.Channel || info.channel, call);
         mergeCall(call, {
-          direction: directionFor(context, channel),
+          direction: directionFor(context, channel, info.context),
           from_number: info.from,
           // The extension the call entered on is the destination worth keeping;
           // `dialed` on this channel is the dial string (`PJSIP/webrtc-101,25,tT`),
@@ -323,7 +338,7 @@ export function ingestEvent(msg) {
         // cdr_manager gives us authoritative values; they win over estimates.
         const legKey = callKey(msg);
         const patch = {
-          direction: directionFor(msg.DestinationContext, msg.Channel),
+          direction: directionFor(msg.DestinationContext, msg.Channel, ingressFor(legId(msg))),
           from_number: msg.Source || '',
           // A gateway call arrives addressed to the number that was dialled, so
           // the CDR's Destination is the DID, not the line it eventually rang.
