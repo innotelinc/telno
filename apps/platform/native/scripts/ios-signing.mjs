@@ -160,6 +160,34 @@ async function revokeById(certificateId) {
   console.log(`revoked ${certificateId}`);
 }
 
+async function listCertificates() {
+  const listing = await api(
+    `/v1/certificates?filter[certificateType]=IOS_DISTRIBUTION&limit=50` +
+      `&fields[certificates]=displayName,expirationDate,serialNumber`
+  );
+  for (const record of listing.data || []) {
+    const a = record.attributes || {};
+    console.log(
+      `  ${record.id}  ${a.displayName || "?"}  serial=${a.serialNumber || "?"}  expires=${a.expirationDate || "?"}`
+    );
+  }
+  return 0;
+}
+
+function writeCertificatePem(content, outPath) {
+  // Apple returns the certificate base64-encoded; `openssl pkcs12` reads PEM.
+  // Reading the base64 as if it were PEM is what made a successful certificate
+  // creation fail at the bundling step ("Input structure: Certificate").
+  const text = String(content || "").trim();
+  if (text.includes("BEGIN CERTIFICATE")) {
+    writeFileSync(outPath, `${text}\n`);
+    return;
+  }
+  const derPath = `${outPath}.der`;
+  writeFileSync(derPath, Buffer.from(text, "base64"));
+  openssl(["x509", "-inform", "DER", "-in", derPath, "-out", outPath]);
+}
+
 async function createProfile(bundleResourceId, certificateId) {
   const result = await api("/v1/profiles", {
     method: "POST",
@@ -207,6 +235,11 @@ async function main() {
     await revokeById(process.env.REVOKE_CERT_ID);
   }
 
+  if (process.env.LIST_ONLY) {
+    console.log("distribution certificates on this team:");
+    return listCertificates();
+  }
+
   console.log("creating a distribution certificate");
   let certificate;
   try {
@@ -224,7 +257,10 @@ async function main() {
     }
     certificate = await createCertificate(csrPath);
   }
-  writeFileSync(certPath, certificate.content);
+  // Printed before anything else can fail: a certificate whose key is lost is an
+  // orphan the next run has to revoke by id, and the id is only visible here.
+  console.log(`created certificate ${certificate.id}`);
+  writeCertificatePem(certificate.content, certPath);
 
   // randomBytes, not readFileSync("/dev/urandom"): that device has no EOF, so
   // reading it as a file consumes memory until the runner kills the step.
