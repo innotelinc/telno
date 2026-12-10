@@ -71,9 +71,13 @@ function CallLegs({ detail }) {
       </div>
       {detail.replay ? (
         <p className="tiny dim" style={{ margin: '8px 0 0' }}>
-          Those records merge to <strong>{detail.replay.direction}</strong> from{' '}
+          Read from the CDR records alone: <strong>{detail.replay.direction}</strong> from{' '}
           {detail.replay.from_number || 'an unknown caller'} to {detail.replay.to_number || 'an unknown number'} (
-          {detail.replay.disposition}).
+          {detail.replay.disposition}). The row may know more than the records — the switch's channel
+          events carry the DID and whether a phone rang.
+          {detail.ingressJournaled
+            ? ''
+            : ' This record predates ingress journaling, so its direction may read as internal.'}
         </p>
       ) : null}
     </div>

@@ -115,6 +115,9 @@ export function replayCall(callId, { dir = journalDir(), day = '', zone = '' } =
   return {
     callId: idOf(callId),
     journaled: legs.length > 0,
+    // False for records written before the ingress context was journaled: a
+    // replay of those cannot tell an inbound carrier call from an internal one.
+    ingressJournaled: legs.some((leg) => !!leg.ingress),
     files: [...new Set(legs.map((leg) => leg.file))],
     legs,
     replay,

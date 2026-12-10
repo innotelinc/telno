@@ -1118,6 +1118,7 @@ export default async function telephonyRoutes(app) {
     return {
       call: { id: row.id, callId: row.call_id, direction: row.direction, startedAt: row.started_at },
       journaled: replay.journaled,
+      ingressJournaled: replay.ingressJournaled,
       files: replay.files,
       replay: replay.replay,
       legs: replay.legs.map(({ file, received_at: receivedAt, event }) => ({
