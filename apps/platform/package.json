@@ -20,6 +20,7 @@
     "smoke": "node scripts/smoke.mjs",
     "ata:check": "node scripts/ata-check.mjs",
     "repair:calls": "node scripts/repair-calls.mjs",
+    "replay:cdr": "node scripts/replay-cdr.mjs",
     "caller": "node scripts/scripted-caller.mjs",
     "inspect": "node scripts/cdp-inspect.mjs",
     "check:width": "node scripts/page-width-check.mjs",

@@ -1,6 +1,84 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { api, clockTime, duration, relativeTime } from '../api.js';
 import { Badge, Button, Card, Empty, Icon, Loading, PageHeader, Stat, statusTone } from '../ui.jsx';
+
+/**
+ * The raw switch records behind a call, opened from its row.
+ *
+ * The row is the platform's reading; this is the evidence it was read from. It
+ * is fetched only when the row is opened, so the list stays one request.
+ */
+function CallLegs({ detail }) {
+  if (!detail) return null;
+  if (detail.loading) {
+    return <div className="tiny dim" style={{ padding: '10px 14px' }}>Reading the switch journal…</div>;
+  }
+  if (detail.error) {
+    return <div className="tiny" style={{ padding: '10px 14px', color: 'var(--danger)' }}>{detail.error}</div>;
+  }
+  if (!detail.journaled) {
+    return (
+      <div className="tiny dim" style={{ padding: '10px 14px' }}>
+        No raw record covers this call. The journal starts when journaling was deployed, so an
+        earlier row cannot be replayed.
+      </div>
+    );
+  }
+  return (
+    <div style={{ padding: '10px 14px' }}>
+      <div className="row wrap" style={{ gap: 8, marginBottom: 8 }}>
+        <Icon name="calls" size={14} />
+        <strong className="tiny">Raw switch records</strong>
+        <span className="tiny dim">
+          {detail.legs.length} {detail.legs.length === 1 ? 'leg' : 'legs'} in {detail.files.join(', ')}
+        </span>
+      </div>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Start</th>
+              <th>Leg</th>
+              <th>Channel</th>
+              <th>Context</th>
+              <th>From</th>
+              <th>To</th>
+              <th className="align-right">Bill</th>
+              <th>Result</th>
+              <th>Cause</th>
+            </tr>
+          </thead>
+          <tbody>
+            {detail.legs.map((leg) => (
+              <tr key={`${leg.file}-${leg.uniqueid}-${leg.startTime}-${leg.channel}`}>
+                <td className="tiny dim nowrap">{leg.startTime || '—'}</td>
+                <td className="tiny mono">{leg.uniqueid || '—'}</td>
+                <td className="tiny mono nowrap">{leg.channel || '—'}</td>
+                <td className="tiny dim">{leg.context || '—'}</td>
+                <td className="num tiny nowrap">{leg.source || '—'}</td>
+                <td className="num tiny nowrap">{leg.destination || '—'}</td>
+                <td className="align-right tiny mono">{duration(leg.billsec || leg.duration)}</td>
+                <td>
+                  <Badge tone={statusTone(String(leg.disposition || '').toLowerCase())}>
+                    {leg.disposition || 'unknown'}
+                  </Badge>
+                </td>
+                <td className="tiny dim">{leg.cause || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {detail.replay ? (
+        <p className="tiny dim" style={{ margin: '8px 0 0' }}>
+          Those records merge to <strong>{detail.replay.direction}</strong> from{' '}
+          {detail.replay.from_number || 'an unknown caller'} to {detail.replay.to_number || 'an unknown number'} (
+          {detail.replay.disposition}).
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 export default function Calls({ embedded = false }) {
   const [items, setItems] = useState([]);
@@ -11,6 +89,8 @@ export default function Calls({ embedded = false }) {
   const [retention, setRetention] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [openId, setOpenId] = useState('');
+  const [details, setDetails] = useState({});
   const debounce = useRef();
   const filters = `limit=60${direction ? `&direction=${direction}` : ''}${query ? `&q=${encodeURIComponent(query)}` : ''}`;
 
@@ -53,6 +133,28 @@ export default function Calls({ embedded = false }) {
       /* the button stays available to try again */
     } finally {
       setLoadingMore(false);
+    }
+  };
+
+  /**
+   * Open one call's raw records, fetching them the first time only.
+   *
+   * A row can be opened while the list is polling, so the detail is kept by
+   * call id rather than as one "current" selection.
+   */
+  const toggle = async (call) => {
+    if (openId === call.id) {
+      setOpenId('');
+      return;
+    }
+    setOpenId(call.id);
+    if (details[call.id]) return;
+    setDetails((map) => ({ ...map, [call.id]: { loading: true } }));
+    try {
+      const result = await api.get(`/calls/${call.id}/legs`);
+      setDetails((map) => ({ ...map, [call.id]: { ...result, loading: false } }));
+    } catch (err) {
+      setDetails((map) => ({ ...map, [call.id]: { loading: false, error: err.message } }));
     }
   };
 
@@ -135,42 +237,57 @@ export default function Calls({ embedded = false }) {
               </thead>
               <tbody>
                 {items.map((call) => (
-                  <tr key={call.id}>
-                    <td>
-                      <span className="row" style={{ gap: 5 }}>
-                        <Icon
-                          name={call.direction === 'inbound' ? 'arrowDown' : call.direction === 'outbound' ? 'arrowUp' : 'branch'}
-                          size={13}
-                        />
-                        <span className="tiny muted">{call.direction}</span>
-                      </span>
-                    </td>
-                    <td className="num tiny nowrap">{call.from || '—'}</td>
-                    <td className="num tiny nowrap">{call.to || '—'}</td>
-                    <td className="tiny mono">{call.extension || '—'}</td>
-                    <td className="tiny dim">{call.trunk || '—'}</td>
-                    <td className="tiny dim nowrap" title={call.startedAt}>
-                      {clockTime(call.startedAt)} · {relativeTime(call.startedAt)}
-                    </td>
-                    <td className="align-right tiny mono">{duration(call.billsec || call.duration)}</td>
-                    <td>
-                      {call.recording ? (
-                        <audio
-                          controls
-                          preload="none"
-                          src={call.audioUrl}
-                          style={{ width: 190, height: 30 }}
-                          aria-label={`Recording of the call with ${call.from || call.to}`}
-                          title="Call recordings are retained evidence."
-                        />
-                      ) : (
-                        <span className="tiny dim">—</span>
-                      )}
-                    </td>
-                    <td>
-                      <Badge tone={statusTone(call.disposition)}>{call.disposition}</Badge>
-                    </td>
-                  </tr>
+                  <Fragment key={call.id}>
+                    <tr
+                      className="clickable"
+                      onClick={() => toggle(call)}
+                      aria-expanded={openId === call.id}
+                      title="Show the raw switch records for this call"
+                    >
+                      <td>
+                        <span className="row" style={{ gap: 5 }}>
+                          <Icon name={openId === call.id ? 'chevronDown' : 'chevron'} size={12} />
+                          <Icon
+                            name={call.direction === 'inbound' ? 'arrowDown' : call.direction === 'outbound' ? 'arrowUp' : 'branch'}
+                            size={13}
+                          />
+                          <span className="tiny muted">{call.direction}</span>
+                        </span>
+                      </td>
+                      <td className="num tiny nowrap">{call.from || '—'}</td>
+                      <td className="num tiny nowrap">{call.to || '—'}</td>
+                      <td className="tiny mono">{call.extension || '—'}</td>
+                      <td className="tiny dim">{call.trunk || '—'}</td>
+                      <td className="tiny dim nowrap" title={call.startedAt}>
+                        {clockTime(call.startedAt)} · {relativeTime(call.startedAt)}
+                      </td>
+                      <td className="align-right tiny mono">{duration(call.billsec || call.duration)}</td>
+                      <td onClick={(event) => event.stopPropagation()}>
+                        {call.recording ? (
+                          <audio
+                            controls
+                            preload="none"
+                            src={call.audioUrl}
+                            style={{ width: 190, height: 30 }}
+                            aria-label={`Recording of the call with ${call.from || call.to}`}
+                            title="Call recordings are retained evidence."
+                          />
+                        ) : (
+                          <span className="tiny dim">—</span>
+                        )}
+                      </td>
+                      <td>
+                        <Badge tone={statusTone(call.disposition)}>{call.disposition}</Badge>
+                      </td>
+                    </tr>
+                    {openId === call.id ? (
+                      <tr>
+                        <td colSpan={9} style={{ padding: 0, background: 'rgba(255, 255, 255, 0.02)' }}>
+                          <CallLegs detail={details[call.id]} />
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

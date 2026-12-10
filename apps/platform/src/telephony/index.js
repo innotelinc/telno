@@ -7,9 +7,8 @@ import { archiveCdr } from './cdr-archive.js';
 import { onFaxEvent } from '../lib/fax.js';
 import { syncVoicemails } from '../lib/voicemail-sync.js';
 import {
-  asteriskTime,
+  cdrFields,
   directionFor,
-  dispositionForCdr,
   dispositionForHangup,
   mergeFields,
   realDestination,
@@ -336,34 +335,17 @@ export function ingestEvent(msg) {
         break;
       }
       case 'Cdr': {
-        // Keep the raw record before it is merged into a call.
-        archiveCdr(msg);
+        // Keep the raw record before it is merged into a call, with the
+        // context its leg entered in — the CDR itself no longer carries it.
+        archiveCdr(msg, new Date(), ingressFor(legId(msg)));
         // cdr_manager gives us authoritative values; they win over estimates.
         const legKey = callKey(msg);
-        const patch = {
-          direction: directionFor(msg.DestinationContext, msg.Channel, ingressFor(legId(msg))),
-          from_number: msg.Source || '',
-          // A gateway call arrives addressed to the number that was dialled, so
-          // the CDR's Destination is the DID, not the line it eventually rang.
-          to_number: msg.Destination || '',
-          // The trunk column names the leg the call used, never the dialplan's
-          // dial string: `PJSIP/webrtc-101,25,tT` is a target, not a trunk.
-          trunk: trunkForChannel(msg.Channel),
-          started_at: asteriskTime(msg.StartTime, switchZone()) || now(),
-          answered_at: asteriskTime(msg.AnswerTime, switchZone()),
-          ended_at: asteriskTime(msg.EndTime, switchZone()),
-          duration: Number(msg.Duration) || 0,
-          billsec: Number(msg.BillableSeconds) || 0,
-          disposition: dispositionForCdr(msg.Disposition, {
-            rang: rangCalls.has(legKey),
-            cause: msg['Cause-txt'] || '',
-          }),
-          hangup_cause: msg['Cause-txt'] || '',
-          cost: Number(msg.Cost) || 0,
-          // Undefined, not empty: a CDR arriving after the Hangup must not wipe
-          // the recording the MixMonitor event already attached.
+        const patch = cdrFields(msg, {
+          ingress: ingressFor(legId(msg)),
+          zone: switchZone(),
+          rang: rangCalls.has(legKey),
           recording: recordings.get(legId(msg)) || undefined,
-        };
+        });
         // The record names its leg only when the switch logs Uniqueid, and even
         // then only after the leg was heard from. Either way the call it belongs
         // to may already have a row, and that row is the one to write into — in

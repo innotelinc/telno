@@ -59,12 +59,19 @@ export function pruneCdrArchive(dir, at = new Date()) {
  * keeps it. Files older than TELNO_CDR_ARCHIVE_DAYS (default 730) are removed
  * as new records arrive; set it to 0 to keep everything.
  */
-export function archiveCdr(msg, at = new Date()) {
+export function archiveCdr(msg, at = new Date(), ingress = '') {
   const dir = process.env.TELNO_CDR_ARCHIVE_DIR || '/data/cdr-archive';
   try {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `cdr-${at.toISOString().slice(0, 10)}.jsonl`);
-    appendFileSync(file, `${JSON.stringify({ received_at: at.toISOString(), event: msg })}\n`);
+    // The ingress context is the one fact the CDR does not carry: the gateway
+    // hands an inbound call to a `from-internal` context, so the record alone
+    // says `internal`. Keeping it with the record is what lets a replay reach
+    // the same direction the live ingest did.
+    const record = ingress
+      ? { received_at: at.toISOString(), event: msg, ingress }
+      : { received_at: at.toISOString(), event: msg };
+    appendFileSync(file, `${JSON.stringify(record)}\n`);
     try {
       pruneCdrArchive(dir, at);
     } catch (err) {

@@ -278,6 +278,38 @@ export function asteriskTime(value, zone = '') {
 }
 
 /**
+ * The fields one raw CDR contributes to a call.
+ *
+ * Kept beside the rules it uses so the live ingest and a replay from the journal
+ * cannot drift: a repaired row is only trustworthy if the same reading of the
+ * record built it. `ingress` is the context the leg entered in, which the
+ * dialplan leaves behind but the journal does not carry; `rang` and `recording`
+ * are live facts (a MixMonitor file is not a CDR), so a replay cannot know them.
+ */
+export function cdrFields(msg, { ingress = '', zone = '', rang = false, recording } = {}) {
+  const cause = msg['Cause-txt'] || '';
+  return {
+    direction: directionFor(msg.DestinationContext, msg.Channel, ingress),
+    from_number: msg.Source || '',
+    // A gateway call arrives addressed to the number that was dialled, so the
+    // CDR's Destination is the DID, not the line it eventually rang.
+    to_number: msg.Destination || '',
+    trunk: trunkForChannel(msg.Channel),
+    started_at: asteriskTime(msg.StartTime, zone),
+    answered_at: asteriskTime(msg.AnswerTime, zone),
+    ended_at: asteriskTime(msg.EndTime, zone),
+    duration: Number(msg.Duration) || 0,
+    billsec: Number(msg.BillableSeconds) || 0,
+    disposition: dispositionForCdr(msg.Disposition, { rang, cause }),
+    hangup_cause: cause,
+    cost: Number(msg.Cost) || 0,
+    // Undefined, not empty: a CDR arriving after the Hangup must not wipe the
+    // recording the MixMonitor event already attached.
+    recording,
+  };
+}
+
+/**
  * Merge one event's view of a call into the row that already exists.
  *
  * `existing` may be an empty object, in which case the patch is simply

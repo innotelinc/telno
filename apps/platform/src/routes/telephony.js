@@ -33,6 +33,7 @@ import { callHistoryPolicyView } from '../lib/call-history.js';
 import * as v from '../lib/validate.js';
 import { logEvent } from '../lib/audit.js';
 import { applyAfterChange, liveChannels } from '../telephony/index.js';
+import { replayCall } from '../telephony/cdr-replay.js';
 import { ami } from '../telephony/ami.js';
 // The checks the generator makes, so a row saved here is a line it can write.
 import { DAYS, TIME_OF_DAY, dialplanTimeZone } from '../telephony/provision.js';
@@ -1096,6 +1097,47 @@ export default async function telephonyRoutes(app) {
       })),
       active: liveChannels().length,
       retention: callHistoryPolicyView(request.account),
+    };
+  });
+
+
+  /**
+   * The raw switch records behind one call.
+   *
+   * The row is the platform's reading of what happened; this is the evidence it
+   * was read from. A blank caller or an odd direction can be checked against
+   * what the switch actually sent, and the replay shows what those records say
+   * when the ingest's own merge runs over them. Read-only: a repair still goes
+   * through the audited path.
+   */
+  app.get('/calls/:id/legs', async (request) => {
+    const row = db_.get('SELECT * FROM calls WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Call not found');
+    const day = String(row.started_at || '').slice(0, 10) || '';
+    const replay = replayCall(row.call_id, { day });
+    return {
+      call: { id: row.id, callId: row.call_id, direction: row.direction, startedAt: row.started_at },
+      journaled: replay.journaled,
+      files: replay.files,
+      replay: replay.replay,
+      legs: replay.legs.map(({ file, received_at: receivedAt, event }) => ({
+        file,
+        receivedAt,
+        uniqueid: event.Uniqueid || event.UniqueID || '',
+        linkedid: event.Linkedid || '',
+        channel: event.Channel || '',
+        destinationChannel: event.DestinationChannel || '',
+        context: event.DestinationContext || '',
+        source: event.Source || '',
+        destination: event.Destination || '',
+        startTime: event.StartTime || '',
+        answerTime: event.AnswerTime || '',
+        endTime: event.EndTime || '',
+        duration: Number(event.Duration) || 0,
+        billsec: Number(event.BillableSeconds) || 0,
+        disposition: event.Disposition || '',
+        cause: event['Cause-txt'] || '',
+      })),
     };
   });
 
