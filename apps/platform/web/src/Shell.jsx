@@ -227,7 +227,11 @@ export default function Shell({ path, title, subtitle, children }) {
       </nav>
 
       <main className="main" id="main" tabIndex={-1}>
-        <div className="container">
+        {/* Billing is the one screen whose invoice table is wider than the
+            house container: nine columns plus six actions per row. Give that
+            table the window it needs instead of hiding the last buttons
+            behind a horizontal scroll. */}
+        <div className={`container${path === '/billing' ? ' container--wide' : ''}`}>
           {needsSetup ? (
             <Link to="/setup" className="setup-banner">
               <Icon name="sparkle" size={15} />

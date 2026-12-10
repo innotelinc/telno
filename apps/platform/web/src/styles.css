@@ -304,6 +304,10 @@ button, input, select, textarea {
    wide row (a tab strip plus buttons) refuse to wrap and push the page sideways
    on a narrow screen. Zero here means the rows wrap to the container instead. */
 .container > * { min-width: 0; }
+/* Billing's invoice table is wider than the house container: nine columns and
+   up to six actions per row. The wider window is what keeps the last buttons
+   visible instead of behind a horizontal scroll. */
+.container--wide { max-width: 1680px; }
 
 /* The softphone's own window: no sidebar and no topbar, so the whole window is
    the phone. One column, because a 400px window cannot hold two. */
