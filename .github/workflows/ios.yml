@@ -310,33 +310,30 @@ jobs:
             # same identity: no certificate has to be created for the build.
             SIGNING_ARGS=("CODE_SIGN_STYLE=Automatic" "CODE_SIGN_IDENTITY=Apple Distribution")
           else
-            # Without a certificate secret the archive is deliberately unsigned.
-            # Under automatic signing Xcode archives with the *development*
-            # identity, and Apple will not mint an iOS App Development profile for
-            # a team with no registered devices: "Your team has no devices from
-            # which to generate a provisioning profile". Handing it a distribution
-            # identity instead is refused as a conflict, because automatic signing
-            # decides the type itself. Export is where the App Store build is then
-            # signed: with an App Store Connect key, -allowProvisioningUpdates
-            # creates the certificate and profile there (cloud signing), and an
-            # App Store profile needs no devices.
-            SIGNING_ARGS=("CODE_SIGNING_ALLOWED=NO" "CODE_SIGNING_REQUIRED=NO" 'CODE_SIGN_IDENTITY=')
+            # Without a certificate secret the archive is signed ad hoc. It used to
+            # be left unsigned, and that is what broke push: Xcode writes the
+            # expanded entitlements only while it signs, so an unsigned archive
+            # carried none, and the export re-signed the shipped app without
+            # `aps-environment`. Build 26 installed and could never be rung.
+            #
+            # Ad hoc needs no certificate and no profile, but it *is* signing, so
+            # the archive carries the entitlements; the export then replaces the
+            # ad hoc identity with the App Store one from the App Store Connect
+            # key (cloud signing, no devices required) and keeps them.
+            python3 scripts/ios-entitlements.py production "$PWD/build/App.production.entitlements"
+            SIGNING_ARGS=(
+              "CODE_SIGN_STYLE=Manual"
+              "CODE_SIGN_IDENTITY=-"
+              "CODE_SIGNING_ALLOWED=YES"
+              "CODE_SIGNING_REQUIRED=YES"
+              "CODE_SIGN_ENTITLEMENTS=$PWD/build/App.production.entitlements"
+              "PROVISIONING_PROFILE_SPECIFIER="
+            )
           fi
           xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$PWD/build/App.xcarchive" \
             "${SIGNING_ARGS[@]}" \
             archive
-          # An unsigned archive carries no entitlements at all: Xcode writes
-          # `archived-expanded-entitlements.xcent` only while it signs, and the
-          # export re-signs with what it finds. Without this the shipped app has
-          # no `aps-environment`, PushKit never issues a VoIP token, and the
-          # console waits for one that will never arrive — build 26 shipped
-          # exactly that, and installed perfectly.
-          if [ "$SIGNING_STYLE" != "imported" ]; then
-            python3 scripts/ios-entitlements.py xcent \
-              "$PWD/build/App.xcarchive/Products/Applications/App.app" \
-              "$TEAM_ID" "$APP_BUNDLE_ID"
-          fi
 
       - name: Export the .ipa
         if: ${{ !inputs.prepare_only }}
