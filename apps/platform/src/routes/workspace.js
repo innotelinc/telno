@@ -36,7 +36,7 @@ import { agentAnswersNumber } from '../lib/agent-numbers.js';
 import { syncNumberToListing } from '../lib/profile.js';
 import { applyAfterChange } from '../telephony/index.js';
 import { maskPhone, maskText, maskedExtensions, maskedNumberIds } from '../lib/scif.js';
-import { removeSpoolMessage } from '../lib/voicemail-sync.js';
+import { applyListened, removeSpoolMessage } from '../lib/voicemail-sync.js';
 import { mediaPath, MEDIA_TYPES } from '../lib/media.js';
 import { transcribe } from '../lib/ai.js';
 import { speechStatus } from '../lib/tts.js';
@@ -1044,6 +1044,9 @@ export default async function workspaceRoutes(app) {
       { listened: 'listened', urgent: 'urgent' },
       { actor: request.account.email, action: 'voicemail.updated', subject: row.extension || row.id, ip: request.ip, cast, touch: false }
     );
+    // The handset's message light is the switch's mailbox, not this row: moving
+    // the message to Old (or back to INBOX) is what clears (or raises) it.
+    if (row.listened !== fresh.listened) applyListened(fresh.id, fresh.listened === 1);
     return { voicemail: voicemailView(fresh) };
   });
 

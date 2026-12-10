@@ -23,7 +23,7 @@ process.env.ASTERISK_SPOOL_DIR = spool;
 process.env.SESSION_SECRET = 'test-only-session-secret';
 
 const { db_ } = await import('../src/db/index.js');
-const { syncVoicemails, removeSpoolMessage } = await import('../src/lib/voicemail-sync.js');
+const { syncVoicemails, removeSpoolMessage, applyListened } = await import('../src/lib/voicemail-sync.js');
 
 const box = join(spool, 'voicemail', 'default', '501');
 mkdirSync(join(box, 'INBOX'), { recursive: true });
@@ -84,4 +84,41 @@ test('deleting a message removes the switch copy the sweep would re-add', () => 
   assert.equal(existsSync(join(box, 'INBOX', 'msg0000.txt')), false);
   assert.equal(existsSync(join(box, 'INBOX', 'msg0000.wav')), false);
   assert.equal(syncVoicemails().added, 0, 'nothing comes back after the delete');
+});
+
+// A message heard on the screen has to be heard on the handset too: the light
+// comes from the switch's mailbox, where INBOX means new and Old means heard.
+test('a message heard on the platform leaves the inbox for the handset', () => {
+  message('INBOX', 'msg0002', 1796615000, '4135550123');
+  assert.equal(syncVoicemails().added, 1);
+
+  assert.equal(applyListened('vm_501_msg0002', true), true);
+  assert.equal(existsSync(join(box, 'INBOX', 'msg0002.txt')), false);
+  assert.equal(existsSync(join(box, 'INBOX', 'msg0002.wav')), false);
+  assert.ok(existsSync(join(box, 'Old', 'msg0002.txt')));
+  assert.ok(existsSync(join(box, 'Old', 'msg0002.wav')), 'the audio moves with the text file');
+  assert.equal(db_.get('SELECT listened FROM voicemails WHERE id = ?', ['vm_501_msg0002']).listened, 1);
+  assert.equal(syncVoicemails().added, 0, 'the sweep does not import it a second time');
+});
+
+test('marking a message new again puts it back in the inbox', () => {
+  assert.equal(applyListened('vm_501_msg0002', false), true);
+  assert.ok(existsSync(join(box, 'INBOX', 'msg0002.txt')));
+  assert.equal(db_.get('SELECT listened FROM voicemails WHERE id = ?', ['vm_501_msg0002']).listened, 0);
+});
+
+test('a message already marked heard is put in step by the next sweep', () => {
+  // Rows stored before this relay existed: the flag says heard, the file is
+  // still in INBOX. The sweep moves it rather than importing a second row.
+  db_.run('UPDATE voicemails SET listened = 1 WHERE id = ?', ['vm_501_msg0002']);
+  const result = syncVoicemails();
+  assert.equal(result.added, 0);
+  assert.equal(result.moved, 1);
+  assert.ok(existsSync(join(box, 'Old', 'msg0002.txt')));
+});
+
+test('a seeded row with no switch copy is left alone', () => {
+  db_.run("INSERT INTO voicemails (id, extension, from_e164, duration, listened, received_at) VALUES ('seed_1', '501', '+14135550199', 5, 0, '2026-12-07T00:00:00.000Z')");
+  assert.equal(applyListened('seed_1', true), false);
+  assert.equal(db_.get('SELECT listened FROM voicemails WHERE id = ?', ['seed_1']).listened, 1);
 });

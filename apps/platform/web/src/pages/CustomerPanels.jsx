@@ -203,6 +203,19 @@ export function VoicemailTab() {
   const toast = useToast();
   const [deleting, setDeleting] = useState('');
 
+  // Playing a message is hearing it. The platform then moves the switch's copy
+  // to Old, so the handset's message light goes out too instead of waiting for
+  // somebody to dial *97 on the phone.
+  const heard = async (message) => {
+    if (message.listened) return;
+    try {
+      await api.patch(`/me/voicemail/${message.id}`, { listened: true });
+      reload();
+    } catch {
+      // The audio still plays; only the flag failed to save.
+    }
+  };
+
   const remove = async (id) => {
     if (!window.confirm('Delete this voicemail? This cannot be undone.')) return;
     setDeleting(id);
@@ -258,7 +271,15 @@ export function VoicemailTab() {
             ) : (
               <span className="tiny dim">No transcript.</span>
             )}
-            {message.audioUrl ? <audio controls preload="none" src={message.audioUrl} style={{ maxWidth: 380 }} /> : null}
+            {message.audioUrl ? (
+              <audio
+                controls
+                preload="none"
+                src={message.audioUrl}
+                onPlay={() => heard(message)}
+                style={{ maxWidth: 380 }}
+              />
+            ) : null}
           </div>
         ))}
       </div>

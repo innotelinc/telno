@@ -12,7 +12,7 @@
  * `origtime` is a real epoch; `origdate` says "UTC" while holding the switch's
  * local clock, so the epoch is what gets stored.
  */
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { db_ } from '../db/index.js';
 import { config } from '../config.js';
@@ -108,6 +108,103 @@ function enqueue(id) {
   void drain();
 }
 
+/** A row's id names the mailbox and the switch's own message file. */
+const MESSAGE_ID = /^vm_([A-Za-z0-9]+)_(msg\d+)$/;
+const AUDIO_EXTENSIONS = ['wav', 'WAV', 'gsm', 'gsm.wav'];
+
+/** Where a message with this id may live, or null for a row the sweep never made. */
+function locate(id) {
+  const match = MESSAGE_ID.exec(String(id || ''));
+  if (!match) return null;
+  const root = join(config.voicemailSpool, 'voicemail');
+  try {
+    const contexts = readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+    return { root, contexts, mailbox: match[1], stem: match[2] };
+  } catch {
+    // No spool mounted: nothing to move, and the row already carries the flag.
+    return null;
+  }
+}
+
+/** Move one message's files into `target`; the text file and its audio travel together. */
+function relocate(root, context, mailbox, stem, target) {
+  const to = join(root, context, mailbox, target);
+  try {
+    mkdirSync(to, { recursive: true });
+  } catch {
+    return false;
+  }
+  let moved = false;
+  for (const folder of Object.keys(FOLDERS)) {
+    if (folder === target) continue;
+    for (const extension of ['txt', ...AUDIO_EXTENSIONS]) {
+      const from = join(root, context, mailbox, folder, `${stem}.${extension}`);
+      if (!existsSync(from)) continue;
+      try {
+        renameSync(from, join(to, `${stem}.${extension}`));
+        moved = true;
+      } catch {
+        /* the row is still the record even if the switch copy cannot move */
+      }
+    }
+  }
+  return moved;
+}
+
+/**
+ * Ask the switch to re-read one mailbox.
+ *
+ * `pollmailboxes` is off (the Asterisk default, and this switch's setting), so
+ * app_voicemail only announces a change it made itself. Files moved behind its
+ * back therefore left the handset's light on. VoicemailRefresh is the AMI action
+ * that makes it poll this one mailbox — the alternative, turning polling on for
+ * the whole system, costs CPU on every switch.
+ */
+function refreshMailbox(context, mailbox) {
+  if (config.telephony.simulate) return;
+  void (async () => {
+    try {
+      const { ami } = await import('../telephony/ami.js');
+      const answer = await ami().send('VoicemailRefresh', { Context: context, Mailbox: mailbox });
+      if (answer && answer.Response === 'Error') {
+        console.warn(`[voicemail] MWI refresh refused for ${mailbox}@${context}: ${answer.Message || 'error'}`);
+      }
+    } catch (err) {
+      console.warn(`[voicemail] could not refresh MWI for ${mailbox}@${context}: ${err.message}`);
+    }
+  })();
+}
+
+/**
+ * Record that a message was heard (or is new again) and tell the switch.
+ *
+ * The console could mark a row read and nothing else happened, so the handset
+ * kept blinking until somebody dialled *97: its message light comes from the
+ * switch's mailbox, where `INBOX` means new and `Old` means heard. Moving the
+ * file is what hearing the message on the phone does; the refresh is what makes
+ * the lights, and the portal's unread count, agree with the screen that was
+ * just read.
+ *
+ * Returns whether the spool copy actually moved — a seeded demo row, or a file
+ * already in the right folder, changes nothing.
+ */
+export function applyListened(id, listened) {
+  const heard = listened ? 1 : 0;
+  db_.run('UPDATE voicemails SET listened = ? WHERE id = ?', [heard, id]);
+  const found = locate(id);
+  if (!found) return false;
+  let moved = false;
+  for (const context of found.contexts) {
+    if (relocate(found.root, context, found.mailbox, found.stem, heard ? 'Old' : 'INBOX')) {
+      moved = true;
+      refreshMailbox(context, found.mailbox);
+    }
+  }
+  return moved;
+}
+
 /** The inferred number a mailbox answers, if one is assigned to it. */
 const numberOf = (extension) =>
   db_.get(
@@ -128,7 +225,7 @@ export function syncVoicemails() {
       const dir = join(root, context.name);
       try {
         for (const box of readdirSync(dir, { withFileTypes: true })) {
-          if (box.isDirectory()) mailboxes.push({ name: box.name, dir: join(dir, box.name) });
+          if (box.isDirectory()) mailboxes.push({ name: box.name, context: context.name, dir: join(dir, box.name) });
         }
       } catch {
         /* a context without mailboxes is not an error */
@@ -142,6 +239,10 @@ export function syncVoicemails() {
 
   let added = 0;
   let checked = 0;
+  let moved = 0;
+  // Mailboxes whose files were put back in step with their rows; each is
+  // refreshed once, after the walk, rather than once per message.
+  const changed = new Map();
   for (const box of mailboxes) {
     for (const [folder, listened] of Object.entries(FOLDERS)) {
       const dir = join(box.dir, folder);
@@ -155,7 +256,19 @@ export function syncVoicemails() {
         checked += 1;
         const stem = file.slice(0, -4);
         const id = `vm_${box.name}_${stem}`;
-        if (db_.get('SELECT 1 AS hit FROM voicemails WHERE id = ?', [id])) continue;
+        const known = db_.get('SELECT listened FROM voicemails WHERE id = ?', [id]);
+        if (known) {
+          // Once a row exists the console's flag is the record: a message marked
+          // heard there while its file stayed in INBOX kept the handset's light
+          // on, and one put back to new would never light it again.
+          if (known.listened !== listened) {
+            if (relocate(root, box.context, box.name, stem, known.listened ? 'Old' : 'INBOX')) {
+              moved += 1;
+              changed.set(`${box.name}@${box.context}`, { mailbox: box.name, context: box.context });
+            }
+          }
+          continue;
+        }
 
         const text = readFileSync(join(dir, file), 'utf8');
         const wav = join(dir, `${stem}.wav`);
@@ -195,7 +308,8 @@ export function syncVoicemails() {
       }
     }
   }
-  return { added, checked };
+  for (const box of changed.values()) refreshMailbox(box.context, box.mailbox);
+  return { added, checked, moved };
 }
 
 /**

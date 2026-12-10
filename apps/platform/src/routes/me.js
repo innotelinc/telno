@@ -29,7 +29,7 @@ import { ensureAccountGreetings, generateLineGreetings, greetingView, readGreeti
 import { assignMailbox, mailboxRow, mailboxViewFor, optOut, useTelnoAddress } from '../lib/mail-accounts.js';
 import * as stalwart from '../lib/stalwart.js';
 import { applyAfterChange } from '../telephony/index.js';
-import { removeSpoolMessage } from '../lib/voicemail-sync.js';
+import { applyListened, removeSpoolMessage } from '../lib/voicemail-sync.js';
 
 /**
  * A customer's own corner of the platform.
@@ -411,19 +411,33 @@ export default async function meRoutes(app) {
       `SELECT * FROM voicemails WHERE ${filter.sql} ORDER BY received_at DESC LIMIT 100`,
       filter.params
     );
-    return {
-      items: rows.map((row) => ({
-        id: row.id,
-        extension: row.extension,
-        from: formatNumber(row.from_e164),
-        duration: row.duration,
-        transcript: row.transcript,
-        urgent: !!row.urgent,
-        listened: !!row.listened,
-        receivedAt: row.received_at,
-        audioUrl: row.recording ? `/api/me/voicemail/${row.id}/audio` : '',
-      })),
-    };
+    return { items: rows.map(myVoicemailView) };
+  });
+
+  /**
+   * Mark one of your own voicemails heard, or new again.
+   *
+   * The portal could play a message but had no way to say it had been heard, so
+   * the handset kept its waiting light until somebody dialled in. The flag and
+   * the switch's mailbox move together: hearing it here is hearing it there.
+   */
+  app.patch('/me/voicemail/:id', async (request) => {
+    const row = db_.get('SELECT * FROM voicemails WHERE id = ?', [request.params.id]);
+    if (!row || !voicemailBelongsTo(ownedScope(request.account.id), row)) {
+      throw notFound('That voicemail is not on your account');
+    }
+    const listened = request.body?.listened === undefined || v.bool(request.body.listened) ? 1 : 0;
+    if (listened !== row.listened) {
+      applyListened(row.id, listened === 1);
+      logEvent({
+        actor: request.account.email,
+        action: 'voicemail.updated',
+        subject: row.extension || row.id,
+        detail: listened ? 'listened' : 'new',
+        ip: request.ip,
+      });
+    }
+    return { voicemail: myVoicemailView(db_.get('SELECT * FROM voicemails WHERE id = ?', [row.id])) };
   });
 
   /**
@@ -1220,6 +1234,18 @@ function ownedFax(account, id, direction = '') {
   }
   return row;
 }
+
+const myVoicemailView = (row) => ({
+  id: row.id,
+  extension: row.extension,
+  from: formatNumber(row.from_e164),
+  duration: row.duration,
+  transcript: row.transcript,
+  urgent: !!row.urgent,
+  listened: !!row.listened,
+  receivedAt: row.received_at,
+  audioUrl: row.recording ? `/api/me/voicemail/${row.id}/audio` : '',
+});
 
 const customerFaxView = (row) => ({
   id: row.id,
