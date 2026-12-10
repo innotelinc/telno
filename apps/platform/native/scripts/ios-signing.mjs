@@ -130,11 +130,20 @@ async function revokeOrphans() {
   // left alone, and the run still fails loudly if one of those is in the way.
   const listing = await api(
     `/v1/certificates?filter[certificateType]=IOS_DISTRIBUTION&limit=50` +
-      `&fields[certificates]=displayName,expirationDate`
+      `&fields[certificates]=displayName,expirationDate,serialNumber`
   );
   const ours = (listing.data || []).filter((c) =>
     String(c.attributes?.displayName || "").includes(PROFILE_NAME)
   );
+  if (ours.length === 0) {
+    console.log("no certificate matches this script's name; the account has:");
+    for (const record of listing.data || []) {
+      const a = record.attributes || {};
+      console.log(
+        `  ${record.id}  ${a.displayName || "?"}  serial=${a.serialNumber || "?"}  expires=${a.expirationDate || "?"}`
+      );
+    }
+  }
   for (const record of ours) {
     await api(`/v1/certificates/${record.id}`, { method: "DELETE" });
     console.log(`revoked ${record.id} (${record.attributes.displayName})`);
