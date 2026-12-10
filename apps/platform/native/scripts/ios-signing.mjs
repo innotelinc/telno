@@ -24,7 +24,7 @@
 //         OUT_DIR/profile.name
 
 import { execFileSync } from "node:child_process";
-import { createPrivateKey, sign } from "node:crypto";
+import { createPrivateKey, randomBytes, sign } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -168,7 +168,9 @@ async function main() {
   const certificate = await createCertificate(csrPath);
   writeFileSync(certPath, certificate.content);
 
-  const password = readFileSync("/dev/urandom").toString("base64url").slice(0, 24);
+  // randomBytes, not readFileSync("/dev/urandom"): that device has no EOF, so
+  // reading it as a file consumes memory until the runner kills the step.
+  const password = randomBytes(24).toString("base64url");
   console.log("bundling the certificate and key as a .p12");
   openssl([
     "pkcs12", "-export", "-inkey", keyPath, "-in", certPath,
