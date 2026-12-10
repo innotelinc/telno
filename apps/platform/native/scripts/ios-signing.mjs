@@ -151,6 +151,15 @@ async function revokeOrphans() {
   return ours.length;
 }
 
+async function revokeById(certificateId) {
+  // Apple allows one current distribution certificate per team, and a
+  // certificate made by an export attempt on an ephemeral runner is useless:
+  // the private key was in that runner's keychain and is gone. Revoking a
+  // named id is deliberate — it never guesses.
+  await api(`/v1/certificates/${certificateId}`, { method: "DELETE" });
+  console.log(`revoked ${certificateId}`);
+}
+
 async function createProfile(bundleResourceId, certificateId) {
   const result = await api("/v1/profiles", {
     method: "POST",
@@ -192,6 +201,11 @@ async function main() {
     "req", "-new", "-sha256", "-key", keyPath, "-subj",
     `/CN=${PROFILE_NAME}/O=Innotel/C=US`, "-out", csrPath,
   ]);
+
+  if (process.env.REVOKE_CERT_ID) {
+    console.log(`revoking ${process.env.REVOKE_CERT_ID} first`);
+    await revokeById(process.env.REVOKE_CERT_ID);
+  }
 
   console.log("creating a distribution certificate");
   let certificate;

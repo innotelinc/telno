@@ -30,6 +30,10 @@ on:
         description: Name for the App Store profile
         type: string
         default: 'Telno SCIF App Store CI'
+      revoke_certificate_id:
+        description: 'Revoke this certificate id first (an orphan whose key was lost on a runner)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -47,6 +51,7 @@ jobs:
       KEY_PATH: ${{ github.workspace }}/.asc/AuthKey.p8
       OUT_DIR: ${{ github.workspace }}/signing
       PROFILE_NAME: ${{ inputs.profile_name }}
+      REVOKE_CERT_ID: ${{ inputs.revoke_certificate_id }}
 
     steps:
       - uses: actions/checkout@v7
