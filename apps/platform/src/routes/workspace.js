@@ -32,6 +32,7 @@ import { monthPeriod, nextPeriod, parseBillingDate, recordRentalCharge } from '.
 import * as voipms from '../lib/carriers/voipms.js';
 import { lineForNewNumber } from '../lib/extensions.js';
 import { syncMailboxNumbers } from '../lib/mail-accounts.js';
+import { agentAnswersNumber } from '../lib/agent-numbers.js';
 import { syncNumberToListing } from '../lib/profile.js';
 import { applyAfterChange } from '../telephony/index.js';
 import { maskPhone, maskText, maskedExtensions, maskedNumberIds } from '../lib/scif.js';
@@ -151,6 +152,10 @@ const voiceView = (row) => ({
   avgHandlingSec: row.avg_handling_sec,
   numberId: row.number_id,
   number: num(row.e164),
+  // Whether this agent is what answers its number. The console says so out
+  // loud, because an agent attached to a number that still has a line records
+  // that line but does not take its calls — a rule, not an accident.
+  answering: agentAnswersNumber(row),
   // The workflow a push created in the Voice Agent GUI, so the screen can say
   // "sent" rather than offering to send the same persona twice.
   dograhWorkflowId: row.dograh_workflow_id || null,

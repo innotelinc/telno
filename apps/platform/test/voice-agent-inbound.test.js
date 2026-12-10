@@ -24,6 +24,7 @@ process.env.DOGRAH_STASIS_APP = 'dograh_test';
 
 const { db_, newId } = await import('../src/db/index.js');
 const { generateConfigs } = await import('../src/telephony/provision.js');
+const { agentByDigits, answeringAgentsByNumber } = await import('../src/lib/agent-numbers.js');
 
 // The agent-only number: active persona, no extension.
 const agentNumber = newId('num_');
@@ -80,4 +81,14 @@ test('a number that still has a line rings it rather than the agent', () => {
 
 test('the short national form reaches the same entry', () => {
   assert.ok(dialplan().includes('exten => 4138808180,1,Goto(14138808180,1)'));
+});
+
+// The console and the call history read the same rule the dialplan was built
+// from, so "who answers this number" has one answer everywhere.
+test('the answering rule matches the dialplan, under either spelling', () => {
+  const map = answeringAgentsByNumber();
+  assert.equal(agentByDigits(map, '14138808180')?.name, 'Reception');
+  assert.equal(agentByDigits(map, '+14138808180')?.name, 'Reception');
+  assert.equal(agentByDigits(map, '4138808180')?.name, 'Reception');
+  assert.equal(agentByDigits(map, '+14132951200'), null, 'a desk line answers its own calls');
 });

@@ -1176,47 +1176,78 @@ export default function Billing() {
                       </div>
                     </td>
                     <td><Badge tone={TONE[invoice.status]}>{invoice.status}</Badge></td>
+                    {/* Icon buttons, each named for screen readers and titled for a
+                        pointer: six worded buttons made this column 556px wide, which
+                        pushed Delete and Promo off the right edge of the card on a
+                        1440px screen. The actions stay the same, they just fit. */}
                     <td className="align-right">
                       <div className="row" style={{ gap: 4, justifyContent: 'flex-end' }}>
-                        <Button size="sm" variant="ghost" icon="edit" onClick={() => openEdit(invoice)}>
-                          Edit
-                        </Button>
+                        <Button size="sm" variant="ghost" icon="edit" title="Edit this invoice" aria-label={`Edit invoice ${invoice.invoiceNo}`} onClick={() => openEdit(invoice)} />
                         {['open', 'overdue'].includes(invoice.status) && invoice.email && !invoice.remindersPaused ? (
-                          <Button size="sm" variant="ghost" icon="mail" loading={busy === invoice.id} onClick={() => sendReminder(invoice)}>
-                            Remind
-                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="mail"
+                            title="Send a payment reminder"
+                            aria-label={`Send a reminder for ${invoice.invoiceNo}`}
+                            loading={busy === invoice.id}
+                            onClick={() => sendReminder(invoice)}
+                          />
                         ) : null}
                         {invoice.status !== 'void' ? (
-                          <Button size="sm" variant="ghost" icon="mail" loading={busy === invoice.id} onClick={() => resend(invoice)}>
-                            Resend
-                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="refresh"
+                            title="Send the invoice again"
+                            aria-label={`Resend invoice ${invoice.invoiceNo}`}
+                            loading={busy === invoice.id}
+                            onClick={() => resend(invoice)}
+                          />
                         ) : null}
                         {invoice.status !== 'paid' ? (
-                          <Button size="sm" variant="ghost" icon="check" loading={busy === invoice.id} onClick={() => setStatus(invoice, 'paid')}>
-                            Mark paid
-                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="check"
+                            title="Mark this invoice paid"
+                            aria-label={`Mark ${invoice.invoiceNo} paid`}
+                            loading={busy === invoice.id}
+                            onClick={() => setStatus(invoice, 'paid')}
+                          />
                         ) : (
-                          <span className="tiny dim">paid {day(invoice.paidAt)}</span>
+                          <span className="tiny dim nowrap">paid {day(invoice.paidAt)}</span>
                         )}
                         {invoice.status === 'draft' ? (
-                          <Button size="sm" variant="ghost" loading={busy === invoice.id} onClick={() => setStatus(invoice, 'open')}>
-                            Issue
-                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="play"
+                            title="Issue this draft"
+                            aria-label={`Issue draft ${invoice.invoiceNo}`}
+                            loading={busy === invoice.id}
+                            onClick={() => setStatus(invoice, 'open')}
+                          />
                         ) : null}
                         {!['void', 'paid'].includes(invoice.status) ? (
-                          <Button size="sm" variant="ghost" onClick={() => setPromoFor(invoice)}>
-                            Promo
-                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="tag"
+                            title="Apply a promotion"
+                            aria-label={`Apply a promotion to ${invoice.invoiceNo}`}
+                            onClick={() => setPromoFor(invoice)}
+                          />
                         ) : null}
                         <Button
                           size="sm"
                           variant="danger"
                           icon="trash"
+                          title="Delete this invoice"
+                          aria-label={`Delete invoice ${invoice.invoiceNo}`}
                           loading={busy === `delete:${invoice.id}`}
                           onClick={() => removeInvoice(invoice)}
-                        >
-                          Delete
-                        </Button>
+                        />
                       </div>
                     </td>
                   </tr>

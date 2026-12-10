@@ -30,6 +30,7 @@ import { mailboxAddressForLine, staffMailboxAlias, syncMailboxNumbers } from '..
 import { cloneConfigured, clonesFor, createClone, removeClone } from '../lib/voice-clone.js';
 import { badRequest, forbidden, notFound, conflict } from '../lib/errors.js';
 import { callHistoryPolicyView } from '../lib/call-history.js';
+import { agentByDigits, answeringAgentsByNumber } from '../lib/agent-numbers.js';
 import * as v from '../lib/validate.js';
 import { logEvent } from '../lib/audit.js';
 import { applyAfterChange, liveChannels } from '../telephony/index.js';
@@ -1075,10 +1076,15 @@ export default async function telephonyRoutes(app) {
     );
     const total =
       db_.get(`SELECT COUNT(*) AS n FROM calls ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`, params)?.n || 0;
+    // Who answers a number is a routing fact, so it is read from the same rule
+    // the dialplan was built from instead of being inferred from a call's
+    // length. A call to an agent's number is labelled with that agent.
+    const answering = answeringAgentsByNumber();
     return {
       total,
       hasMore: offset + rows.length < total,
       items: rows.map((c) => ({
+        agent: agentByDigits(answering, c.to_number),
         id: c.id,
         callId: c.call_id,
         direction: c.direction,

@@ -385,6 +385,11 @@ export default function Voice() {
                   <span className="tiny dim">{agent.number || 'no number'}</span>
                 </div>
                 <div className="row wrap" style={{ gap: 10 }}>
+                  {agent.number ? (
+                    <Badge tone={agent.answering ? 'success' : 'neutral'}>
+                      {agent.answering ? 'Answers calls' : 'Line rings first'}
+                    </Badge>
+                  ) : null}
                   <Badge tone={agent.recordInbound || agent.recordOutbound ? 'warning' : 'neutral'}>
                     {recordingLabel(agent)}
                   </Badge>

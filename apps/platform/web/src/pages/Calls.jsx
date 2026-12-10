@@ -259,7 +259,14 @@ export default function Calls({ embedded = false }) {
                         </span>
                       </td>
                       <td className="num tiny nowrap">{call.from || '—'}</td>
-                      <td className="num tiny nowrap">{call.to || '—'}</td>
+                      <td className="num tiny nowrap">
+                        {call.to || '—'}
+                        {call.agent ? (
+                          <div className="tiny dim" title={`${call.agent.label} answers this number`}>
+                            {call.agent.label} · {call.agent.name}
+                          </div>
+                        ) : null}
+                      </td>
                       <td className="tiny mono">{call.extension || '—'}</td>
                       <td className="tiny dim">{call.trunk || '—'}</td>
                       <td className="tiny dim nowrap" title={call.startedAt}>

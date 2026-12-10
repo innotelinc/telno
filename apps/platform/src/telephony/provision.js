@@ -7,6 +7,7 @@ import { db_ } from '../db/index.js';
 import { config } from '../config.js';
 import { callerIdString } from '../lib/scif.js';
 import { dograhConnection } from '../lib/dograh.js';
+import { answeringAgents, agentKindLabel } from '../lib/agent-numbers.js';
 
 /**
  * The database is the source of truth; Asterisk config is generated, never
@@ -135,17 +136,10 @@ export function generateConfigs(options = {}) {
   // `dids` above only carries numbers an extension owns. Left out of the
   // registry, the carrier's INVITE matches no extension and the call is a
   // zero-second failure before Dograh is ever asked (measured 2026-12-10 on
-  // +14138808180). A number that still has a line keeps its ring and its
-  // recording policy; only an agent-only number is handed to Stasis.
-  const voiceAgents = db_.all(
-    `SELECT a.name, a.number_id, n.e164
-       FROM voice_agents a
-       JOIN numbers n ON n.id = a.number_id
-      WHERE a.status = 'active'
-        AND n.id NOT IN (SELECT number_id FROM extensions WHERE number_id IS NOT NULL)
-        AND n.id NOT IN (SELECT number_id FROM extension_numbers)
-        AND n.id NOT IN (SELECT number_id FROM interview_agents WHERE status = 'active' AND number_id IS NOT NULL)`
-  );
+  // +14138808180). Which numbers an agent answers, and why a line still rings,
+  // is one rule shared with the console and the call history — see
+  // `lib/agent-numbers.js`.
+  const voiceAgents = answeringAgents().filter((agent) => agent.kind === 'voice');
   const routedDids = dids
     .filter((did) => !agentByNumber.has(did.number_id))
     .concat(
@@ -165,7 +159,7 @@ export function generateConfigs(options = {}) {
         extension: '',
         display_name: row.name,
         agent: row,
-        agentLabel: 'Voice agent',
+        agentLabel: agentKindLabel('voice'),
       }))
     );
   // A line with a registered phone is a line worth parking a call for: there is
