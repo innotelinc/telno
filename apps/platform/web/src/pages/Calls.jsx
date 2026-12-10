@@ -8,7 +8,7 @@ import { Badge, Button, Card, Empty, Icon, Loading, PageHeader, Stat, statusTone
  * The row is the platform's reading; this is the evidence it was read from. It
  * is fetched only when the row is opened, so the list stays one request.
  */
-function CallLegs({ detail }) {
+function CallLegs({ detail, agent }) {
   if (!detail) return null;
   if (detail.loading) {
     return <div className="tiny dim" style={{ padding: '10px 14px' }}>Reading the switch journal…</div>;
@@ -32,6 +32,12 @@ function CallLegs({ detail }) {
         <span className="tiny dim">
           {detail.legs.length} {detail.legs.length === 1 ? 'leg' : 'legs'} in {detail.files.join(', ')}
         </span>
+        {agent ? (
+          <span className="tiny dim">
+            · {agent.label} <strong>{agent.name}</strong>
+            {agent.afterRing ? ' took the call after the line rang' : ' answered this number'}
+          </span>
+        ) : null}
       </div>
       <div className="table-wrap">
         <table className="table">
@@ -300,7 +306,7 @@ export default function Calls({ embedded = false }) {
                     {openId === call.id ? (
                       <tr>
                         <td colSpan={9} style={{ padding: 0, background: 'rgba(255, 255, 255, 0.02)' }}>
-                          <CallLegs detail={details[call.id]} />
+                          <CallLegs detail={details[call.id]} agent={call.agent} />
                         </td>
                       </tr>
                     ) : null}

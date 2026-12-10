@@ -100,7 +100,14 @@ export function CallsTab() {
                 <td>
                   <Badge tone="neutral">{call.direction}</Badge>
                 </td>
-                <td className="mono">{sender(call) || '—'}</td>
+                <td className="mono">
+                  {sender(call) || '—'}
+                  {call.agent ? (
+                    <div className="tiny dim" style={{ whiteSpace: 'normal', maxWidth: 160 }}>
+                      {call.agent.label} · {call.agent.name}
+                    </div>
+                  ) : null}
+                </td>
                 <td className="tiny dim">{call.extension ? `ext. ${call.extension}` : '—'}</td>
                 <td className="mono">{call.duration ? clock(call.duration) : '—'}</td>
                 <td>
@@ -516,7 +523,15 @@ export function AgentsTab() {
         <Card
           key={agent.id}
           title={agent.name}
-          subtitle={agent.number ? `Answers ${agent.number}` : 'Not attached to a number'}
+          subtitle={
+            !agent.number
+              ? 'Not attached to a number'
+              : agent.answering
+                ? `Answers ${agent.number}`
+                : agent.covering
+                  ? `Covers ${agent.number} when the line is not answered`
+                  : `Records calls on ${agent.number} — the line rings first`
+          }
           actions={<Badge tone={agent.status === 'active' ? 'success' : 'warning'}>{agent.status}</Badge>}
         >
           <div className="stack" style={{ gap: 10 }}>

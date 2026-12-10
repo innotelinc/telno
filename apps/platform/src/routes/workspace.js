@@ -148,6 +148,8 @@ const voiceView = (row) => ({
   status: row.status,
   recordInbound: !!row.record_inbound,
   recordOutbound: !!row.record_outbound,
+  // Whether this agent picks up what the line misses, once that line has rung.
+  answerUnanswered: !!row.answer_unanswered,
   callsHandled: row.calls_handled,
   avgHandlingSec: row.avg_handling_sec,
   numberId: row.number_id,
@@ -690,8 +692,8 @@ export default async function workspaceRoutes(app) {
     if (db_.get('SELECT id FROM voice_agents WHERE name = ?', [name])) throw conflict(`An agent named ${name} already exists`);
     const id = newId('vag_');
     db_.run(
-      `INSERT INTO voice_agents (id, name, voice, language, model, greeting, prompt, number_id, status, record_inbound, record_outbound)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO voice_agents (id, name, voice, language, model, greeting, prompt, number_id, status, record_inbound, record_outbound, answer_unanswered)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         name,
@@ -704,6 +706,7 @@ export default async function workspaceRoutes(app) {
         v.oneOf(body.status || 'draft', ['draft', 'active', 'paused'], 'status'),
         v.bool(body.recordInbound, false) ? 1 : 0,
         v.bool(body.recordOutbound, false) ? 1 : 0,
+        v.bool(body.answerUnanswered, false) ? 1 : 0,
       ]
     );
     logEvent({ actor: request.account.email, action: 'voice.agent_created', subject: name, ip: request.ip });
@@ -817,6 +820,7 @@ export default async function workspaceRoutes(app) {
       status: (value) => v.oneOf(value, ['draft', 'active', 'paused'], 'status'),
       recordInbound: (value) => (v.bool(value) ? 1 : 0),
       recordOutbound: (value) => (v.bool(value) ? 1 : 0),
+      answerUnanswered: (value) => (v.bool(value) ? 1 : 0),
       number: (value) => linkNumber(value),
     };
     const fresh = patchRow(
@@ -833,6 +837,7 @@ export default async function workspaceRoutes(app) {
         status: 'status',
         recordInbound: 'record_inbound',
         recordOutbound: 'record_outbound',
+        answerUnanswered: 'answer_unanswered',
         number: 'number_id',
       },
       { actor: request.account.email, action: 'voice.agent_updated', subject: row.name, ip: request.ip, cast }

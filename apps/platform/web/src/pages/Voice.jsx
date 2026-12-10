@@ -35,6 +35,7 @@ const BLANK = {
   status: 'draft',
   recordInbound: false,
   recordOutbound: false,
+  answerUnanswered: false,
 };
 
 const recordingLabel = (agent) => {
@@ -182,6 +183,7 @@ export default function Voice() {
             status: agent.status,
             recordInbound: agent.recordInbound,
             recordOutbound: agent.recordOutbound,
+            answerUnanswered: agent.answerUnanswered,
           }
         : BLANK
     );
@@ -386,8 +388,12 @@ export default function Voice() {
                 </div>
                 <div className="row wrap" style={{ gap: 10 }}>
                   {agent.number ? (
-                    <Badge tone={agent.answering ? 'success' : 'neutral'}>
-                      {agent.answering ? 'Answers calls' : 'Line rings first'}
+                    <Badge tone={agent.answering ? 'success' : agent.answerUnanswered ? 'info' : 'neutral'}>
+                      {agent.answering
+                        ? 'Answers calls'
+                        : agent.answerUnanswered
+                          ? 'Covers missed calls'
+                          : 'Line rings first'}
                     </Badge>
                   ) : null}
                   <Badge tone={agent.recordInbound || agent.recordOutbound ? 'warning' : 'neutral'}>
@@ -573,6 +579,16 @@ export default function Voice() {
                 onChange={(value) => setForm({ ...form, recordOutbound: value })}
                 label="Record outbound calls"
               />
+              <Switch
+                checked={form.answerUnanswered}
+                onChange={(value) => setForm({ ...form, answerUnanswered: value })}
+                label="Answer calls the line misses"
+              />
+              <p className="tiny dim">
+                The desk and the browser still ring first when this agent is attached to a number a line
+                answers. A call nobody picks up goes to this agent instead of voicemail. On a number with
+                no line, the agent answers immediately and this changes nothing.
+              </p>
               <p className="tiny dim">
                 Both off means never. Recording is announced in the greeting where the law requires it — the
                 audio is stored on the data volume and played from the call log.

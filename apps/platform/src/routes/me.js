@@ -19,6 +19,12 @@ import { monthPeriod, nextPeriod, parseBillingDate, recordRentalCharge } from '.
 import { syncNumberToListing } from '../lib/profile.js';
 import { syncMailboxNumbers } from '../lib/mail-accounts.js';
 import { dograhConnection, listTools } from '../lib/dograh.js';
+import {
+  agentAnswersNumber,
+  agentByDigits,
+  agentCoversUnanswered,
+  answeringAgentsByNumber,
+} from '../lib/agent-numbers.js';
 import { ensureAccountGreetings, generateLineGreetings, greetingView, readGreeting, saveLineGreeting } from '../lib/greetings.js';
 import { assignMailbox, mailboxRow, mailboxViewFor, optOut, useTelnoAddress } from '../lib/mail-accounts.js';
 import * as stalwart from '../lib/stalwart.js';
@@ -342,8 +348,12 @@ export default async function meRoutes(app) {
       `SELECT * FROM calls WHERE ${filter.sql} ORDER BY started_at DESC LIMIT 100`,
       filter.params
     );
+    // The same rule the dialplan is built from, so a call a voice agent took
+    // says so here as well as in the console.
+    const answering = answeringAgentsByNumber();
     return {
       items: rows.map((row) => ({
+        agent: agentByDigits(answering, row.to_number),
         id: row.id,
         direction: row.direction,
         from: formatNumber(row.from_number),
@@ -1233,6 +1243,10 @@ const agentView = (row, scope) => {
     greeting: row.greeting || '',
     status: row.status,
     number: number ? formatNumber(number.e164) : '',
+    // Whether this agent is what answers its number, or only what records it.
+    // The portal says so rather than promising a pickup the line makes.
+    answering: agentAnswersNumber(row),
+    covering: agentCoversUnanswered(row),
     callsHandled: row.calls_handled || 0,
     avgHandlingSec: row.avg_handling_sec || 0,
     updatedAt: row.updated_at,

@@ -42,6 +42,27 @@ export function answeringAgents() {
 export const agentKindLabel = (kind) => (kind === 'interview' ? 'Interview agent' : 'Voice agent');
 
 /**
+ * Agents that take a call once its line has rung out.
+ *
+ * A voice agent attached to a number with a line is that line's recording
+ * policy: the desk gets first refusal. When the agent is also asked to cover
+ * the missed call, the desk still rings first and the agent answers after it,
+ * so the call history has to name the agent too — the caller did hear it.
+ * These numbers are deliberately not part of `answeringAgents()`: nothing may
+ * route the call straight to Stasis and skip the ring.
+ */
+export function coveringAgents() {
+  return db_.all(
+    `SELECT a.id, a.name, a.number_id, n.e164, 'voice' AS kind
+       FROM voice_agents a
+       JOIN numbers n ON n.id = a.number_id
+      WHERE a.status = 'active'
+        AND a.answer_unanswered = 1
+        AND n.id NOT IN (SELECT number_id FROM interview_agents WHERE status = 'active' AND number_id IS NOT NULL)`
+  );
+}
+
+/**
  * The ways a carrier and the CDR can spell one North American number: all
  * eleven digits, and the ten the trunk sometimes sends instead.
  */
@@ -57,6 +78,21 @@ export function answeringAgentsByNumber() {
   for (const row of answeringAgents()) {
     for (const key of dialledKeys(row.e164)) {
       map.set(key, { id: row.id, name: row.name, kind: row.kind, label: agentKindLabel(row.kind) });
+    }
+  }
+  // A covering agent is only reached after the ring, and only when nothing
+  // answers the number outright. Adding it to the same map is what lets the
+  // call history name the agent a caller actually heard.
+  for (const row of coveringAgents()) {
+    for (const key of dialledKeys(row.e164)) {
+      if (map.has(key)) continue;
+      map.set(key, {
+        id: row.id,
+        name: row.name,
+        kind: row.kind,
+        label: 'Voice agent (after ring)',
+        afterRing: true,
+      });
     }
   }
   return map;
@@ -75,4 +111,10 @@ export function agentByDigits(map, value) {
 export function agentAnswersNumber(row) {
   if (!row || row.status !== 'active' || !row.number_id) return false;
   return answeringAgents().some((agent) => agent.kind === 'voice' && agent.number_id === row.number_id);
+}
+
+/** Whether this agent is asked to take a call its line does not answer. */
+export function agentCoversUnanswered(row) {
+  if (!row || row.status !== 'active' || !row.number_id || !row.answer_unanswered) return false;
+  return coveringAgents().some((agent) => agent.number_id === row.number_id);
 }

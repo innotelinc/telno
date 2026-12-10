@@ -101,6 +101,7 @@ function migrate(db) {
   const additions = [
     ['voice_agents', 'record_inbound', 'INTEGER NOT NULL DEFAULT 0'],
     ['voice_agents', 'record_outbound', 'INTEGER NOT NULL DEFAULT 0'],
+    ['voice_agents', 'answer_unanswered', 'INTEGER NOT NULL DEFAULT 0'],
     ['voicemails', 'recording', "TEXT NOT NULL DEFAULT ''"],
     ['faxes', 'body', "TEXT NOT NULL DEFAULT ''"],
     ['faxes', 'attachment', "TEXT NOT NULL DEFAULT ''"],

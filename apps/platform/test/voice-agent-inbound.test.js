@@ -47,6 +47,19 @@ db_.run(
   [newId('vag_'), 'Desk recorder', lineNumber, 'active']
 );
 
+// A line whose voice agent also covers what the desk misses: the ring stays,
+// and only an unanswered call reaches Stasis.
+const coverNumber = newId('num_');
+db_.run('INSERT INTO numbers (id, e164, status) VALUES (?, ?, ?)', [coverNumber, '+14135550123', 'active']);
+db_.run(
+  'INSERT INTO extensions (id, extension, display_name, number_id, enabled, voicemail) VALUES (?, ?, ?, ?, 1, 1)',
+  [newId('ext_'), '102', 'Night desk', coverNumber]
+);
+db_.run(
+  'INSERT INTO voice_agents (id, name, number_id, status, record_inbound, answer_unanswered) VALUES (?, ?, ?, ?, 1, 1)',
+  [newId('vag_'), 'Night desk agent', coverNumber, 'active']
+);
+
 db_.run(
   'INSERT INTO trunks (id, name, provider, host, username, secret, enabled) VALUES (?, ?, ?, ?, ?, ?, 1)',
   [newId('trk_'), 'voipms', 'voipms', 'newyork1.voip.ms', 'account', 'test-secret']
@@ -77,6 +90,23 @@ test('a number that still has a line rings it rather than the agent', () => {
   const block = didBlock('14132951200');
   assert.ok(block.includes('Goto(internal,101'), block);
   assert.ok(!block.includes('Stasis('), 'an agent attached to a line does not take the call over');
+});
+
+test('an agent asked to cover missed calls gets the ring first, then the call', () => {
+  const block = didBlock('14135550123');
+  assert.ok(block.includes('Goto(internal,102'), 'the desk still rings first');
+  assert.ok(block.includes('Set(__TELNO_AGENT_FALLBACK=dograh_test)'), block);
+  const plan = dialplan();
+  assert.ok(plan.includes('[telno-agent-fallback]'), 'the hand-over context exists');
+  assert.ok(plan.includes('Stasis(${TELNO_AGENT_FALLBACK})'), 'it hands the channel to the app named for the call');
+  // Inside [internal], the hand-over is guarded on the dial having failed.
+  assert.ok(plan.includes('Goto(telno-agent-fallback,s,1)'), plan);
+});
+
+test('the call history names an agent that takes the call after the ring', () => {
+  const hit = agentByDigits(answeringAgentsByNumber(), '+14135550123');
+  assert.equal(hit?.name, 'Night desk agent');
+  assert.equal(hit?.afterRing, true);
 });
 
 test('the short national form reaches the same entry', () => {

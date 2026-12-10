@@ -505,6 +505,9 @@ CREATE TABLE IF NOT EXISTS voice_agents (
   -- while a support line may only keep inbound.
   record_inbound   INTEGER NOT NULL DEFAULT 0,
   record_outbound  INTEGER NOT NULL DEFAULT 0,
+  -- A number with a line still rings the desk first. With this on, a call the
+  -- line does not answer is handed to the agent instead of voicemail.
+  answer_unanswered INTEGER NOT NULL DEFAULT 0,
   -- The workflow this persona became in the Voice Agent GUI, once it is pushed
   -- there. Kept so a second push updates that workflow rather than creating a
   -- duplicate with the same name.
