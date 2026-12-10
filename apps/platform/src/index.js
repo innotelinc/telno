@@ -15,7 +15,7 @@ import { startRentalSweep } from './lib/rentals.js';
 import { startMonthlyInvoicing } from './lib/invoicing.js';
 import { startInterviewGrading } from './lib/interview-grader.js';
 import { applyStagedRestore, startBackupSchedule, setRestoreHandler } from './lib/backup.js';
-import { seedCommerce } from './lib/subscriptions.js';
+import { ensureStaffSubscriptions, seedCommerce } from './lib/subscriptions.js';
 import { seedBrand } from './lib/brand.js';
 import { ensureConnectedSystems } from './lib/systems.js';
 import { writeFirstRunPassword } from './lib/firstRun.js';
@@ -85,6 +85,11 @@ ensureOwner();
 // catalog are inserted only when they are missing, so an operator's edits are
 // never overwritten by a restart.
 seedCommerce();
+// A staff seat is comped onto the Staff plan rather than sold to. The sweep
+// catches accounts made before that rule (or by a path that does not know about
+// billing) so the portal never answers "No plan" on the owner's own screen.
+const comped = ensureStaffSubscriptions();
+if (comped.created) console.log(`[billing] comped ${comped.created} staff seat(s) onto the Staff plan`);
 // The brand defaults are rows too: a white-label deployment edits them in
 // Settings, and a restart must never overwrite that edit.
 seedBrand();

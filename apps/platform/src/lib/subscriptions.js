@@ -298,6 +298,58 @@ export function ensureAddonCatalog() {
   }
 }
 
+/**
+ * Comp a staff account onto the Staff plan.
+ *
+ * A staff seat exists to use the platform, not to be sold to. Without the row
+ * the portal answers "No plan / No paid period on file" even though access rests
+ * on the staff bypass, so the plan is attached the moment the account exists.
+ * Idempotent, and a no-op for a customer or a seat that already holds a
+ * subscription of any status: this never overwrites a deliberate assignment.
+ */
+export function ensureStaffSubscription(account) {
+  if (!account || (account.account_kind || 'staff') === 'customer') return null;
+  const plan = db_.get("SELECT * FROM plans WHERE slug = 'staff'");
+  if (!plan) return null;
+  const existing = db_.get(
+    'SELECT * FROM subscriptions WHERE account_id = ? ORDER BY created_at DESC LIMIT 1',
+    [account.id]
+  );
+  if (existing) return existing;
+  const id = newId('sub_');
+  db_.run(
+    `INSERT INTO subscriptions (id, account_id, plan_id, plan_name, plan_slug, price_cents, currency,
+                                interval, seats, status)
+     VALUES (?, ?, ?, ?, ?, 0, ?, ?, 1, 'active')`,
+    [id, account.id, plan.id, plan.name, plan.slug, plan.currency || 'USD', plan.interval]
+  );
+  logEvent({
+    actor: 'system',
+    action: 'billing.staff_comped',
+    subject: account.email,
+    detail: `${plan.name} · no charge`,
+  });
+  return db_.get('SELECT * FROM subscriptions WHERE id = ?', [id]);
+}
+
+/**
+ * The boot sweep: every staff seat without a plan is comped.
+ *
+ * Accounts made before this rule existed, or by a path that does not know about
+ * billing, are put right on the next start rather than by hand. Counts only the
+ * rows it created, so the log line is honest about whether anything happened.
+ */
+export function ensureStaffSubscriptions() {
+  let created = 0;
+  for (const account of db_.all(
+    "SELECT * FROM accounts WHERE COALESCE(account_kind, 'staff') <> 'customer'"
+  )) {
+    const had = db_.get('SELECT 1 AS hit FROM subscriptions WHERE account_id = ?', [account.id]);
+    if (ensureStaffSubscription(account) && !had) created += 1;
+  }
+  return { created };
+}
+
 /* ------------------------------------------------------------------ views -- */
 
 export const featureView = (row) => ({

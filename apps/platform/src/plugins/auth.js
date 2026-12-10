@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { verifySession, apiKeyHash, signSession, hashPassword } from '../lib/security.js';
 import { unauthorized, forbidden, paymentRequired, onboardingRequired } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
-import { entitlementFor } from '../lib/subscriptions.js';
+import { ensureStaffSubscription, entitlementFor } from '../lib/subscriptions.js';
 import { isAllowedWhileOnboarding, needsOnboarding, onboardingState } from '../lib/onboarding.js';
 
 export const SESSION_COOKIE = 'telno_session';
@@ -335,7 +335,11 @@ export async function ssoAccount(request) {
     // Two requests from the same new administrator raced; the row is there.
     return db_.get('SELECT * FROM accounts WHERE lower(email) = ?', [identity.email]) || null;
   }
-  return db_.get('SELECT * FROM accounts WHERE id = ?', [id]) || null;
+  const row = db_.get('SELECT * FROM accounts WHERE id = ?', [id]) || null;
+  // A staff seat is comped the moment it exists: the row is what the portal
+  // shows as the plan on a free account, and it must not wait for a boot.
+  if (row) ensureStaffSubscription(row);
+  return row;
 }
 
 /**

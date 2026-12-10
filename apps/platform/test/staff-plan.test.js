@@ -27,6 +27,8 @@ const { db_, newId } = await import('../src/db/index.js');
 const {
   seedCommerce,
   ensureAddonCatalog,
+  ensureStaffSubscription,
+  ensureStaffSubscriptions,
   publicPricing,
   entitlementFor,
   planById,
@@ -190,6 +192,45 @@ test('the staff plan carries features that are not on sale yet', () => {
   ensureAddonCatalog();
   const keys = featuresForPlan(planById('staff').id, { includeInactive: true }).map((feature) => feature.key);
   assert.ok(keys.includes('upcoming-thing'), 'an internal seat can exercise what customers cannot buy yet');
+});
+
+test('a new staff account is comped onto the staff plan as it is created', () => {
+  db_.run(
+    'INSERT INTO accounts (id, email, name, password_hash, role, account_kind) VALUES (?, ?, ?, ?, ?, ?)',
+    ['acc_new_staff', 'new-staff@example.test', 'New Staff', 'x', 'owner', 'staff']
+  );
+  const account = db_.get('SELECT * FROM accounts WHERE id = ?', ['acc_new_staff']);
+  const row = ensureStaffSubscription(account);
+  assert.ok(row, 'the seat gets a plan');
+  assert.equal(row.plan_slug, 'staff');
+  assert.equal(row.price_cents, 0);
+  assert.equal(row.status, 'active');
+  assert.equal(ensureStaffSubscription(account).id, row.id, 'a second call adds nothing');
+  assert.equal(db_.get('SELECT COUNT(*) AS n FROM subscriptions WHERE account_id = ?', ['acc_new_staff']).n, 1);
+  // The subscription is what the portal prints as the plan, and it is the
+  // comped one: no charge, no expiry.
+  const entitlement = entitlementFor(account);
+  assert.equal(entitlement.plan.slug, 'staff');
+  assert.equal(entitlement.subscription.planSlug, 'staff');
+  assert.equal(entitlement.subscription.currentPeriodEnd, null);
+});
+
+test('a customer account is never comped onto the staff plan', () => {
+  const customer = db_.get('SELECT * FROM accounts WHERE id = ?', ['acc_staff_plan']);
+  assert.equal(ensureStaffSubscription(customer), null);
+});
+
+test('the boot sweep comps a staff seat that has no plan', () => {
+  db_.run(
+    'INSERT INTO accounts (id, email, name, password_hash, role, account_kind) VALUES (?, ?, ?, ?, ?, ?)',
+    ['acc_sweep_staff', 'sweep-staff@example.test', 'Sweep Staff', 'x', 'owner', 'staff']
+  );
+  const result = ensureStaffSubscriptions();
+  assert.ok(result.created >= 1);
+  const row = db_.get('SELECT * FROM subscriptions WHERE account_id = ?', ['acc_sweep_staff']);
+  assert.equal(row.plan_slug, 'staff');
+  assert.equal(row.price_cents, 0);
+  assert.equal(ensureStaffSubscriptions().created, 0, 'a second sweep adds nothing');
 });
 
 test('an account can opt out of voice agents and lose nothing else', () => {
