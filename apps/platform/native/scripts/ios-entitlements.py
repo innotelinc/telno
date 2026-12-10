@@ -3,13 +3,14 @@
 
 Why this exists
 ---------------
-`CODE_SIGN_ENTITLEMENTS` is set on the App target, but the archive is built with
-`CODE_SIGNING_ALLOWED=NO` (a team with no registered devices cannot get a
-development profile, so signing at archive time is not available). Xcode only
-writes `archived-expanded-entitlements.xcent` while it is signing, so an
-unsigned archive carries no entitlements at all. `-exportArchive` then re-signs
-with the App Store profile and whatever it found in the archive — which is
-nothing — and the shipped app is missing `aps-environment`.
+`CODE_SIGN_ENTITLEMENTS` is set on the App target, but the archive used to be
+built with `CODE_SIGNING_ALLOWED=NO`, because a team with no registered devices
+cannot get a development profile. Xcode writes the expanded entitlements only
+while it signs, so an unsigned archive carried none, and `-exportArchive`
+re-signed the shipped app with whatever it found — nothing — leaving no
+`aps-environment`. The archive is now signed ad hoc (`CODE_SIGN_IDENTITY=-`),
+which needs no certificate or profile but does produce the entitlement, and the
+`production` mode below is the entitlements file that signing uses.
 
 The result is silent: the app installs, the web view loads, the call bridge
 exists, and PushKit simply never calls its delegate, so the console waits
@@ -23,6 +24,7 @@ the point: a build whose call bridge cannot receive a call should fail here, on
 a runner, rather than on a phone.
 
 Usage:
+  ios-entitlements.py production <out.plist>   # CODE_SIGN_ENTITLEMENTS for the release archive
   ios-entitlements.py xcent <App.app in the archive> <team-id> <bundle-id>
   ios-entitlements.py check <build/ipa/App.ipa>
 """
@@ -37,6 +39,20 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "..", "scif", "App.entitlements")
+
+
+def production(out_path: str) -> int:
+    """The entitlements a Release/archive build signs with.
+
+    `scif/App.entitlements` says `development`, which is what a project template
+    ships and what a debug build would want. This build only ever goes to App
+    Store Connect, whose profile grants `production`, and signing the archive
+    with anything else is the mismatch APNs rejects.
+    """
+    with open(out_path, "wb") as handle:
+        plistlib.dump({"aps-environment": "production"}, handle)
+    print(f"wrote {out_path}: aps-environment=production")
+    return 0
 
 
 def xcent(app_path: str, team: str, bundle: str) -> int:
@@ -156,6 +172,8 @@ def check(ipa: str) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "production":
+        return production(argv[2])
     if len(argv) == 5 and argv[1] == "xcent":
         return xcent(argv[2], argv[3], argv[4])
     if len(argv) == 3 and argv[1] == "check":
