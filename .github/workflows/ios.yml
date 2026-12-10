@@ -335,7 +335,11 @@ jobs:
             # be rung and one that waits for a token forever.
             SIGNING_ARGS=(
               "CODE_SIGN_STYLE=Manual"
-              "CODE_SIGN_IDENTITY=Apple Distribution"
+              # The certificate's common name is what codesign matches, and this
+              # one (an IOS_DISTRIBUTION certificate) is "iPhone Distribution: …".
+              # Asking for "Apple Distribution" finds no identity, because no
+              # certificate in the keychain carries that name.
+              "CODE_SIGN_IDENTITY=iPhone Distribution"
               "PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME"
             )
           else

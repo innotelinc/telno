@@ -275,12 +275,21 @@ async function main() {
   // reading it as a file consumes memory until the runner kills the step.
   const password = randomBytes(24).toString("base64url");
   console.log("bundling the certificate and key as a .p12");
-  openssl([
+  // `-legacy` is not cosmetic: Homebrew's OpenSSL 3 writes a p12 with modern
+  // PBES2/AES, and macOS `security import` rejects it with the misleading
+  // "MAC verification failed during PKCS12 import (wrong password?)". The
+  // legacy format (SHA1/3DES) is what the keychain reads.
+  const bundleArgs = [
     "pkcs12", "-export", "-inkey", keyPath, "-in", certPath,
     "-out", join(OUT_DIR, "dist.p12"),
     "-passout", `pass:${password}`,
     "-name", PROFILE_NAME,
-  ]);
+  ];
+  try {
+    openssl([...bundleArgs, "-legacy"]);
+  } catch {
+    openssl(bundleArgs);
+  }
   writeFileSync(join(OUT_DIR, "dist.p12.password"), `${password}\n`);
 
   console.log(`looking up the App ID for ${BUNDLE_ID}`);
