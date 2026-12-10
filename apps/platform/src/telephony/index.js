@@ -3,6 +3,7 @@ import { writeConfigs, generateConfigs } from './provision.js';
 import { db_, newId, now } from '../db/index.js';
 import { config } from '../config.js';
 import { logEvent } from '../lib/audit.js';
+import { archiveCdr } from './cdr-archive.js';
 import { onFaxEvent } from '../lib/fax.js';
 import { syncVoicemails } from '../lib/voicemail-sync.js';
 import {
@@ -335,6 +336,8 @@ export function ingestEvent(msg) {
         break;
       }
       case 'Cdr': {
+        // Keep the raw record before it is merged into a call.
+        archiveCdr(msg);
         // cdr_manager gives us authoritative values; they win over estimates.
         const legKey = callKey(msg);
         const patch = {
