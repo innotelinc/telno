@@ -62,6 +62,7 @@ const plugins = [
   'ScifSpeechPlugin.swift',
   'ScifBiometricsPlugin.swift',
   'ScifSsoPlugin.swift',
+  'ScifBridgeViewController.swift',
 ];
 for (const file of plugins) {
   if (!existsSync(join(source, file))) fail(`${file} is missing from ios/App/App`);
@@ -84,6 +85,35 @@ const iosConfig = JSON.parse(readFileSync(generatedConfig, 'utf8'));
 iosConfig.packageClassList = [...new Set([...(iosConfig.packageClassList || []), ...pluginClasses])];
 writeFileSync(generatedConfig, `${JSON.stringify(iosConfig, null, '\t')}\n`);
 done.push(`packageClassList registers ${pluginClasses.length} plugins`);
+
+/* The storyboard's view controller is the template's. Pointing it at our own
+   subclass is what lets the plugins be registered in `capacitorDidLoad()`,
+   where the bridge exists — no class-name lookup, and a missing registration is
+   impossible to mistake for a build without a bridge. The module has to change
+   with the class: `CAPBridgeViewController` lives in Capacitor, ours in App. */
+const storyboard = join(here, 'ios/App/App/Base.lproj/Main.storyboard');
+if (!existsSync(storyboard)) fail('no Base.lproj/Main.storyboard — did "npx cap add ios" finish?');
+let storyboardXml = readFileSync(storyboard, 'utf8');
+if (storyboardXml.includes('ScifBridgeViewController')) {
+  done.push('Main.storyboard already uses ScifBridgeViewController');
+} else {
+  const patched = storyboardXml.replace(
+    /<viewController\b[^>]*customClass="CAPBridgeViewController"[^>]*>/,
+    (tag) => {
+      let next = tag
+        .replace('customClass="CAPBridgeViewController"', 'customClass="ScifBridgeViewController"')
+        .replace(/customModule="[^"]*"/, 'customModule="App"')
+        .replace(/customModuleProvider="[^"]*"/, 'customModuleProvider="target"');
+      if (!/customModule=/.test(next)) {
+        next = next.replace(/\s*>$/, ' customModule="App" customModuleProvider="target">');
+      }
+      return next;
+    }
+  );
+  if (patched === storyboardXml) fail('could not point Main.storyboard at ScifBridgeViewController');
+  writeFileSync(storyboard, patched);
+  done.push('Main.storyboard uses ScifBridgeViewController');
+}
 
 /* Info.plist. Read as JSON, merged, written back as XML, so we never hand-edit
    the template's own keys and never lose them either. */

@@ -9,6 +9,7 @@ import VoicePanel from '../VoicePanel.jsx';
 import { digitsFromSpeech, recognitionSupported, startDictation } from '../speech.js';
 import { primeRingtone, startRingtone, stopRingtone } from '../ringtone.js';
 import { watchCalls } from '../native.js';
+import { useAuth } from '../auth.jsx';
 import {
   biometry,
   biometricsInApp,
@@ -140,6 +141,7 @@ const fmtDuration = (ms) => {
 
 export default function Softphone() {
   const toast = useToast();
+  const { logout } = useAuth();
   // Opened as its own window: no console around it, and its registration is not
   // tied to whatever page the operator navigates to next.
   const [standalone] = useState(() => isSoftphoneWindow());
@@ -204,6 +206,10 @@ export default function Softphone() {
   const voiceTicketRef = useRef('');
   const [voiceNeeded, setVoiceNeeded] = useState(false);
 
+  // The last native-call complaint and when it was shown: the effect that
+  // registers the phone mounts more than once, so the same failure would
+  // otherwise stack up as repeated banners.
+  const nativeErrorRef = useRef({ message: '', at: 0 });
   const uaRef = useRef(null);
   const sessionRef = useRef(null);
   const pcRef = useRef(null);
@@ -896,7 +902,18 @@ export default function Softphone() {
         // Declined, or the caller gave up: nothing left to join.
         parkSpaceRef.current = '';
       },
-      onError: (message) => toast.error('Native calls', message),
+      onError: (message) => {
+        // watchCalls reports "" to clear an earlier error once the token is
+        // registered, and this effect mounts twice on a fresh launch. Toasting
+        // that empty string put a red "Native calls" banner with no message on
+        // the screen at every startup.
+        if (!message) return;
+        const now = Date.now();
+        const last = nativeErrorRef.current;
+        if (last.message === message && now - last.at < 30000) return;
+        nativeErrorRef.current = { message, at: now };
+        toast.error('Native calls', message);
+      },
     });
   }, [session]);
 
@@ -1426,10 +1443,13 @@ export default function Softphone() {
         actions={
           <>
             {registered ? (
-              <Button variant="ghost" icon="logout" onClick={disconnect}>
+              <Button variant="ghost" icon="phone" onClick={disconnect}>
                 Disconnect
               </Button>
             ) : null}
+            <Button variant="ghost" icon="logout" onClick={() => logout()} title="Sign out of the console">
+              Log off
+            </Button>
             {standalone ? (
               <Button variant="ghost" icon="x" onClick={() => window.close()} title="Close this window">
                 Close window
@@ -1466,8 +1486,13 @@ export default function Softphone() {
         <Stat
           label="Relay"
           value={status.ice?.relay ? 'TURN' : status.ice?.turn ? 'TURN (no secret)' : 'STUN only'}
-          foot={status.ice?.relay ? 'Time-limited credentials' : 'Add TURN_URLS + TURN_SECRET for hard NATs'}
-          tone={status.ice?.relay ? undefined : 'var(--warning)'}
+          foot={
+            status.ice?.relay
+              ? 'Time-limited credentials'
+              : status.ice?.turn
+                ? 'Relay configured without a shared secret'
+                : 'Direct media — STUN only'
+          }
         />
       </div>
 
@@ -1928,17 +1953,6 @@ export default function Softphone() {
                 ))}
               </div>
             ) : null}
-          </Card>
-
-          <Card title="Connecting a hard NAT" subtitle="When both sides are behind symmetric NAT">
-            <p className="tiny muted">
-              STUN is enough on a normal network. For a carrier-grade NAT, run coturn with the shared
-              secret and set <code>TURN_URLS</code> and <code>TURN_SECRET</code>: the platform then issues
-              per-session, expiring credentials and the browser relays media without ever holding your key.
-            </p>
-            <p className="tiny dim mono" style={{ marginTop: 8 }}>
-              turn:turn.example.com:3478?transport=udp,turns:turn.example.com:5349
-            </p>
           </Card>
         </div>
       </div>

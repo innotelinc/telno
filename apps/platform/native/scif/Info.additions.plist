@@ -9,6 +9,22 @@
 -->
 <plist version="1.0">
 <dict>
+	<!-- The scheme the Authentik sheet comes back on. ASWebAuthenticationSession
+	     refuses to start when its callback scheme is not one the app declares,
+	     and the refusal arrives as "cancelled" — indistinguishable from the
+	     person tapping Cancel, so sign-in looked like it simply did nothing. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>us.innotel.scif</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>us.innotel.scif</string>
+			</array>
+		</dict>
+	</array>
+
 	<key>UIBackgroundModes</key>
 	<array>
 		<!-- PushKit wake-up for an incoming call. -->
