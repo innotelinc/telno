@@ -744,6 +744,16 @@ table.table {
    the console's usual width; this table gives up cell padding instead of its
    last action. */
 .table--dense th, .table--dense td { padding-left: 10px; padding-right: 10px; }
+/* On a narrow screen the row has to scroll sideways, but the actions must not
+   go with it: pinned to the right edge, a row can still be worked without
+   hunting for the last button. The panel colour keeps the scrolled columns
+   from showing through. */
+.table--dense th:last-child, .table--dense td:last-child {
+  position: sticky;
+  right: 0;
+  background: var(--surface);
+  box-shadow: -12px 0 12px -12px rgba(0, 0, 0, 0.85);
+}
 
 .empty {
   padding: 34px 20px;
