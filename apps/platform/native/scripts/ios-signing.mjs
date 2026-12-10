@@ -235,7 +235,9 @@ async function main() {
     await revokeById(process.env.REVOKE_CERT_ID);
   }
 
-  if (process.env.LIST_ONLY) {
+  // A workflow boolean arrives as the string "false" when it is off, which is
+  // truthy in JavaScript; compare the text.
+  if (String(process.env.LIST_ONLY).toLowerCase() === "true") {
     console.log("distribution certificates on this team:");
     return listCertificates();
   }
