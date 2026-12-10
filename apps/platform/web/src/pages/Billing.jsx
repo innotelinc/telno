@@ -1103,7 +1103,7 @@ export default function Billing() {
           <div style={{ padding: 16 }}><Loading rows={5} /></div>
         ) : items.length ? (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table--dense">
               <thead>
                 <tr>
                   <th>Invoice</th>

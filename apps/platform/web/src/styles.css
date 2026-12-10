@@ -740,6 +740,10 @@ table.table {
 .table tbody tr.clickable { cursor: pointer; }
 .table .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .table th.align-right, .table td.align-right { text-align: right; }
+/* Nine columns of numbers and six actions is a few pixels more than a card at
+   the console's usual width; this table gives up cell padding instead of its
+   last action. */
+.table--dense th, .table--dense td { padding-left: 10px; padding-right: 10px; }
 
 .empty {
   padding: 34px 20px;
