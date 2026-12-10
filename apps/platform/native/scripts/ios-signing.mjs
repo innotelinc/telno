@@ -197,9 +197,12 @@ async function createProfile(bundleResourceId, certificateId) {
         attributes: {
           name: PROFILE_NAME,
           profileType: "IOS_APP_STORE",
-          bundleId: bundleResourceId,
         },
+        // `bundleId` is a relationship, not an attribute: sending it as an
+        // attribute answers "unknown attribute" and "missing required
+        // relationship" for the same request.
         relationships: {
+          bundleId: { data: { type: "bundleIds", id: bundleResourceId } },
           certificates: { data: [{ type: "certificates", id: certificateId }] },
         },
       },
@@ -262,7 +265,11 @@ async function main() {
   // Printed before anything else can fail: a certificate whose key is lost is an
   // orphan the next run has to revoke by id, and the id is only visible here.
   console.log(`created certificate ${certificate.id}`);
-  writeCertificatePem(certificate.content, certPath);
+  // If anything after this fails, the key dies with the runner and the
+  // certificate becomes an orphan that blocks the next attempt. Undo it here
+  // rather than leaving that for the next run to discover.
+  try {
+    writeCertificatePem(certificate.content, certPath);
 
   // randomBytes, not readFileSync("/dev/urandom"): that device has no EOF, so
   // reading it as a file consumes memory until the runner kills the step.
@@ -292,17 +299,26 @@ async function main() {
   console.log(`profile name: ${name}`);
   console.log(`profile aps-environment: ${aps}`);
   if (aps === "ABSENT") {
-    console.error(
+    throw new Error(
       "the created profile has no aps-environment: the App ID has Push Notifications " +
-        "disabled in the developer portal. Enable it for " + BUNDLE_ID + " and re-run."
+        `disabled in the developer portal. Enable it for ${BUNDLE_ID} and re-run.`
     );
-    process.exit(1);
   }
   if (!existsSync(join(OUT_DIR, "dist.p12"))) {
-    console.error("dist.p12 was not written");
-    process.exit(1);
+    throw new Error("dist.p12 was not written");
   }
-  console.log("wrote dist.p12, dist.p12.password, profile.mobileprovision, profile.name");
+    console.log("wrote dist.p12, dist.p12.password, profile.mobileprovision, profile.name");
+  } catch (error) {
+    console.error(`failed after creating ${certificate.id}: ${error.message || error}`);
+    console.error("revoking it, so the next run is not blocked by an orphan nobody can sign with");
+    try {
+      await revokeById(certificate.id);
+    } catch (revokeError) {
+      console.error(`could not revoke ${certificate.id}: ${revokeError.message || revokeError}`);
+      console.error(`revoke certificate ${certificate.id} by hand before re-running`);
+    }
+    throw error;
+  }
 }
 
 main().catch((error) => {
