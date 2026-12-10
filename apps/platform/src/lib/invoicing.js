@@ -360,6 +360,26 @@ export function billPlanOnto(invoice, period = invoice.rent_period || monthPerio
 }
 
 /**
+ * Is every fee on this account waived?
+ *
+ * An internal plan (Staff, Promotion) is comped: the plan is $0, and a monthly
+ * statement for the numbers it holds would be the one bill a comped account ever
+ * receives. The charge is still recorded — the platform still pays the carrier,
+ * and the operator's cost report is the point of the row — but it is voided
+ * rather than invoiced.
+ */
+export function accountIsComped(accountId) {
+  const rows = db_.all(
+    "SELECT * FROM subscriptions WHERE account_id = ? AND status IN ('active', 'trialing')",
+    [accountId]
+  );
+  return rows.some((row) => {
+    const plan = row.plan_id ? db_.get('SELECT * FROM plans WHERE id = ?', [row.plan_id]) : null;
+    return !!plan && !!plan.internal;
+  });
+}
+
+/**
  * Bill one account for one month: the plan and every number it rents, on one
  * invoice.
  *
@@ -367,6 +387,25 @@ export function billPlanOnto(invoice, period = invoice.rent_period || monthPerio
  * sweep can call it for every account without caring who owes anything.
  */
 export function billMonthForAccount(accountId, period = monthPeriod()) {
+  if (accountIsComped(accountId)) {
+    // Fees waived: no statement, and the rent is voided rather than left pending,
+    // where it would keep selecting this account in the sweep every run.
+    db_.run(
+      "UPDATE number_charges SET status = 'void' WHERE account_id = ? AND period = ? AND status = 'pending'",
+      [accountId, period]
+    );
+    return {
+      accountId,
+      period,
+      billed: 0,
+      planAdded: 0,
+      cents: 0,
+      invoice: null,
+      created: false,
+      totalCents: 0,
+      skipped: 'comped',
+    };
+  }
   const pending = db_.get(
     "SELECT COUNT(*) AS n FROM number_charges WHERE account_id = ? AND period = ? AND status = 'pending'",
     [accountId, period]

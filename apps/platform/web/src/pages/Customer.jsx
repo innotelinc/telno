@@ -638,10 +638,14 @@ export default function Customer() {
                     {data?.plan ? <span className="tiny dim">/{data.plan.interval}</span> : null}
                   </div>
                   <div className="tiny dim">
-                    {data?.subscription?.currentPeriodEnd
-                      ? `Paid through ${day(data.subscription.currentPeriodEnd)}`
-                      : 'No paid period on file'}
-                    {data?.subscription?.cancelAtPeriodEnd ? ' · cancels at period end' : ''}
+                    {/* A comped plan has no period to be paid through; saying so
+                        is truer than "no paid period on file". */}
+                    {data?.plan?.internal
+                      ? 'Internal plan — fees waived, no invoices'
+                      : data?.subscription?.currentPeriodEnd
+                        ? `Paid through ${day(data.subscription.currentPeriodEnd)}`
+                        : 'No paid period on file'}
+                    {!data?.plan?.internal && data?.subscription?.cancelAtPeriodEnd ? ' · cancels at period end' : ''}
                   </div>
                   <Badge tone={data?.entitlement?.active ? 'success' : 'warning'}>
                     {data?.entitlement?.reason || 'unknown'}
@@ -874,7 +878,13 @@ export default function Customer() {
           <>
             <Card
               title="Your subscription"
-              subtitle={data?.plan ? `${money(data?.plan?.priceCents, data?.plan?.currency)} per ${data?.plan?.interval}` : 'No plan'}
+              subtitle={
+                data?.plan
+                  ? data.plan.internal
+                    ? 'Internal plan — no charge'
+                    : `${money(data?.plan?.priceCents, data?.plan?.currency)} per ${data?.plan?.interval}`
+                  : 'No plan'
+              }
             >
               <div className="stack">
                 <div className="row wrap" style={{ gap: 6 }}>
@@ -885,18 +895,26 @@ export default function Customer() {
                   ))}
                 </div>
                 <p className="tiny dim" style={{ margin: 0 }}>
-                  {data?.subscription?.currentPeriodEnd
-                    ? `Renews or ends on ${day(data.subscription.currentPeriodEnd)}.`
-                    : 'No paid period on file.'}{' '}
-                  Changing plan runs through Stripe checkout again, on the same email and password.
+                  {data?.plan?.internal ? (
+                    'Internal plan: every feature, fees waived, no invoices. It does not expire and is never billed.'
+                  ) : (
+                    <>
+                      {data?.subscription?.currentPeriodEnd
+                        ? `Renews or ends on ${day(data.subscription.currentPeriodEnd)}.`
+                        : 'No paid period on file.'}{' '}
+                      Changing plan runs through Stripe checkout again, on the same email and password.
+                    </>
+                  )}
                 </p>
                 <div className="row" style={{ gap: 8 }}>
                   <Link className="btn sm" to="/subscribe">
                     Compare plans
                   </Link>
-                  <Link className="btn ghost sm" to="/subscribe">
-                    Change plan
-                  </Link>
+                  {data?.plan?.internal ? null : (
+                    <Link className="btn ghost sm" to="/subscribe">
+                      Change plan
+                    </Link>
+                  )}
                 </div>
               </div>
             </Card>

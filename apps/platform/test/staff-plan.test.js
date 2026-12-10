@@ -23,9 +23,10 @@ process.env.STALWART_ADMIN_USER = '';
 process.env.STALWART_ADMIN_PASSWORD = '';
 process.env.AUTHENTIK_TOKEN = '';
 
-const { db_ } = await import('../src/db/index.js');
+const { db_, newId } = await import('../src/db/index.js');
 const {
   seedCommerce,
+  ensureAddonCatalog,
   publicPricing,
   entitlementFor,
   planById,
@@ -126,6 +127,69 @@ test('a staff subscription unlocks every feature for the customer on it', () => 
   assert.equal(entitlement.active, true);
   assert.ok(entitlement.features.includes('voice-agents'));
   assert.equal(entitlement.subscription.planSlug, 'staff');
+});
+
+test('a staff account sees the comped plan instead of "No plan"', () => {
+  db_.run(
+    'INSERT INTO accounts (id, email, name, password_hash, role, account_kind) VALUES (?, ?, ?, ?, ?, ?)',
+    ['acc_staff_kind', 'staff@example.test', 'Staff Seat', 'x', 'owner', 'staff']
+  );
+  const plan = planById('staff');
+  // Before any row exists the comped plan is still the answer: the owner's own
+  // portal must not read "No plan / No paid period on file".
+  const bare = entitlementFor(db_.get('SELECT * FROM accounts WHERE id = ?', ['acc_staff_kind']));
+  assert.equal(bare.active, true);
+  assert.equal(bare.plan.slug, 'staff');
+  assert.equal(bare.plan.priceCents, 0);
+  assert.equal(bare.subscription, null);
+  assert.ok(bare.features.includes('calling'));
+  assert.ok(bare.features.includes('voice-agents'));
+
+  db_.run(
+    `INSERT INTO subscriptions (id, account_id, plan_id, plan_name, plan_slug, price_cents, currency,
+                                interval, seats, status)
+     VALUES (?, ?, ?, ?, ?, 0, 'USD', 'month', 1, 'active')`,
+    ['sub_staff_kind', 'acc_staff_kind', plan.id, plan.name, plan.slug]
+  );
+  const comped = entitlementFor(db_.get('SELECT * FROM accounts WHERE id = ?', ['acc_staff_kind']));
+  assert.equal(comped.reason, 'staff');
+  assert.equal(comped.plan.name, 'Staff');
+  assert.equal(comped.subscription.planSlug, 'staff');
+  assert.equal(comped.subscription.priceCents, 0, 'fees are waived, so nothing is billed');
+});
+
+test('a comped plan puts no plan charge on an invoice', async () => {
+  const { billableSubscription } = await import('../src/lib/invoicing.js');
+  assert.equal(billableSubscription('acc_staff_kind'), null, 'a zero-price plan is never billed');
+});
+
+test('a comped account is not invoiced for the numbers it holds', async () => {
+  const { billMonthForAccount, accountIsComped } = await import('../src/lib/invoicing.js');
+  const { recordRentalCharge, monthPeriod } = await import('../src/lib/rentals.js');
+  const numberId = newId('num_');
+  db_.run(
+    `INSERT INTO numbers (id, e164, status, account_id, provider, rented_at, monthly_cost_cents)
+     VALUES (?, '+14135550188', 'active', ?, 'voipms', ?, 85)`,
+    [numberId, 'acc_staff_kind', new Date().toISOString()]
+  );
+  recordRentalCharge(db_.get('SELECT * FROM numbers WHERE id = ?', [numberId]));
+
+  const period = monthPeriod();
+  assert.equal(accountIsComped('acc_staff_kind'), true);
+  const result = billMonthForAccount('acc_staff_kind', period);
+  assert.equal(result.created, false);
+  assert.equal(result.invoice, null);
+  assert.equal(result.totalCents, 0);
+  assert.equal(db_.get('SELECT status FROM number_charges WHERE number_id = ?', [numberId]).status, 'void');
+});
+
+test('the staff plan carries features that are not on sale yet', () => {
+  db_.run(
+    "INSERT INTO features (key, label, description, category, addon, sort_order, active) VALUES ('upcoming-thing', 'Upcoming thing', '', 'calling', 0, 999, 0)"
+  );
+  ensureAddonCatalog();
+  const keys = featuresForPlan(planById('staff').id, { includeInactive: true }).map((feature) => feature.key);
+  assert.ok(keys.includes('upcoming-thing'), 'an internal seat can exercise what customers cannot buy yet');
 });
 
 test('an account can opt out of voice agents and lose nothing else', () => {

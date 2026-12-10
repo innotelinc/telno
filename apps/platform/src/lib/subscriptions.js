@@ -282,12 +282,14 @@ export function ensureAddonCatalog() {
       [plan.id]
     );
   }
-  // The staff plan is defined as "every feature". A capability added after the
-  // plan was first seeded (SCIF, today) would otherwise be the one thing staff
-  // did not have until somebody ticked a box by hand.
+  // The staff plan is defined as "every feature", shipped or still to come. A
+  // capability added after the plan was first seeded (SCIF, today) would
+  // otherwise be the one thing staff did not have until somebody ticked a box
+  // by hand, and one still switched off in the catalog is exactly what an
+  // internal seat should be able to exercise before customers see it.
   const staff = db_.get("SELECT id FROM plans WHERE slug = 'staff'");
   if (staff) {
-    for (const feature of db_.all('SELECT key FROM features WHERE active = 1')) {
+    for (const feature of db_.all('SELECT key FROM features')) {
       db_.run(
         "INSERT OR IGNORE INTO plan_features (plan_id, feature_key, mode) VALUES (?, ?, 'included')",
         [staff.id, feature.key]
@@ -362,12 +364,12 @@ export function listFeatures() {
     .map((row) => featureView(row));
 }
 
-export function featuresForPlan(planId) {
+export function featuresForPlan(planId, { includeInactive = false } = {}) {
   return db_
     .all(
       `SELECT f.*, pf.mode FROM plan_features pf
          JOIN features f ON f.key = pf.feature_key
-        WHERE pf.plan_id = ? AND f.active = 1
+        WHERE pf.plan_id = ?${includeInactive ? '' : ' AND f.active = 1'}
         ORDER BY f.sort_order`,
       [planId]
     )
@@ -676,7 +678,28 @@ const subscriptionIsLive = (row, at = Date.now()) =>
 export function entitlementFor(account) {
   if (!account) return { active: false, reason: 'no_account' };
   if ((account.account_kind || 'staff') !== 'customer') {
-    return { active: true, reason: 'staff', features: null };
+    // Staff are comped, not sold to — but the portal still has to answer "what
+    // am I on". Answering with no plan made the owner's own screen read "No
+    // plan / No paid period on file", as if the install were broken, and gave
+    // the plan tab no features to list even though the staff plan holds them
+    // all. The live row is preferred so a staff account on a real plan shows
+    // that plan; otherwise the comped staff plan speaks for it.
+    const rows = db_.all('SELECT * FROM subscriptions WHERE account_id = ? ORDER BY created_at DESC', [account.id]);
+    const live = rows.find((row) => subscriptionIsLive(row)) || null;
+    const plan =
+      (live ? planForSubscription(live) : null) ||
+      (rows.length ? planForSubscription(rows[0]) : null) ||
+      db_.get("SELECT * FROM plans WHERE slug = 'staff'") ||
+      null;
+    return {
+      active: true,
+      reason: 'staff',
+      // Every feature, including ones not on sale yet: a comped seat is where
+      // the next capability is exercised first.
+      features: plan ? featuresForPlan(plan.id, { includeInactive: true }).map((feature) => feature.key) : null,
+      plan: plan ? planView(plan) : null,
+      subscription: live ? subscriptionView(live) : rows.length ? subscriptionView(rows[0]) : null,
+    };
   }
   const rows = db_.all('SELECT * FROM subscriptions WHERE account_id = ? ORDER BY created_at DESC', [account.id]);
   if (!rows.length) return { active: false, reason: 'no_subscription', features: [] };
