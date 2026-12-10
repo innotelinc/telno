@@ -262,7 +262,13 @@ export default function Calls({ embedded = false }) {
                       <td className="num tiny nowrap">
                         {call.to || '—'}
                         {call.agent ? (
-                          <div className="tiny dim" title={`${call.agent.label} answers this number`}>
+                          // Wrapped inside the column rather than widening it: the
+                          // table already uses the width it has at 1440px.
+                          <div
+                            className="tiny dim"
+                            style={{ whiteSpace: 'normal', maxWidth: 140 }}
+                            title={`${call.agent.label} answers this number`}
+                          >
                             {call.agent.label} · {call.agent.name}
                           </div>
                         ) : null}
