@@ -310,25 +310,14 @@ jobs:
             # same identity: no certificate has to be created for the build.
             SIGNING_ARGS=("CODE_SIGN_STYLE=Automatic" "CODE_SIGN_IDENTITY=Apple Distribution")
           else
-            # Without a certificate secret the archive is signed ad hoc. It used to
-            # be left unsigned, and that is what broke push: Xcode writes the
-            # expanded entitlements only while it signs, so an unsigned archive
-            # carried none, and the export re-signed the shipped app without
-            # `aps-environment`. Build 26 installed and could never be rung.
-            #
-            # Ad hoc needs no certificate and no profile, but it *is* signing, so
-            # the archive carries the entitlements; the export then replaces the
-            # ad hoc identity with the App Store one from the App Store Connect
-            # key (cloud signing, no devices required) and keeps them.
-            python3 scripts/ios-entitlements.py production "$PWD/build/App.production.entitlements"
-            SIGNING_ARGS=(
-              "CODE_SIGN_STYLE=Manual"
-              "CODE_SIGN_IDENTITY=-"
-              "CODE_SIGNING_ALLOWED=YES"
-              "CODE_SIGNING_REQUIRED=YES"
-              "CODE_SIGN_ENTITLEMENTS=$PWD/build/App.production.entitlements"
-              "PROVISIONING_PROFILE_SPECIFIER="
-            )
+            # Without a certificate secret the archive is unsigned: under
+            # automatic signing Xcode archives with the *development* identity,
+            # and Apple will not mint an iOS App Development profile for a team
+            # with no registered devices. Export is where the App Store build is
+            # signed, and it is export that has to be told which profile to use —
+            # see ExportOptions.plist. Ad hoc is not an option here: "Ad Hoc code
+            # signing is not allowed with SDK 'iOS 26.5'".
+            SIGNING_ARGS=("CODE_SIGNING_ALLOWED=NO" "CODE_SIGNING_REQUIRED=NO" 'CODE_SIGN_IDENTITY=')
           fi
           xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$PWD/build/App.xcarchive" \
@@ -338,9 +327,18 @@ jobs:
       - name: Export the .ipa
         if: ${{ !inputs.prepare_only }}
         working-directory: apps/platform/native
+        env:
+          # Xcode's automatic signing creates this profile for the bundle id; a
+          # named profile is what makes the export sign from the profile's
+          # entitlements (including aps-environment) rather than from the empty
+          # archive. Override with the variable if Apple recreates it by name.
+          IOS_PROFILE_NAME: "${{ vars.IOS_PROFILE_NAME || 'iOS Team Store Provisioning Profile: us.innotel.scif' }}"
         run: |
           set -euo pipefail
-          sed "s/__TEAM_ID__/${TEAM_ID}/" ExportOptions.plist > "$PWD/build/ExportOptions.plist"
+          sed -e "s/__TEAM_ID__/${TEAM_ID}/" \
+              -e "s/__BUNDLE_ID__/${APP_BUNDLE_ID}/" \
+              -e "s|__PROFILE_NAME__|${IOS_PROFILE_NAME}|" \
+              ExportOptions.plist > "$PWD/build/ExportOptions.plist"
           xcodebuild -exportArchive -archivePath "$PWD/build/App.xcarchive" \
             -exportPath "$PWD/build/ipa" -exportOptionsPlist "$PWD/build/ExportOptions.plist" \
             -allowProvisioningUpdates \

@@ -1,10 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Export options for the TestFlight / App Store build. CI substitutes __TEAM_ID__
-  before handing it to `xcodebuild -exportArchive`. Destination "export" writes
-  the .ipa without uploading, so the workflow uploads with `xcrun altool` and
-  keeps the artifact — a failed upload is then a retry, not a rebuild.
+  Export options for the TestFlight / App Store build. CI substitutes
+  __TEAM_ID__, __BUNDLE_ID__ and __PROFILE_NAME__ before handing it to
+  `xcodebuild -exportArchive`. Destination "export" writes the .ipa without
+  uploading, so the workflow uploads with `xcrun altool` and keeps the artifact
+  — a failed upload is then a retry, not a rebuild.
+
+  Signing style is **manual**, and the profile is named, because automatic
+  export signs from the entitlements it finds in the archive. The archive is
+  built unsigned (this team has no registered devices, so Xcode cannot mint a
+  development profile), which means it carries no entitlements, and automatic
+  export produced a signature with no `aps-environment` at all: build 26
+  installed fine and PushKit never issued it a token, so the phone waited
+  forever for one. A named profile makes the export sign from the profile's
+  entitlements, and that profile grants `aps-environment=production`.
+
+  The profile named below is the one Xcode's automatic signing already creates
+  for this bundle id ("Team Store" profiles are Xcode-managed App Store
+  profiles). If it is ever recreated under another name, set the repository
+  variable IOS_PROFILE_NAME instead of editing this file.
 -->
 <plist version="1.0">
 <dict>
@@ -13,7 +28,12 @@
 	<key>destination</key>
 	<string>export</string>
 	<key>signingStyle</key>
-	<string>automatic</string>
+	<string>manual</string>
+	<key>provisioningProfiles</key>
+	<dict>
+		<key>__BUNDLE_ID__</key>
+		<string>__PROFILE_NAME__</string>
+	</dict>
 	<key>teamID</key>
 	<string>__TEAM_ID__</string>
 	<key>uploadSymbols</key>
