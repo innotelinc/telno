@@ -122,6 +122,26 @@ async function createCertificate(csrPath) {
   };
 }
 
+async function revokeOrphans() {
+  // A certificate whose private key died with its runner is useless, and Apple
+  // will not issue another while it is "current": "You already have a current
+  // iOS Distribution certificate or a pending certificate request." Only the
+  // ones this script names are touched — anything Xcode or a person created is
+  // left alone, and the run still fails loudly if one of those is in the way.
+  const listing = await api(
+    `/v1/certificates?filter[certificateType]=IOS_DISTRIBUTION&limit=50` +
+      `&fields[certificates]=displayName,expirationDate`
+  );
+  const ours = (listing.data || []).filter((c) =>
+    String(c.attributes?.displayName || "").includes(PROFILE_NAME)
+  );
+  for (const record of ours) {
+    await api(`/v1/certificates/${record.id}`, { method: "DELETE" });
+    console.log(`revoked ${record.id} (${record.attributes.displayName})`);
+  }
+  return ours.length;
+}
+
 async function createProfile(bundleResourceId, certificateId) {
   const result = await api("/v1/profiles", {
     method: "POST",
@@ -165,7 +185,22 @@ async function main() {
   ]);
 
   console.log("creating a distribution certificate");
-  const certificate = await createCertificate(csrPath);
+  let certificate;
+  try {
+    certificate = await createCertificate(csrPath);
+  } catch (error) {
+    if (!/already have a current/i.test(String(error.message))) throw error;
+    console.log("a current certificate is in the way; clearing the ones this script made");
+    const revoked = await revokeOrphans();
+    if (revoked === 0) {
+      throw new Error(
+        "Apple will not issue a distribution certificate because one already exists, " +
+          "and it is not one this script created (so its key is somewhere else). " +
+          "Revoke it in the developer portal, or store it as IOS_DIST_P12."
+      );
+    }
+    certificate = await createCertificate(csrPath);
+  }
   writeFileSync(certPath, certificate.content);
 
   // randomBytes, not readFileSync("/dev/urandom"): that device has no EOF, so
