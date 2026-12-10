@@ -1,0 +1,95 @@
+# iOS signing — create the distribution certificate and App Store profile the
+# build needs, once, and publish them as an artifact to store as secrets.
+#
+# The archive is built unsigned because this team has no registered devices, so
+# Xcode cannot mint a development profile; the export then has to sign, and
+# automatic export signed from the empty archive and dropped `aps-environment`,
+# which left build 26 unable to receive a call. Manual export needs a
+# certificate with its private key and a profile naming it, neither of which can
+# be downloaded from Apple. This creates both from the App Store Connect key CI
+# already holds.
+#
+# It holds a private key, so it only runs when somebody dispatches it, and the
+# artifact expires after three days:
+#
+#   gh workflow run iOS-signing -f profile_name='Telno SCIF App Store CI'
+#   gh run download <id> -n ios-signing-material -D signing
+#   gh secret set IOS_DIST_P12          < <(base64 -i signing/dist.p12)
+#   gh secret set IOS_DIST_P12_PASSWORD < signing/dist.p12.password
+#   gh secret set IOS_PROFILE           < <(base64 -i signing/profile.mobileprovision)
+#   gh variable set IOS_PROFILE_NAME    < signing/profile.name
+#
+# Re-run only when the certificate expires (one year) or is revoked.
+
+name: iOS signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile_name:
+        description: Name for the App Store profile
+        type: string
+        default: 'Telno SCIF App Store CI'
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    name: Create the certificate and profile
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APP_BUNDLE_ID: ${{ vars.APP_BUNDLE_ID || 'us.innotel.scif' }}
+      KEY_PATH: ${{ github.workspace }}/.asc/AuthKey.p8
+      OUT_DIR: ${{ github.workspace }}/signing
+      PROFILE_NAME: ${{ inputs.profile_name }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+
+      - name: Write the App Store Connect key
+        env:
+          ASC_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$KEY_PATH")"
+          printf '%s' "$ASC_KEY" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+
+      - name: Create the signing material
+        working-directory: apps/platform/native
+        run: node scripts/ios-signing.mjs
+
+      - name: Summary
+        run: |
+          set -euo pipefail
+          {
+            echo "### Signing material created"
+            echo
+            echo "Profile: \`$(cat "$OUT_DIR/profile.name")\`"
+            echo
+            echo "Store the artifact as secrets:"
+            echo '```'
+            echo 'BASE=$(base64 -i signing/dist.p12) && gh secret set IOS_DIST_P12 -b "$BASE"'
+            echo 'gh secret set IOS_DIST_P12_PASSWORD < signing/dist.p12.password'
+            echo 'BASE=$(base64 -i signing/profile.mobileprovision) && gh secret set IOS_PROFILE -b "$BASE"'
+            echo 'gh variable set IOS_PROFILE_NAME < signing/profile.name'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the signing material
+        uses: actions/upload-artifact@v5
+        with:
+          name: ios-signing-material
+          path: signing/
+          if-no-files-found: error
+          retention-days: 3

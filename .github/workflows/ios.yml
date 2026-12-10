@@ -283,6 +283,25 @@ jobs:
           echo "=== signing identities available to this run:"
           security find-identity -v -p codesigning "$KEYCHAIN"
 
+      # The profile is not something the export can fetch by name unless it is
+      # installed here, and without it manual export fails with "No 'iOS App
+      # Store' profiles ... are installed". It is the profile created by the
+      # iOS-signing workflow, stored base64 in IOS_PROFILE.
+      - name: Install the App Store profile
+        if: ${{ !inputs.prepare_only }}
+        env:
+          IOS_PROFILE: ${{ secrets.IOS_PROFILE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$IOS_PROFILE" ]; then
+            echo "::error::IOS_PROFILE is not set. Run the iOS-signing workflow once and store its artifact as secrets — see apps/platform/native/README.md"
+            exit 1
+          fi
+          DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$DIR"
+          printf '%s' "$IOS_PROFILE" | base64 -D > "$DIR/$(uuidgen).mobileprovision"
+          ls -l "$DIR"
+
       - name: Write the App Store Connect key
         if: ${{ !inputs.prepare_only }}
         env:
@@ -301,6 +320,7 @@ jobs:
         working-directory: apps/platform/native
         env:
           SIGNING_STYLE: ${{ steps.signing.outputs.style }}
+          PROFILE_NAME: ${{ vars.IOS_PROFILE_NAME || 'Telno SCIF App Store CI' }}
         run: |
           set -euo pipefail
           echo "signing path: $SIGNING_STYLE"
@@ -308,7 +328,16 @@ jobs:
             # The certificate is in the keychain this run imported, so the archive
             # carries a distribution signature now and the export re-signs with the
             # same identity: no certificate has to be created for the build.
-            SIGNING_ARGS=("CODE_SIGN_STYLE=Automatic" "CODE_SIGN_IDENTITY=Apple Distribution")
+            # Manual, with the profile named: automatic signing decides the
+            # signing type itself and treats a chosen distribution identity as a
+            # conflict. Naming the profile is also what makes the archive carry
+            # `aps-environment`, which is the difference between an app that can
+            # be rung and one that waits for a token forever.
+            SIGNING_ARGS=(
+              "CODE_SIGN_STYLE=Manual"
+              "CODE_SIGN_IDENTITY=Apple Distribution"
+              "PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME"
+            )
           else
             # Without a certificate secret the archive is unsigned: under
             # automatic signing Xcode archives with the *development* identity,
@@ -332,7 +361,7 @@ jobs:
           # named profile is what makes the export sign from the profile's
           # entitlements (including aps-environment) rather than from the empty
           # archive. Override with the variable if Apple recreates it by name.
-          IOS_PROFILE_NAME: "${{ vars.IOS_PROFILE_NAME || 'iOS Team Store Provisioning Profile: us.innotel.scif' }}"
+          IOS_PROFILE_NAME: "${{ vars.IOS_PROFILE_NAME || 'Telno SCIF App Store CI' }}"
         run: |
           set -euo pipefail
           sed -e "s/__TEAM_ID__/${TEAM_ID}/" \
