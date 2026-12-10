@@ -110,7 +110,9 @@ async function createCertificate(csrPath) {
     body: JSON.stringify({
       data: {
         type: "certificates",
-        attributes: { certificateType: "DISTRIBUTION_MANAGED", csrContent: csr },
+        // `IOS_DISTRIBUTION` is what this API still calls an Apple Distribution
+        // certificate; `DISTRIBUTION_MANAGED` is rejected as not a valid type.
+        attributes: { certificateType: "IOS_DISTRIBUTION", csrContent: csr },
       },
     }),
   });
