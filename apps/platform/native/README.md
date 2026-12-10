@@ -116,23 +116,45 @@ ones:
 | `APP_STORE_CONNECT_ISSUER_ID` | the issuer UUID on the same page |
 | `APP_STORE_CONNECT_KEY` | the `.p8` file's contents, downloaded once when the key is created |
 | `APPLE_TEAM_ID` | Membership details, a 10-character id |
-| `IOS_DIST_P12` *(optional)* | the Apple Distribution `.p12`, base64-encoded |
-| `IOS_DIST_P12_PASSWORD` *(optional)* | that `.p12`'s password |
+| `IOS_DIST_P12` | the Apple Distribution `.p12`, base64-encoded |
+| `IOS_DIST_P12_PASSWORD` | that `.p12`'s password |
+| `IOS_PROFILE` | the App Store `.mobileprovision`, base64-encoded |
 
-A variable `APP_BUNDLE_ID` overrides `us.innotel.scif`. The key needs **App
-Manager** rights: the export asks App Store Connect for the certificate and
-profile the runner does not have, rather than carrying a `.p12`.
-The app record for the bundle id has to exist before the first upload, and
-the build number is the workflow run number, so TestFlight never sees the same
-build twice.
+A variable `APP_BUNDLE_ID` overrides `us.innotel.scif`, and `IOS_PROFILE_NAME`
+names the profile (default `Telno SCIF App Store CI`). The app record for the
+bundle id has to exist before the first upload, and the build number is the
+workflow run number, so TestFlight never sees the same build twice.
 
-Signing takes one of two paths, and the run states which: with `IOS_DIST_P12`
-and `IOS_DIST_P12_PASSWORD` set it imports that certificate and signs the
-archive for distribution (`signing path: imported`); without them the archive is
-built unsigned and the export creates the identity from the App Store Connect
-key (`signing path: automatic`). The first avoids minting a certificate per run,
-which is what fills a team's ten-certificate cap; the second is why a run works
-with only the four secrets above.
+**Signing material is not optional.** The archive is built unsigned (this team
+has no registered devices, so Xcode cannot mint a development profile), and the
+export is what signs — so it is given the certificate and the profile by name
+and signs from the profile's entitlements. Automatic export signed from the
+entitlements it found in the *archive*, which were none, and build 26 shipped
+without `aps-environment`: PushKit never issued the phone a token and the
+console waited for one forever. Ad hoc is not a way out either — Xcode answers
+"Ad Hoc code signing is not allowed with SDK 'iOS 26.5'".
+
+The material is minted once by the **iOS signing** workflow
+(`scripts/ios-signing.mjs`, App Store Connect API), which publishes it as an
+artifact for these secrets:
+
+```bash
+gh workflow run "iOS signing" -f profile_name='Telno SCIF App Store CI'
+gh run download <id> -n ios-signing-material -D signing
+gh secret set IOS_DIST_P12          -b "$(base64 -w0 signing/dist.p12)"
+gh secret set IOS_DIST_P12_PASSWORD -b "$(cat signing/dist.p12.password)"
+gh secret set IOS_PROFILE           -b "$(base64 -w0 signing/profile.mobileprovision)"
+gh variable set IOS_PROFILE_NAME    -b "$(cat signing/profile.name)"
+```
+
+Re-run it when the certificate expires (a year) or is revoked. Apple allows one
+current distribution certificate per team, so a run that dies after issuing one
+revokes it itself — otherwise the next attempt is refused with "You already have
+a current iOS Distribution certificate".
+
+`ios-entitlements.py check` reads
+`aps-environment` back out of the exported `.ipa` and fails the build without
+it, which is the guard that would have caught build 26.
 
 Run it from **Actions → iOS → Run workflow**, or push a tag `ios-v1.0.0`. It does
 not run on every commit on purpose: without the secrets it can only fail.
