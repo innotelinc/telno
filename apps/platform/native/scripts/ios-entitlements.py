@@ -49,6 +49,8 @@ def production(out_path: str) -> int:
     Store Connect, whose profile grants `production`, and signing the archive
     with anything else is the mismatch APNs rejects.
     """
+    parent = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(parent, exist_ok=True)
     with open(out_path, "wb") as handle:
         plistlib.dump({"aps-environment": "production"}, handle)
     print(f"wrote {out_path}: aps-environment=production")
