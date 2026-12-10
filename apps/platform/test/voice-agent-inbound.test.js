@@ -1,0 +1,83 @@
+/**
+ * A voice agent that owns a number has to be reachable on it.
+ *
+ * A persona bought or generated with a DID usually has no extension behind it:
+ * the agent is the line. The registry used to be built from DIDs an extension
+ * owns, so the carrier's INVITE arrived at `registry,<did>,1` with nothing to
+ * run and the call failed in under a second — measured 2026-12-10 on
+ * +14138808180, where the active Reception agent never got the call. The
+ * agent's DID must enter Dograh's Stasis app instead, while a number that
+ * still has a line keeps ringing it and recording per policy.
+ *
+ *   npm test
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+process.env.NODE_ENV = 'test';
+process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'telno-voice-agent-inbound-'));
+process.env.SESSION_SECRET = 'test-only-session-secret';
+process.env.DOGRAH_STASIS_APP = 'dograh_test';
+
+const { db_, newId } = await import('../src/db/index.js');
+const { generateConfigs } = await import('../src/telephony/provision.js');
+
+// The agent-only number: active persona, no extension.
+const agentNumber = newId('num_');
+db_.run('INSERT INTO numbers (id, e164, status) VALUES (?, ?, ?)', [agentNumber, '+14138808180', 'active']);
+db_.run(
+  'INSERT INTO voice_agents (id, name, number_id, status, record_inbound) VALUES (?, ?, ?, ?, 1)',
+  [newId('vag_'), 'Reception', agentNumber, 'active']
+);
+
+// A number that still has a line: the agent's recording policy applies, but
+// the desk ring is still what answers it.
+const lineNumber = newId('num_');
+db_.run('INSERT INTO numbers (id, e164, status) VALUES (?, ?, ?)', [lineNumber, '+14132951200', 'active']);
+db_.run(
+  'INSERT INTO extensions (id, extension, display_name, number_id, enabled, voicemail) VALUES (?, ?, ?, ?, 1, 1)',
+  [newId('ext_'), '101', 'Reception desk', lineNumber]
+);
+db_.run(
+  'INSERT INTO voice_agents (id, name, number_id, status, record_inbound) VALUES (?, ?, ?, ?, 1)',
+  [newId('vag_'), 'Desk recorder', lineNumber, 'active']
+);
+
+db_.run(
+  'INSERT INTO trunks (id, name, provider, host, username, secret, enabled) VALUES (?, ?, ?, ?, ?, ?, 1)',
+  [newId('trk_'), 'voipms', 'voipms', 'newyork1.voip.ms', 'account', 'test-secret']
+);
+
+const dialplan = () => generateConfigs()['extensions.conf'];
+
+/** One extension's block inside [registry]. */
+function didBlock(digits) {
+  const lines = dialplan().split('\n');
+  const start = lines.indexOf('[registry]');
+  assert.ok(start >= 0, '[registry] exists');
+  const body = [];
+  for (let i = start + 1; i < lines.length && !lines[i].startsWith('['); i += 1) body.push(lines[i]);
+  const block = body.join('\n').split(`exten => ${digits},1,`)[1];
+  assert.ok(block, `[registry] has a route for ${digits}`);
+  return block.split('exten =>')[0];
+}
+
+test('an agent-only DID enters the Stasis app instead of failing as an invalid extension', () => {
+  const block = didBlock('14138808180');
+  assert.ok(block.includes('NoOp(Voice agent Reception'), block);
+  assert.ok(block.includes('Stasis(dograh_test)'), block);
+  assert.ok(!block.includes('Goto(internal'), 'the agent, not a desk ring, answers');
+});
+
+test('a number that still has a line rings it rather than the agent', () => {
+  const block = didBlock('14132951200');
+  assert.ok(block.includes('Goto(internal,101'), block);
+  assert.ok(!block.includes('Stasis('), 'an agent attached to a line does not take the call over');
+});
+
+test('the short national form reaches the same entry', () => {
+  assert.ok(dialplan().includes('exten => 4138808180,1,Goto(14138808180,1)'));
+});

@@ -130,6 +130,22 @@ export function generateConfigs(options = {}) {
       WHERE a.status = 'active'`
   );
   const agentByNumber = new Map(interviewAgents.map((row) => [row.number_id, row]));
+  // An active voice agent answers its number the same way. A persona attached
+  // to a DID often has no extension behind it — the agent is the line — and
+  // `dids` above only carries numbers an extension owns. Left out of the
+  // registry, the carrier's INVITE matches no extension and the call is a
+  // zero-second failure before Dograh is ever asked (measured 2026-12-10 on
+  // +14138808180). A number that still has a line keeps its ring and its
+  // recording policy; only an agent-only number is handed to Stasis.
+  const voiceAgents = db_.all(
+    `SELECT a.name, a.number_id, n.e164
+       FROM voice_agents a
+       JOIN numbers n ON n.id = a.number_id
+      WHERE a.status = 'active'
+        AND n.id NOT IN (SELECT number_id FROM extensions WHERE number_id IS NOT NULL)
+        AND n.id NOT IN (SELECT number_id FROM extension_numbers)
+        AND n.id NOT IN (SELECT number_id FROM interview_agents WHERE status = 'active' AND number_id IS NOT NULL)`
+  );
   const routedDids = dids
     .filter((did) => !agentByNumber.has(did.number_id))
     .concat(
@@ -140,6 +156,16 @@ export function generateConfigs(options = {}) {
         extension: '',
         display_name: row.name,
         agent: row,
+        agentLabel: 'Interview agent',
+      })),
+      voiceAgents.map((row) => ({
+        number_id: row.number_id,
+        e164: row.e164,
+        fax_mode: 'voice',
+        extension: '',
+        display_name: row.name,
+        agent: row,
+        agentLabel: 'Voice agent',
       }))
     );
   // A line with a registered phone is a line worth parking a call for: there is
@@ -1046,9 +1072,10 @@ function dialplan(
       // phone that no longer owns the line.
       if (did.agent) {
         const stasis = safe(did.agent.dograh_stasis_app || dograh.stasisApp, '');
+        const label = did.agentLabel || 'Interview agent';
         out.push(
-          `;[interview] ${plain(did.agent.name)} <- ${plain(did.e164)}`,
-          `exten => ${digits},1,NoOp(Interview agent ${plain(did.agent.name)} <- ${plain(did.e164)})`,
+          `;[agent] ${plain(did.agent.name)} <- ${plain(did.e164)}`,
+          `exten => ${digits},1,NoOp(${label} ${plain(did.agent.name)} <- ${plain(did.e164)})`,
           ` same => n,Set(__TELNO_DID=${plain(did.e164)})`,
           ` same => n,Set(__TELNO_CALL=\${PJSIP_HEADER(read,call-id)})`,
           stasis ? ` same => n,Stasis(${stasis})` : ' same => n,Playback(ss-noservice)',
