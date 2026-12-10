@@ -155,10 +155,12 @@ async function main() {
   const csrPath = join(OUT_DIR, "dist.csr");
   const certPath = join(OUT_DIR, "dist.pem");
 
-  console.log("generating a P-256 key and CSR");
-  openssl(["ecparam", "-genkey", "-name", "prime256v1", "-noout", "-out", keyPath]);
+  // RSA 2048, not P-256: the certificates endpoint answers a P-256 CSR with
+  // "CSR algorithm/size incorrect. Expected: RSA(2048)".
+  console.log("generating an RSA-2048 key and CSR");
+  openssl(["genrsa", "-out", keyPath, "2048"]);
   openssl([
-    "req", "-new", "-key", keyPath, "-subj",
+    "req", "-new", "-sha256", "-key", keyPath, "-subj",
     `/CN=${PROFILE_NAME}/O=Innotel/C=US`, "-out", csrPath,
   ]);
 
