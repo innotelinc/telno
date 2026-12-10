@@ -9,16 +9,29 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { archiveCdr } from '../src/telephony/cdr-archive.js';
 
-test('a CDR is kept verbatim in a file per UTC day', () => {
+function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), 'telno-cdr-'));
   const previous = process.env.TELNO_CDR_ARCHIVE_DIR;
+  const previousDays = process.env.TELNO_CDR_ARCHIVE_DAYS;
   process.env.TELNO_CDR_ARCHIVE_DIR = dir;
   try {
+    run(dir);
+  } finally {
+    if (previous === undefined) delete process.env.TELNO_CDR_ARCHIVE_DIR;
+    else process.env.TELNO_CDR_ARCHIVE_DIR = previous;
+    if (previousDays === undefined) delete process.env.TELNO_CDR_ARCHIVE_DAYS;
+    else process.env.TELNO_CDR_ARCHIVE_DAYS = previousDays;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('a CDR is kept verbatim in a file per UTC day', () => {
+  withDir((dir) => {
     const inbound = {
       Event: 'Cdr',
       UniqueID: '1796000000.1',
@@ -38,9 +51,28 @@ test('a CDR is kept verbatim in a file per UTC day', () => {
     assert.equal(lines.length, 2);
     assert.deepEqual(JSON.parse(lines[0]), { received_at: '2026-12-10T03:59:59.000Z', event: inbound });
     assert.equal(JSON.parse(lines[1]).event.Channel, ring.Channel);
-  } finally {
-    if (previous === undefined) delete process.env.TELNO_CDR_ARCHIVE_DIR;
-    else process.env.TELNO_CDR_ARCHIVE_DIR = previous;
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
+});
+
+test('journals past the retention window are pruned, newer files and strays kept', () => {
+  withDir((dir) => {
+    process.env.TELNO_CDR_ARCHIVE_DAYS = '2';
+    writeFileSync(join(dir, 'cdr-2024-01-01.jsonl'), 'expired\n');
+    writeFileSync(join(dir, 'cdr-2026-12-09.jsonl'), 'inside\n');
+    writeFileSync(join(dir, 'notes.txt'), 'not a journal\n');
+    archiveCdr({ Event: 'Cdr', UniqueID: '1796000000.3' }, new Date('2026-12-10T12:00:00.000Z'));
+    assert.equal(existsSync(join(dir, 'cdr-2024-01-01.jsonl')), false);
+    assert.equal(existsSync(join(dir, 'cdr-2026-12-09.jsonl')), true);
+    assert.equal(existsSync(join(dir, 'notes.txt')), true);
+    assert.ok(readFileSync(join(dir, 'cdr-2026-12-10.jsonl'), 'utf8').includes('1796000000.3'));
+  });
+});
+
+test('a retention of zero keeps every journal', () => {
+  withDir((dir) => {
+    process.env.TELNO_CDR_ARCHIVE_DAYS = '0';
+    writeFileSync(join(dir, 'cdr-2024-01-01.jsonl'), 'keep\n');
+    archiveCdr({ Event: 'Cdr', UniqueID: '1796000000.4' }, new Date('2026-12-10T12:00:00.000Z'));
+    assert.equal(existsSync(join(dir, 'cdr-2024-01-01.jsonl')), true);
+  });
 });
