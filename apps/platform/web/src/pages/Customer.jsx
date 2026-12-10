@@ -635,7 +635,7 @@ export default function Customer() {
                 <div className="stack">
                   <div className="row" style={{ gap: 8, alignItems: 'baseline' }}>
                     <strong style={{ fontSize: 22 }}>{data?.plan?.name || 'No plan'}</strong>
-                    {data?.plan ? <span className="tiny dim">/{data.plan.interval}</span> : null}
+                    {data?.plan && !data.plan.internal ? <span className="tiny dim">/{data.plan.interval}</span> : null}
                   </div>
                   <div className="tiny dim">
                     {/* A comped plan has no period to be paid through; saying so
