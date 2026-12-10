@@ -25,6 +25,9 @@ export default function VoicePanel({ extension, onTicket }) {
   // that can ring are two different facts, and this is the second one.
   const [link, setLink] = useState(null);
   const [error, setError] = useState('');
+  // Switching the requirement off is gated by the check itself, so the switch
+  // opens a confirmation panel instead of posting "off" straight away.
+  const [pendingOff, setPendingOff] = useState(false);
   const stopSpeech = useRef(null);
 
   const load = useCallback(async () => {
@@ -49,6 +52,7 @@ export default function VoicePanel({ extension, onTicket }) {
     setSamples([]);
     setResult(null);
     setHeard('');
+    setPendingOff(false);
     load();
   }, [load]);
 
@@ -169,6 +173,44 @@ export default function VoicePanel({ extension, onTicket }) {
     } catch (err) {
       setError(err.message);
       await load();
+    } finally {
+      setBusy('');
+    }
+  };
+
+  /**
+   * Turn the requirement off only after a passed check.
+   *
+   * The recording is verified here, and the single-use ticket that a pass
+   * issues is what the platform accepts as permission to disable the gate. A
+   * failed check changes nothing: the line stays gated.
+   */
+  const switchOff = async () => {
+    setBusy('disable');
+    setError('');
+    setResult(null);
+    try {
+      const wav = await record();
+      const check = await api.post('/voice/verify', { extension, audio: wav.base64, heard });
+      if (!check.ok) {
+        setResult({
+          ok: false,
+          score: check.score,
+          message: `That did not match: ${check.score}, needs ${check.threshold}. The requirement stays on. ${check.phraseMatch === false ? 'The phrase was different too.' : ''}`,
+        });
+        toast.error('Check failed', 'The line still requires a voice check.');
+        return;
+      }
+      const data = await api.post('/voice/require', {
+        extension,
+        enabled: false,
+        voiceTicket: check.ticket,
+      });
+      setStatus((current) => ({ ...current, gate: data.gate }));
+      setPendingOff(false);
+      toast.success('Requirement removed', 'The line will connect without a voice check.');
+    } catch (err) {
+      setError(err.message);
     } finally {
       setBusy('');
     }
@@ -298,17 +340,47 @@ export default function VoicePanel({ extension, onTicket }) {
 
             <Switch
               checked={!!status.gate?.required}
-              onChange={requireCheck}
+              onChange={(value) => (value ? requireCheck(true) : setPendingOff(true))}
               label="Require this check before the line connects"
-              disabled={!enrolled || busy === 'require' || !status.available}
+              disabled={!enrolled || busy === 'require' || busy === 'disable' || pendingOff || !status.available}
             />
-            <p className="tiny dim" style={{ margin: 0 }}>
-              {status.gate?.enforced
-                ? 'A softphone session needs a passed check from the last few minutes. The ticket is single use.'
-                : enrolled
-                  ? 'Enrolled. Turn the switch on to make the session wait for a check.'
-                  : 'Enroll first — a line that requires a print it does not have would lock itself out.'}
-            </p>
+            {pendingOff ? (
+              <div className="panel" style={{ padding: 10 }}>
+                <div style={{ fontWeight: 600 }}>Switching this off needs a passed check</div>
+                <p className="tiny dim" style={{ margin: '4px 0 8px' }}>
+                  Record &ldquo;{status.voiceprint?.phrase || phrase}&rdquo; so the platform can match your voice. If it
+                  does not match, the requirement stays on.
+                </p>
+                <div className="row wrap" style={{ gap: 6 }}>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon="mic"
+                    loading={busy === 'disable'}
+                    disabled={busy === 'disable'}
+                    onClick={switchOff}
+                  >
+                    Record and switch off
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy === 'disable'}
+                    onClick={() => setPendingOff(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <p className="tiny dim" style={{ margin: 0 }}>
+                {status.gate?.enforced
+                  ? 'A softphone session needs a passed check from the last few minutes. Turning this off needs a passed check too.'
+                  : enrolled
+                    ? 'Enrolled. Turn the switch on to make the session wait for a check.'
+                    : 'Enroll first — a line that requires a print it does not have would lock itself out.'}
+              </p>
+            )}
 
             {status.recent?.length ? (
               <div className="stack" style={{ gap: 4 }}>

@@ -9,6 +9,7 @@ import {
   enrollVoiceprint,
   issueVoiceTicket,
   recentAttempts,
+  takeVoiceTicket,
   verifyVoiceprint,
   voiceGate,
   voiceprintFor,
@@ -165,6 +166,16 @@ export default async function voiceRoutes(app) {
     const extension = extensionFor(request.body?.extension, account);
     const enabled = v.bool(request.body?.enabled);
     assertCanRequireVoice(extension, enabled);
+    // Switching the requirement off is itself a protected act: the person doing
+    // it passes the check first, and the ticket that pass issues is what this
+    // accepts. Unchecking the switch alone must not get around the check.
+    if (!enabled && voiceGate(extension).enforced) {
+      const proved = takeVoiceTicket(request.body?.voiceTicket, {
+        accountId: extension.account_id || account.id,
+        extension: extension.extension,
+      });
+      if (!proved) throw forbidden('A passed voice check is required to switch this off');
+    }
     db_.run('UPDATE extensions SET voice_auth = ?, updated_at = ? WHERE id = ?', [enabled ? 1 : 0, now(), extension.id]);
     logEvent({
       actor: account.email,
