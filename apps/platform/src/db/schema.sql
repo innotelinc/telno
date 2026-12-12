@@ -948,6 +948,9 @@ CREATE TABLE IF NOT EXISTS plans (
   stripe_product_id TEXT NOT NULL DEFAULT '',
   -- The plan everybody lands on when they have no subscription.
   is_default       INTEGER NOT NULL DEFAULT 0,
+  -- The plan a pricing page leads with. A separate flag from is_default, so a
+  -- featured plan can be prominent without becoming every signup's default.
+  featured         INTEGER NOT NULL DEFAULT 0,
   active           INTEGER NOT NULL DEFAULT 1,
   sort_order       INTEGER NOT NULL DEFAULT 100,
   created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),

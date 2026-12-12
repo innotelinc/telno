@@ -24,6 +24,7 @@
     "caller": "node scripts/scripted-caller.mjs",
     "inspect": "node scripts/cdp-inspect.mjs",
     "check:width": "node scripts/page-width-check.mjs",
+    "mcp:ai-numbers": "node mcp/ai-numbers.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {

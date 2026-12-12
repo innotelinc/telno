@@ -1,4 +1,5 @@
 import { config } from '../config.js';
+import { phoneTextsUrl } from './phone-texts.js';
 
 /**
  * Device profiles.
@@ -250,6 +251,14 @@ function yealinkProfile({ device, extension, token }) {
     // reset away from a handset that silently ignores them.
     'features.text_message.enable = 1',
   ];
+  // The handset's own SMS inbox is local and has no remote delete. The XML
+  // Browser key opens the same texts as the console, with a Delete softkey that
+  // reaches Telno and the carrier. Provisioned only when a token exists: a URL
+  // with no token is a page the phone cannot read.
+  const textsUrl = phoneTextsUrl();
+  if (textsUrl && !/token=$/.test(textsUrl)) {
+    lines.push('features.browser.enable = 1', `browser.url = ${textsUrl}`);
+  }
   if (line) {
     lines.push(
       'account.1.enable = 1',

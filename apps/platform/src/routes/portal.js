@@ -66,6 +66,9 @@ const planBody = (body) => ({
   audience:
     body.audience === undefined ? undefined : v.oneOf(body.audience, ['business', 'residential', 'addon'], 'audience'),
   active: body.active === undefined ? undefined : body.active ? 1 : 0,
+  // Lead the pricing page with this plan. Separate from `is_default`, which
+  // decides what an account with no subscription lands on.
+  featured: body.featured === undefined ? undefined : body.featured ? 1 : 0,
   sortOrder: body.sortOrder === undefined ? undefined : v.integer(body.sortOrder, { name: 'sortOrder', min: 0, max: 10_000 }),
   features: Array.isArray(body.features) ? body.features.map((key) => String(key)) : undefined,
 });

@@ -146,6 +146,10 @@ function migrate(db) {
     // v-mail: the comped staff plan. An internal plan is unlimited and carries
     // every feature, but is never sold, so the commerce queries filter it out.
     ['plans', 'internal', 'INTEGER NOT NULL DEFAULT 0'],
+    // v-feature: the plan a pricing page leads with. Separate from is_default,
+    // which decides where an account with no subscription lands, so a featured
+    // plan can be prominent without becoming everybody's default.
+    ['plans', 'featured', 'INTEGER NOT NULL DEFAULT 0'],
     // v12: a line belongs to somebody. Extensions and numbers carry the account
     // that holds them, so a customer's portal can show their own line — and so
     // the softphone can refuse to mint a session for a line that is not theirs.

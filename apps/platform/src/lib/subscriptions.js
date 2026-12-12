@@ -41,6 +41,7 @@ const STARTER_FEATURES = [
   ['scif', 'SCIF secure calling', 'The secure calling platform: encrypted media, withheld identity and no recording', 'security', 0, 65],
   ['secure-messaging', 'Secure internal messaging', 'Signed, encrypted messaging between staff lines', 'security', 0, 70],
   ['voice-agents', 'Voice agents', 'AI personas that answer and place calls', 'ai', 1, 80],
+  ['ai-numbers', 'AI agent number', 'A number assigned to an AI agent, with texting and MCP tools', 'ai', 0, 85],
   ['ai-grading', 'Campaign grading', 'Every marketing call graded against its goal', 'ai', 1, 90],
   ['campaigns', 'Outbound campaigns', 'Dialing queues, dispositions and reports', 'marketing', 1, 100],
   ['marketing-autopilot', 'Marketing autopilot', 'A voice agent created with every campaign, plus grading and reports', 'marketing', 1, 105],
@@ -54,6 +55,22 @@ const STARTER_FEATURES = [
  * separates the two ladders a customer chooses between.
  */
 const STARTER_PLANS = [
+  {
+    // The number is the product: one DID, wired to an AI agent that answers,
+    // texts and exposes its tools over MCP. Featured on every pricing surface
+    // because an agent with no number cannot do anything.
+    slug: 'ai-numbers',
+    name: 'AI Numbers',
+    audience: 'business',
+    tagline: 'A phone number that belongs to an AI agent.',
+    description:
+      'One number assigned to an AI agent: it answers the calls, replies to texts and gives the agent the tools to read and send messages over MCP. Built for agents that need a line of their own.',
+    price_cents: 3900,
+    interval: 'month',
+    features: ['ai-numbers', 'calling', 'sms', 'voicemail', 'voice-agents'],
+    sort_order: 5,
+    featured: 1,
+  },
   {
     slug: 'starter',
     name: 'Starter',
@@ -238,8 +255,9 @@ export function seedCommerce() {
     const id = newId('pln_');
     db_.run(
       `INSERT INTO plans (id, slug, name, tagline, description, price_cents, currency, interval,
-                          seats, included_minutes, minutes_unlimited, audience, internal, is_default, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, 1, 0, 1, ?, ?, ?, ?)`,
+                          seats, included_minutes, minutes_unlimited, audience, internal, is_default,
+                          featured, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, 1, 0, 1, ?, ?, ?, ?, ?)`,
       [
         id,
         plan.slug,
@@ -251,6 +269,7 @@ export function seedCommerce() {
         plan.audience,
         plan.internal || 0,
         plan.is_default || 0,
+        plan.featured || 0,
         plan.sort_order,
       ]
     );
@@ -381,6 +400,10 @@ export const planView = (row, features = []) => ({
   audience: row.audience || 'business',
   internal: !!row.internal,
   isDefault: !!row.is_default,
+  // The plan a pricing page leads with. Separate from `is_default`, which is
+  // the plan a customer with no subscription lands on: an AI agent number is
+  // prominent without becoming the default for every business signup.
+  featured: !!row.featured,
   active: !!row.active,
   sortOrder: row.sort_order,
   stripePriceId: row.stripe_price_id,
@@ -431,7 +454,8 @@ export function featuresForPlan(planId, { includeInactive = false } = {}) {
 /** Every active plan with its feature list, in display order. */
 export function listPlans({ activeOnly = false, withFeatures = true } = {}) {
   const rows = db_.all(
-    `SELECT * FROM plans ${activeOnly ? 'WHERE active = 1' : ''} ORDER BY sort_order, price_cents`
+    `SELECT * FROM plans ${activeOnly ? 'WHERE active = 1' : ''}
+      ORDER BY featured DESC, sort_order, price_cents`
   );
   return rows.map((row) => planView(row, withFeatures ? featuresForPlan(row.id) : []));
 }
@@ -453,6 +477,7 @@ export function savePlan(payload, { id = '' } = {}) {
     minutes_unlimited: payload.minutesUnlimited,
     audience: payload.audience,
     active: payload.active,
+    featured: payload.featured === undefined ? undefined : payload.featured ? 1 : 0,
     sort_order: payload.sortOrder,
   };
 
@@ -470,6 +495,7 @@ export function savePlan(payload, { id = '' } = {}) {
       minutes_unlimited: 'minutes_unlimited',
       audience: 'audience',
       active: 'active',
+      featured: 'featured',
       sort_order: 'sort_order',
     };
     const sets = [];
@@ -491,8 +517,8 @@ export function savePlan(payload, { id = '' } = {}) {
   const newPlanId = newId('pln_');
   db_.run(
     `INSERT INTO plans (id, slug, name, tagline, description, price_cents, currency, interval, seats,
-                        included_minutes, minutes_unlimited, audience, active, sort_order)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        included_minutes, minutes_unlimited, audience, active, featured, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       newPlanId,
       fields.slug || `plan-${newPlanId.slice(-6)}`,
@@ -508,6 +534,7 @@ export function savePlan(payload, { id = '' } = {}) {
       fields.minutes_unlimited ?? 1,
       fields.audience || 'business',
       fields.active ?? 1,
+      fields.featured ?? 0,
       fields.sort_order ?? 100,
     ]
   );
@@ -615,7 +642,7 @@ function magnatePlanBody(plan) {
     priceYearlyCents: yearly ? price : 0,
     // Magnate prints these beside the price; a feature key would read as jargon.
     features: featuresForPlan(plan.id).map((feature) => feature.description || feature.label).slice(0, 12),
-    highlighted: !!plan.is_default,
+    highlighted: !!(plan.is_default || plan.featured),
     addon: (plan.audience || 'business') === 'addon',
     active: !!plan.active,
     sortOrder: Number(plan.sort_order) || 0,

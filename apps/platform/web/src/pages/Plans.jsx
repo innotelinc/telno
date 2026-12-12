@@ -43,6 +43,7 @@ const BLANK_PLAN = {
   minutesUnlimited: true,
   includedMinutes: 0,
   active: true,
+  featured: false,
   sortOrder: 100,
   features: [],
 };
@@ -89,6 +90,7 @@ export default function Plans() {
             minutesUnlimited: plan.minutesUnlimited !== false,
             includedMinutes: plan.includedMinutes,
             active: plan.active,
+            featured: !!plan.featured,
             sortOrder: plan.sortOrder,
             features: plan.features.map((feature) => feature.key),
           }
@@ -111,6 +113,7 @@ export default function Plans() {
         minutesUnlimited: planForm.minutesUnlimited,
         includedMinutes: planForm.minutesUnlimited ? 0 : Number(planForm.includedMinutes),
         active: planForm.active,
+        featured: planForm.featured,
         sortOrder: Number(planForm.sortOrder),
         features: planForm.features,
       };
@@ -312,6 +315,7 @@ export default function Plans() {
                   <strong style={{ fontSize: 24 }}>{money(plan.priceCents, plan.currency)}</strong>
                   <span className="tiny dim">/{plan.interval}</span>
                   {plan.isDefault ? <Badge tone="neutral">Default</Badge> : null}
+                  {plan.featured ? <Badge tone="accent">Featured</Badge> : null}
                 </div>
                 <div className="row wrap" style={{ gap: 6 }}>
                   <Badge tone={plan.audience === 'residential' ? 'neutral' : 'accent'}>
@@ -603,7 +607,14 @@ export default function Plans() {
                 onChange={(event) => setPlanForm({ ...planForm, sortOrder: event.target.value })}
               />
             </div>
-            <Switch checked={planForm.active} onChange={(value) => setPlanForm({ ...planForm, active: value })} label="On sale" />
+            <div className="row wrap" style={{ gap: 18 }}>
+              <Switch checked={planForm.active} onChange={(value) => setPlanForm({ ...planForm, active: value })} label="On sale" />
+              <Switch
+                checked={planForm.featured}
+                onChange={(value) => setPlanForm({ ...planForm, featured: value })}
+                label="Featured on pricing pages"
+              />
+            </div>
             <div className="stack" style={{ gap: 6 }}>
               <span className="tiny dim">Included features</span>
               <div className="row wrap" style={{ gap: 12 }}>

@@ -14,6 +14,7 @@ import heartbeatRoutes from './heartbeat.js';
 import systemRoutes from './system.js';
 import payRoutes from './pay.js';
 import smsRoutes from './sms.js';
+import phoneTextsRoutes from './phone-texts.js';
 import marketingRoutes from './marketing.js';
 import portalRoutes from './portal.js';
 import meRoutes from './me.js';
@@ -54,6 +55,9 @@ export async function registerRoutes(app) {
   // Inbound texts: the carrier's callback, gated by a token rather than a
   // session, and what the console reports about the switch's own SMS path.
   await app.register(smsRoutes);
+  // The handset's XML Browser: the same texts as the console, with a Delete
+  // softkey, gated by a token the phone carries in its provisioning profile.
+  await app.register(phoneTextsRoutes);
   // Outbound campaigns over the voice agents, with a graded report.
   await app.register(marketingRoutes);
   // The public pricing page, subscriptions and the plan/feature admin.

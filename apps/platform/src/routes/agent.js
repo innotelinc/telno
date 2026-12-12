@@ -2,9 +2,12 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { db_, newId, now } from '../db/index.js';
 import { config } from '../config.js';
 import { formatNumber, normalizeNumber } from '../lib/e164.js';
-import { HttpError, badRequest } from '../lib/errors.js';
+import { HttpError, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
 import { sendAgentMail } from '../lib/agent-mail.js';
+import { sendSms } from '../lib/channels.js';
+import { deleteMessage } from '../lib/sms.js';
+import { isOptedOut } from '../lib/sms-optout.js';
 import * as v from '../lib/validate.js';
 
 /**
@@ -16,6 +19,9 @@ import * as v from '../lib/validate.js';
  * than anonymous: the Dograh tool holds `X-Telno-Agent-Key`, the platform holds
  * AGENT_TOOL_KEY, and an unset key disables the surface instead of opening it.
  * Everything else public here (directory search, plans) only reads.
+ *
+ * The AI Numbers tools are on the same key surface: the number assigned to an
+ * AI agent is read, texted and cleaned up by the agent itself.
  */
 
 const KEY_HEADER = 'x-telno-agent-key';
@@ -39,6 +45,31 @@ const requireAgent = async (request) => {
 };
 
 const agentConfig = { preHandler: requireAgent, config: { rateLimit: { max: 60, timeWindow: '1 hour' } } };
+// A number assigned to an AI agent is read and written far more often than the
+// call tools take a message: one agent may poll its inbox every minute.
+const aiNumberConfig = { preHandler: requireAgent, config: { rateLimit: { max: 600, timeWindow: '1 minute' } } };
+
+/**
+ * The number an AI agent answers, by id or E.164.
+ *
+ * The AI Numbers product is exactly this join: a number with an active voice
+ * agent attached. A number with no agent is somebody's desk line and is not
+ * exposed through the agent surface.
+ */
+function aiNumber(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  const parsed = normalizeNumber(raw);
+  const row = parsed.ok
+    ? db_.get('SELECT * FROM numbers WHERE e164 = ?', [parsed.e164])
+    : db_.get('SELECT * FROM numbers WHERE id = ?', [raw]);
+  if (!row) return null;
+  const agent = db_.get(
+    "SELECT id, name, status FROM voice_agents WHERE number_id = ? AND status = 'active' ORDER BY name LIMIT 1",
+    [row.id]
+  );
+  return agent ? { number: row, agent } : null;
+}
 
 const notifyEmail = () => String(config.agent.notifyEmail || config.notify.from || '');
 
@@ -327,6 +358,129 @@ export async function agentAdminRoutes(app) {
 }
 
 export default async function agentRoutes(app) {
+  /**
+   * The numbers this install has assigned to AI agents.
+   *
+   * This is the read side of the AI Numbers subscription: an agent asks which
+   * line is its own before it texts or checks its inbox, and gets the number,
+   * the agent persona and the message count in one answer.
+   */
+  app.get('/ai-numbers', aiNumberConfig, async () => {
+    const rows = db_.all(
+      `SELECT n.id, n.e164, n.region, n.carrier, a.id AS agent_id, a.name AS agent_name,
+              (SELECT COUNT(*) FROM messages m WHERE m.number_id = n.id) AS messages
+         FROM voice_agents a
+         JOIN numbers n ON n.id = a.number_id
+        WHERE a.status = 'active'
+        ORDER BY a.name`
+    );
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        e164: row.e164,
+        region: row.region || '',
+        carrier: row.carrier || '',
+        agent: { id: row.agent_id, name: row.agent_name },
+        messages: row.messages || 0,
+      })),
+    };
+  });
+
+  /** The texts on an AI agent's number, newest first. */
+  app.get('/ai-numbers/:id/messages', aiNumberConfig, async (request) => {
+    const found = aiNumber(request.params.id);
+    if (!found) throw notFound('No active AI agent answers that number');
+    const limit = v.integer(request.query?.limit, { name: 'limit', min: 1, max: 200, required: false, fallback: 50 });
+    const items = db_
+      .all('SELECT * FROM messages WHERE number_id = ? ORDER BY sent_at DESC LIMIT ?', [found.number.id, limit])
+      .map((row) => ({
+        id: row.id,
+        channel: row.channel,
+        direction: row.direction,
+        from: row.from_e164,
+        to: row.to_e164,
+        body: row.body,
+        status: row.status,
+        sentAt: row.sent_at,
+        providerId: row.provider_id || '',
+      }));
+    return {
+      number: { id: found.number.id, e164: found.number.e164 },
+      agent: { id: found.agent.id, name: found.agent.name },
+      items,
+    };
+  });
+
+  /**
+   * Send a text from the AI agent's number.
+   *
+   * The STOP list is consulted before the row is written: a queued text the
+   * carrier will deliver cannot be taken back, so refusing here is the only
+   * thing that makes an opt-out real for an agent too.
+   */
+  app.post('/ai-numbers/:id/messages', aiNumberConfig, async (request, reply) => {
+    const found = aiNumber(request.params.id);
+    if (!found) throw notFound('No active AI agent answers that number');
+    const body = request.body || {};
+    const parsed = normalizeNumber(v.str(body.to, { name: 'to', max: 40 }));
+    if (!parsed.ok) throw badRequest(`to is not a valid number (${parsed.reason})`);
+    if (isOptedOut(parsed.e164)) {
+      throw conflict(`${parsed.e164} asked to stop receiving texts; clear the opt-out in Messages first`);
+    }
+    const text = v.str(body.body, { name: 'body', min: 1, max: 1600 });
+    const id = newId('msg_');
+    db_.run(
+      `INSERT INTO messages (id, channel, direction, number_id, from_e164, to_e164, body, status)
+       VALUES (?, 'sms', 'outbound', ?, ?, ?, ?, 'queued')`,
+      [id, found.number.id, found.number.e164, parsed.e164, text]
+    );
+    const sent = await sendSms({ to: parsed.e164, body: text, from: found.number.e164 });
+    db_.run('UPDATE messages SET status = ?, provider_id = ? WHERE id = ?', [
+      sent.delivered ? 'sent' : 'failed',
+      sent.id || null,
+      id,
+    ]);
+    logEvent({
+      actor: `ai-agent:${found.agent.name}`,
+      action: sent.delivered ? 'message.sent' : 'message.failed',
+      subject: parsed.e164,
+      detail: `sms from ${found.number.e164}${sent.provider ? ` via ${sent.provider}` : ''}${sent.delivered ? '' : `: ${sent.error}`}`,
+      ip: request.ip,
+    });
+    if (!sent.delivered) {
+      throw new HttpError(502, 'sms_not_sent', sent.error || 'The carrier did not accept the text', { id });
+    }
+    reply.status(201);
+    return {
+      message: {
+        id,
+        channel: 'sms',
+        direction: 'outbound',
+        from: found.number.e164,
+        to: parsed.e164,
+        body: text,
+        status: 'sent',
+      },
+      provider: sent.provider || '',
+    };
+  });
+
+  /**
+   * Delete a text from the console and the carrier.
+   *
+   * The reply names the handset extensions that keep their own copy: a Yealink
+   * offers no remote delete, and claiming otherwise would be a lie an operator
+   * only discovers on the phone.
+   */
+  app.delete('/ai-numbers/messages/:id', aiNumberConfig, async (request) => {
+    const row = db_.get('SELECT * FROM messages WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Message not found');
+    if (!row.number_id || !aiNumber(row.number_id)) {
+      throw forbidden('That text is not on a number an AI agent answers');
+    }
+    return deleteMessage(row, { actor: 'ai-agent', ip: request.ip });
+  });
+
   /** A message the agent took on a call: who called, and what they said. */
   app.post('/messages', agentConfig, async (request) => {
     const body = request.body || {};

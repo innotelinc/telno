@@ -181,10 +181,11 @@ export default function Subscribe({ locked = null, user = null }) {
             </div>
             <div className="pricing-grid">
               {groupPlans.map((plan) => (
-                <div key={plan.id} className={`price-card${plan.isDefault ? ' featured' : ''}`}>
+                <div key={plan.id} className={`price-card${plan.featured || plan.isDefault ? ' featured' : ''}`}>
                   <div className="row" style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
                     <h3>{plan.name}</h3>
-                    {plan.isDefault ? <Badge tone="success">Most chosen</Badge> : null}
+                    {plan.featured ? <Badge tone="accent">Featured</Badge> : null}
+                    {!plan.featured && plan.isDefault ? <Badge tone="success">Most chosen</Badge> : null}
                   </div>
                   <div className="price-row">
                     <strong>{money(plan.priceCents, plan.currency)}</strong>
@@ -206,7 +207,7 @@ export default function Subscribe({ locked = null, user = null }) {
                     ))}
                   </ul>
                   <Button
-                    variant={plan.isDefault ? 'primary' : ''}
+                    variant={plan.featured || plan.isDefault ? 'primary' : ''}
                     onClick={() => {
                       setChosen(plan);
                       setError('');
