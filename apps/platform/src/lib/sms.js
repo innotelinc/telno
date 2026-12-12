@@ -33,6 +33,36 @@ const TOKEN_NAME = 'SMS_INBOUND_TOKEN';
 const BACKFILL_DAYS = 2;
 /** Where the backfill remembers the newest carrier id it has already handled. */
 const WATERMARK = 'sms.backfill_watermark';
+/**
+ * Carrier ids the operator has deleted.
+ *
+ * A deletion has to survive the carrier's own history: VoIP.ms can answer
+ * `invalid_sms` for one id and still return it from `getSMS`, and a retry of the
+ * callback can arrive after the row is gone. Without a tombstone the backfill
+ * re-imports the text the operator just removed — a deletion that undoes itself.
+ */
+const DELETED = 'sms.deleted_provider_ids';
+
+const deletedCarrierIds = () =>
+  new Set(
+    String(db_.get('SELECT value FROM settings WHERE key = ?', [DELETED])?.value || '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean)
+  );
+
+function rememberDeletedCarrierId(id) {
+  const key = String(id || '').trim();
+  if (!key) return;
+  const ids = deletedCarrierIds();
+  ids.add(key);
+  // Newest last, oldest dropped: a tombstone is a guard, not a ledger.
+  const kept = [...ids].slice(-1000).join(',');
+  db_.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [
+    DELETED,
+    kept,
+  ]);
+}
 /** How much of a text is kept. One carrier SMS is 160 characters; a handset can
  *  send a longer concatenated one, and refusing the tail is not useful. */
 const MAX_BODY = 1600;
@@ -84,6 +114,9 @@ export function recordInbound({ from = '', to = '', body = '', type = '', media 
   const reference = String(providerId ?? '').trim().slice(0, 120) || null;
 
   if (reference) {
+    // Deleted is a decision, not an absence: a carrier retry or a later
+    // backfill must not put the text back.
+    if (deletedCarrierIds().has(reference)) return { ok: true, duplicate: false, deleted: true, id: null };
     const seen = db_.get('SELECT id FROM messages WHERE provider_id = ?', [reference]);
     if (seen) return { ok: true, duplicate: true, id: seen.id, channel: db_.get('SELECT channel FROM messages WHERE id = ?', [seen.id])?.channel || channel };
   }
@@ -344,6 +377,7 @@ export async function deleteMessage(row, { actor = 'console', ip = '' } = {}) {
     }
   }
   db_.run('DELETE FROM messages WHERE id = ?', [row.id]);
+  if (onCarrier) rememberDeletedCarrierId(carrierId);
   const extensions = handsetDeliveries(row.number_id);
   logEvent({
     actor,

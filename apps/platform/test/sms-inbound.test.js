@@ -141,6 +141,21 @@ test('deleting a text removes the row and never claims the handset was wiped', a
   assert.equal(db_.get('SELECT id FROM messages WHERE id = ?', [result.id]), undefined);
 });
 
+test('a deleted carrier text cannot come back from a callback or backfill', () => {
+  db_.run(
+    "INSERT INTO settings (key, value) VALUES ('sms.deleted_provider_ids', '116140999') ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  );
+  const result = sms.recordInbound({
+    from: '78831',
+    to: '+14132642700',
+    body: 'resurrect?',
+    providerId: '116140999',
+    deliver: false,
+  });
+  assert.equal(result.deleted, true);
+  assert.equal(db_.get("SELECT id FROM messages WHERE provider_id = '116140999'"), undefined);
+});
+
 test('the carrier callback needs the token, and a form is read as a form', async () => {
   putSecret('SMS_INBOUND_TOKEN', 'test-token-123', 'test');
   const app = Fastify();
