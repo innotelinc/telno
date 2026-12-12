@@ -11,6 +11,7 @@ import Trunks from './pages/Trunks.jsx';
 import Ivr from './pages/Ivr.jsx';
 import Moderation from './pages/Moderation.jsx';
 import Voice from './pages/Voice.jsx';
+import AiNumbers from './pages/AiNumbers.jsx';
 import Workflows from './pages/Workflows.jsx';
 import Billing from './pages/Billing.jsx';
 import Estate from './pages/Estate.jsx';
@@ -54,6 +55,7 @@ const PAGES = [
   { path: '/trunks', title: 'Trunks', subtitle: 'Carrier and SIP connectivity', Component: Trunks },
   { path: '/ivr', title: 'Call routing', subtitle: 'Menus, inbound DIDs and destinations', Component: Ivr },
   { path: '/voice', title: 'Voice agents', subtitle: 'Personas that answer and place calls', Component: Voice },
+  { path: '/ai-numbers', title: 'AI Numbers', subtitle: 'Numbers assigned to an AI agent, with texting and MCP tools', Component: AiNumbers },
   { path: '/marketing', title: 'Marketing', subtitle: 'Outbound campaigns with graded reports', Component: Marketing },
   { path: '/workflows', title: 'Workflows', subtitle: 'Triggered automation with recorded runs', Component: Workflows },
   { path: '/numbers', title: 'Number registry', subtitle: 'One canonical row per E.164 number', Component: Numbers },

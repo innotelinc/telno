@@ -27,6 +27,7 @@ import mailRoutes from './mail.js';
 import ataRoutes from './ata.js';
 import routingRoutes from './routing.js';
 import agentRoutes, { agentAdminRoutes } from './agent.js';
+import aiNumbersRoutes from './ai-numbers.js';
 
 /** Everything under /api. */
 export async function registerRoutes(app) {
@@ -89,6 +90,9 @@ export async function registerRoutes(app) {
   // and the email a caller asked for. Key-protected, never anonymous.
   await app.register(agentRoutes, { prefix: '/public/agent' });
   await app.register(agentAdminRoutes);
+  // The staff view of the AI Numbers join: which DIDs an agent answers, the
+  // one step that makes a spare DID one, and the MCP client that reaches it.
+  await app.register(aiNumbersRoutes);
   await app.register(ataRoutes);
 }
 

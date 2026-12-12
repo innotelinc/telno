@@ -1,0 +1,198 @@
+import { db_, newId, now } from '../db/index.js';
+import { config } from '../config.js';
+import { formatNumber } from '../lib/e164.js';
+import { badRequest, conflict, notFound } from '../lib/errors.js';
+import { logEvent } from '../lib/audit.js';
+import { phoneTextsToken, phoneTextsUrl } from '../lib/phone-texts.js';
+import * as v from '../lib/validate.js';
+
+/**
+ * AI Numbers in the console.
+ *
+ * The subscription sells a DID that belongs to an AI agent. The join already
+ * existed — `voice_agents.number_id` — but nothing in the console spoke about it
+ * as a product: an operator could attach a number while editing an agent and
+ * would not know what that bought, what the agent could do with it, or how to
+ * point an MCP client at it.
+ *
+ * This surface is that missing half: the numbers that are AI Numbers, the one
+ * step that makes a spare DID one, and the client configuration that lets the
+ * agent read and send texts on it. The agent's own tools live on the
+ * key-protected public surface (`/api/public/agent/ai-numbers`); this is the
+ * staff view of the same join.
+ */
+
+/** Where the MCP server lives inside the image — the path a client registers. */
+const MCP_ARG = '/app/mcp/ai-numbers.js';
+
+const itemView = (row) => ({
+  id: row.id,
+  e164: row.e164,
+  display: formatNumber(row.e164),
+  region: row.region || '',
+  carrier: row.carrier || '',
+  status: row.status,
+  agent: { id: row.agent_id, name: row.agent_name, status: row.agent_status },
+  texts: row.texts || 0,
+  lastTextAt: row.last_text_at || null,
+});
+
+const assigned = () =>
+  db_
+    .all(
+      `SELECT n.id, n.e164, n.region, n.carrier, n.status,
+              a.id AS agent_id, a.name AS agent_name, a.status AS agent_status,
+              (SELECT COUNT(*) FROM messages m WHERE m.number_id = n.id) AS texts,
+              (SELECT MAX(sent_at) FROM messages m WHERE m.number_id = n.id) AS last_text_at
+         FROM voice_agents a
+         JOIN numbers n ON n.id = a.number_id
+        ORDER BY n.e164`
+    )
+    .map(itemView);
+
+const available = () =>
+  db_
+    .all(
+      `SELECT n.id, n.e164, n.region, n.carrier, n.status,
+              (SELECT name FROM voice_agents WHERE number_id = n.id ORDER BY name LIMIT 1) AS voice_agent_name,
+              (SELECT name FROM interview_agents WHERE number_id = n.id ORDER BY name LIMIT 1) AS interview_agent_name
+         FROM numbers n
+        WHERE n.status != 'retired'
+        ORDER BY n.e164
+        LIMIT 300`
+    )
+    .filter((row) => !row.voice_agent_name && !row.interview_agent_name)
+    .map((row) => ({
+      id: row.id,
+      e164: row.e164,
+      display: formatNumber(row.e164),
+      region: row.region || '',
+      carrier: row.carrier || '',
+      status: row.status,
+    }));
+
+const item = (agentId) =>
+  assigned().find((row) => row.agent.id === agentId) || null;
+
+export default async function aiNumbersRoutes(app) {
+  const staff = { preHandler: app.requireRole('owner', 'operator') };
+
+  /**
+   * The AI Numbers, the spare DIDs that could become one, and what an MCP
+   * client needs to reach the agent surface.
+   *
+   * The key itself is not in this answer: it is the write credential for every
+   * agent tool, so it is read separately and only by an owner.
+   */
+  app.get('/ai-numbers', staff, async () => ({
+    items: assigned(),
+    available: available(),
+    plan: { slug: 'ai-numbers', name: 'AI Numbers', priceCents: 3900, currency: 'USD', interval: 'month' },
+    mcp: {
+      command: 'node',
+      args: [MCP_ARG],
+      baseUrl: String(config.publicUrl || '').replace(/\/+$/, ''),
+      hasKey: !!String(config.agent.key || ''),
+    },
+    phone: {
+      url: phoneTextsToken() ? phoneTextsUrl() : '',
+      configured: !!phoneTextsToken(),
+    },
+  }));
+
+  /** The agent key, for the owner pasting a client configuration. */
+  app.get('/ai-numbers/key', { preHandler: app.requireRole('owner') }, async () => ({
+    key: String(config.agent.key || ''),
+    configured: !!String(config.agent.key || ''),
+  }));
+
+  /**
+   * Make a spare DID an AI Number: a new active persona on that line.
+   *
+   * One step on purpose. Attaching an existing agent is what the Voice agents
+   * editor is for; the product's onboarding question is "which number, and what
+   * should it be called", and a draft the customer has to remember to activate
+   * would leave a number that answers nothing.
+   */
+  app.post('/ai-numbers', staff, async (request, reply) => {
+    const body = request.body || {};
+    const raw = v.str(body.numberId, { name: 'numberId', max: 60 });
+    const number = db_.get('SELECT * FROM numbers WHERE id = ? OR e164 = ?', [raw, raw]);
+    if (!number) throw notFound('Number not found');
+    if (number.status === 'retired') throw conflict(`${number.e164} is retired and cannot answer`);
+
+    const onVoice = db_.get('SELECT id, name FROM voice_agents WHERE number_id = ?', [number.id]);
+    if (onVoice) throw conflict(`${formatNumber(number.e164)} is already an AI Number (${onVoice.name})`);
+    const onInterview = db_.get('SELECT id, name FROM interview_agents WHERE number_id = ?', [number.id]);
+    if (onInterview) {
+      throw conflict(`${formatNumber(number.e164)} is assigned to the interview agent ${onInterview.name}`);
+    }
+
+    const display = formatNumber(number.e164);
+    const baseName = v.str(body.name, { name: 'name', max: 80, required: false }) || `AI agent ${display}`;
+    let name = baseName;
+    for (let n = 2; db_.get('SELECT id FROM voice_agents WHERE name = ?', [name]); n += 1) {
+      name = `${baseName.slice(0, 74)} ${n}`;
+    }
+
+    const greeting =
+      v.str(body.greeting, { name: 'greeting', max: 600, required: false }) ||
+      'Thanks for calling. This is the AI assistant — how can I help?';
+
+    const id = newId('vag_');
+    db_.run(
+      `INSERT INTO voice_agents (id, name, voice, language, model, greeting, prompt, number_id, status, record_inbound, record_outbound)
+       VALUES (?, ?, ?, ?, ?, ?, '', ?, 'active', 0, 0)`,
+      [
+        id,
+        name,
+        v.str(body.voice, { name: 'voice', max: 40, required: false, fallback: 'aria' }),
+        v.str(body.language, { name: 'language', max: 16, required: false, fallback: 'en-US' }),
+        'telno-voice-1',
+        greeting,
+        number.id,
+      ]
+    );
+    logEvent({
+      actor: request.account?.email || 'console',
+      action: 'ai_number.assigned',
+      subject: number.e164,
+      detail: `${name} answers ${display}`,
+      ip: request.ip,
+    });
+    reply.status(201);
+    return { item: item(id), items: assigned(), available: available() };
+  });
+
+  /**
+   * Release a number from its agent.
+   *
+   * The persona is kept and paused rather than deleted: its script may have
+   * been written by hand, and a released number is a change of assignment, not a
+   * reason to throw the work away. The Voice agents page still lists it.
+   */
+  app.delete('/ai-numbers/:agentId', staff, async (request) => {
+    const agent = db_.get('SELECT * FROM voice_agents WHERE id = ?', [request.params.agentId]);
+    if (!agent) throw notFound('AI agent not found');
+    if (!agent.number_id) throw badRequest('That agent is not attached to a number');
+    const number = db_.get('SELECT e164 FROM numbers WHERE id = ?', [agent.number_id]);
+    db_.run(
+      "UPDATE voice_agents SET number_id = NULL, status = 'paused', updated_at = ? WHERE id = ?",
+      [now(), agent.id]
+    );
+    logEvent({
+      actor: request.account?.email || 'console',
+      action: 'ai_number.released',
+      subject: number?.e164 || agent.number_id,
+      detail: `${agent.name} released`,
+      ip: request.ip,
+    });
+    return {
+      released: true,
+      agentId: agent.id,
+      e164: number?.e164 || '',
+      items: assigned(),
+      available: available(),
+    };
+  });
+}

@@ -1,0 +1,400 @@
+import { useEffect, useMemo, useState } from 'react';
+import { api, relativeTime } from '../api.js';
+import {
+  Badge,
+  Button,
+  Card,
+  Empty,
+  Icon,
+  Input,
+  Loading,
+  Modal,
+  PageHeader,
+  Select,
+  Stat,
+  Textarea,
+  useToast,
+} from '../ui.jsx';
+
+const BLANK = { numberId: '', name: '', greeting: '' };
+
+const snippet = (mcp, key) =>
+  JSON.stringify(
+    {
+      mcpServers: {
+        'telno-ai-numbers': {
+          command: mcp.command,
+          args: mcp.args,
+          env: {
+            TELNO_BASE_URL: mcp.baseUrl,
+            TELNO_AGENT_KEY: key || '<the agent key from this page>',
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+
+/**
+ * AI Numbers: the DIDs that belong to an AI agent.
+ *
+ * The product is a join — a number plus the persona that answers it — and this
+ * screen is where that join is made and where the agent is told how to reach its
+ * own texts. The number, the script and the recording policy stay on the Voice
+ * agents page; this page is about the line as a subscription and about the MCP
+ * client that turns a persona into something that can read and send SMS.
+ */
+export default function AiNumbers() {
+  const toast = useToast();
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [form, setForm] = useState(BLANK);
+  const [key, setKey] = useState('');
+  const [keyError, setKeyError] = useState('');
+
+  const load = async () => {
+    try {
+      setData(await api.get('/ai-numbers'));
+    } catch (err) {
+      toast.error('Could not load AI Numbers', err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    // A number's text count moves as texts arrive; the list is cheap to reread.
+    const timer = setInterval(load, 60000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const items = data?.items || [];
+  const available = data?.available || [];
+  const texts = items.reduce((sum, row) => sum + row.texts, 0);
+  const config = useMemo(() => (data ? snippet(data.mcp, key) : ''), [data, key]);
+
+  const copy = async (text, label) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('Copied', label);
+    } catch {
+      toast.error('Could not copy', 'Select the text and copy it by hand.');
+    }
+  };
+
+  const revealKey = async () => {
+    setKeyError('');
+    try {
+      const result = await api.get('/ai-numbers/key');
+      if (!result.configured) {
+        setKeyError('No agent key is set on this install. Add AGENT_TOOL_KEY to the environment.');
+        return;
+      }
+      setKey(result.key);
+    } catch (err) {
+      setKeyError(err.message);
+    }
+  };
+
+  const assign = async () => {
+    setBusy('assign');
+    try {
+      const result = await api.post('/ai-numbers', form);
+      setData((current) => ({ ...current, items: result.items, available: result.available }));
+      setOpen(false);
+      setForm(BLANK);
+      toast.success(
+        `${result.item.display} is an AI Number`,
+        `${result.item.agent.name} answers it. Open a text and it is on the line.`
+      );
+    } catch (err) {
+      toast.error('Could not assign the number', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const release = async (row) => {
+    if (
+      !window.confirm(
+        `Release ${row.display}? ${row.agent.name} is paused and its script is kept; the number stops answering with an agent.`
+      )
+    ) {
+      return;
+    }
+    setBusy(row.agent.id);
+    try {
+      const result = await api.del(`/ai-numbers/${row.agent.id}`);
+      setData((current) => ({ ...current, items: result.items, available: result.available }));
+      toast.success('Released', `${row.display} can be assigned again.`);
+    } catch (err) {
+      toast.error('Could not release the number', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="AI Numbers"
+        subtitle="Numbers assigned to an AI agent — $39/month, with texting, voicemail and MCP tools"
+        actions={
+          <>
+            <Button variant="ghost" icon="refresh" onClick={load}>
+              Refresh
+            </Button>
+            <Button
+              variant="primary"
+              icon="plus"
+              onClick={() => {
+                setForm({ ...BLANK, numberId: available[0]?.id || '' });
+                setOpen(true);
+              }}
+              disabled={!available.length}
+            >
+              Assign a number
+            </Button>
+          </>
+        }
+      />
+
+      <div className="grid stats">
+        <Stat label="AI Numbers" value={items.length} foot="DIDs an agent answers" />
+        <Stat label="Texts" value={texts} foot="Across every AI Number" />
+        <Stat
+          label="Active agents"
+          value={items.filter((row) => row.agent.status === 'active').length}
+          foot={items.some((row) => row.agent.status !== 'active') ? 'Some are paused' : 'All answering'}
+        />
+        <Stat label="MCP key" value={data?.mcp?.hasKey ? 'Set' : 'Missing'} foot="AGENT_TOOL_KEY" />
+      </div>
+
+      <Card
+        title="The line"
+        subtitle="A number, the persona that answers it, and the texts it has taken"
+        bodyClass="tight"
+      >
+        {loading ? (
+          <div style={{ padding: 16 }}>
+            <Loading rows={4} />
+          </div>
+        ) : items.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Number</th>
+                  <th>Agent</th>
+                  <th>Texts</th>
+                  <th>Last text</th>
+                  <th className="align-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((row) => (
+                  <tr key={row.id}>
+                    <td className="tiny num nowrap">
+                      <strong>{row.display}</strong>
+                      {row.region ? <span className="dim"> · {row.region}</span> : null}
+                    </td>
+                    <td>
+                      <div className="row" style={{ gap: 8 }}>
+                        <Badge tone={row.agent.status === 'active' ? 'success' : 'neutral'}>{row.agent.status}</Badge>
+                        <span className="tiny">{row.agent.name}</span>
+                      </div>
+                    </td>
+                    <td className="tiny num">{row.texts}</td>
+                    <td className="tiny dim nowrap">{row.lastTextAt ? relativeTime(row.lastTextAt) : '—'}</td>
+                    <td className="align-right">
+                      <a className="btn ghost sm" href="/messages">
+                        <Icon name="message" size={14} /> Texts
+                      </a>{' '}
+                      <a className="btn ghost sm" href="/voice">
+                        <Icon name="wave" size={14} /> Script
+                      </a>{' '}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon="x"
+                        title={`Release ${row.display}`}
+                        aria-label={`Release ${row.display}`}
+                        loading={busy === row.agent.id}
+                        onClick={() => release(row)}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty
+            icon="numbers"
+            title="No AI Numbers yet"
+            action={
+              <Button variant="primary" icon="plus" onClick={() => setOpen(true)} disabled={!available.length}>
+                Assign a number
+              </Button>
+            }
+          >
+            An AI Number is a spare DID plus an active voice agent. Assign one and the agent can text, take
+            voicemail and read its own inbox through MCP.
+          </Empty>
+        )}
+      </Card>
+
+      <Card
+        title="Connect the agent"
+        subtitle="The MCP server that gives the AI agent its number, its texts and its delete"
+        actions={
+          <Button size="sm" icon="copy" disabled={!data} onClick={() => copy(config, 'Client configuration copied')}>
+            Copy config
+          </Button>
+        }
+      >
+        <p className="tiny dim" style={{ marginTop: 0 }}>
+          Register this with an MCP client (Claude Desktop, Cursor, or the runtime that runs your agent). The key is
+          the install&apos;s agent key: it protects every agent tool, so it is shown only to an owner and never
+          included until you ask for it.
+        </p>
+        <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+          <code className="tiny mono">{data?.mcp ? `${data.mcp.command} ${data.mcp.args.join(' ')}` : '—'}</code>
+          {key ? (
+            <Badge tone="warning">key revealed</Badge>
+          ) : (
+            <Button size="sm" variant="ghost" icon="key" onClick={revealKey}>
+              Include the key
+            </Button>
+          )}
+          {key ? (
+            <Button size="sm" variant="ghost" icon="x" onClick={() => setKey('')}>
+              Hide
+            </Button>
+          ) : null}
+        </div>
+        {keyError ? (
+          <p className="tiny" style={{ color: 'var(--danger)', margin: '8px 0 0' }}>
+            {keyError}
+          </p>
+        ) : null}
+        <pre
+          className="mono tiny"
+          style={{
+            margin: '10px 0 0',
+            padding: 12,
+            borderRadius: 8,
+            background: 'var(--surface-2, rgba(127,127,127,0.08))',
+            overflowX: 'auto',
+            whiteSpace: 'pre',
+          }}
+        >
+          {config || 'Loading…'}
+        </pre>
+        <p className="tiny dim" style={{ marginBottom: 0 }}>
+          Tools it exposes: <span className="mono">list_ai_numbers</span>, <span className="mono">read_ai_texts</span>,{' '}
+          <span className="mono">send_ai_text</span>, <span className="mono">delete_ai_text</span>. Sends honour STOP
+          opt-outs; a delete removes the text here and at the carrier.
+        </p>
+      </Card>
+
+      <Card
+        title="On the desk phone"
+        subtitle="The Texts key on a provisioned Yealink — same inbox, with a working Delete"
+        actions={
+          <Button
+            size="sm"
+            icon="copy"
+            disabled={!data?.phone?.url}
+            onClick={() => copy(data.phone.url, 'Phone Texts URL copied')}
+          >
+            Copy URL
+          </Button>
+        }
+      >
+        {data?.phone?.configured ? (
+          <>
+            <p className="tiny dim" style={{ marginTop: 0 }}>
+              Provisioned as the handset&apos;s Browser key at its next check-in. The token in the URL is the
+              credential: rotating <span className="mono">SMS_PHONE_TOKEN</span> (or{' '}
+              <span className="mono">SMS_INBOUND_TOKEN</span>) revokes it.
+            </p>
+            <code className="tiny mono" style={{ wordBreak: 'break-all' }}>
+              {data.phone.url}
+            </code>
+          </>
+        ) : (
+          <p className="tiny dim" style={{ margin: 0 }}>
+            No phone token yet. Set <span className="mono">SMS_INBOUND_TOKEN</span> and the Texts page is derived from
+            it, or set <span className="mono">SMS_PHONE_TOKEN</span> to choose one.
+          </p>
+        )}
+      </Card>
+
+      {open ? (
+        <Modal
+          title="Assign a number"
+          subtitle="A spare DID becomes an AI Number, answered by a new active agent"
+          onClose={() => setOpen(false)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                icon="plus"
+                loading={busy === 'assign'}
+                disabled={!form.numberId}
+                onClick={assign}
+              >
+                Make it an AI Number
+              </Button>
+            </>
+          }
+        >
+          <div className="stack">
+            <Select
+              label="Number"
+              value={form.numberId}
+              onChange={(event) => setForm({ ...form, numberId: event.target.value })}
+              hint="Every number that is not already answered by an agent or an interview agent."
+            >
+              {available.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.display}
+                  {row.region ? ` · ${row.region}` : ''}
+                </option>
+              ))}
+            </Select>
+            <Input
+              label="Agent name"
+              value={form.name}
+              onChange={(event) => setForm({ ...form, name: event.target.value })}
+              placeholder="Reception — AI"
+              hint="What the agent is called in the console and in its MCP tools."
+            />
+            <Textarea
+              label="Greeting"
+              rows={3}
+              maxLength={600}
+              value={form.greeting}
+              onChange={(event) => setForm({ ...form, greeting: event.target.value })}
+              placeholder="Thanks for calling. This is the AI assistant — how can I help?"
+              hint="The first line it says. The script and recording policy are on the Voice agents page."
+            />
+            <p className="tiny dim" style={{ margin: 0 }}>
+              The agent starts active and answers the number. To use a persona you already wrote instead, attach the
+              number from <a href="/voice">Voice agents</a>.
+            </p>
+          </div>
+        </Modal>
+      ) : null}
+    </>
+  );
+}
