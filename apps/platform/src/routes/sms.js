@@ -29,9 +29,33 @@ export default async function smsRoutes(app) {
       }
     });
 
-    // The carrier's portal saves a callback URL by asking it for one first; a GET
-    // is answered so "save" cannot fail on a 405.
-    scope.get('/public/sms/voipms', async (request, reply) => reply.type('text/plain').send('ok'));
+    // VoIP.ms saves this URL by asking it for a page, then delivers every text by
+    // substituting the message into that same URL's query ({ID}, {TO}, {FROM},
+    // {MESSAGE}) and sending a GET. A GET with no message is the save check:
+    // answer `ok` and store nothing. A GET carrying one is a delivery and takes
+    // the same path as the POST, so a retry is one row and not two. The body is
+    // the literal `ok` because URL Callback Retry is driven by that text, not by
+    // the status code.
+    scope.get('/public/sms/voipms', async (request, reply) => {
+      const query = request.query && typeof request.query === 'object' ? request.query : {};
+      const token = String(request.headers['x-sms-token'] || query.token || '');
+      const carriesText = Boolean(query.from || query.src || query.to || query.did || query.message);
+      if (!carriesText) return reply.type('text/plain').send('ok');
+      if (!tokenMatches(token)) {
+        logEvent({ actor: 'carrier', action: 'sms.webhook_rejected', detail: 'bad token', ip: request.ip });
+        reply.status(401);
+        return reply.type('text/plain').send('bad token');
+      }
+      recordInbound({
+        from: query.from || query.src || query.caller || query.sender,
+        to: query.to || query.did || query.dst,
+        body: query.message || query.body || query.text || query.content,
+        type: query.type || query.content_type || '',
+        media: query.media || query.mediaUrl || query.files,
+        providerId: query.id || query.message_id || query.uid,
+      });
+      return reply.type('text/plain').send('ok');
+    });
 
     scope.post(
       '/public/sms/voipms',

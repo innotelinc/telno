@@ -167,5 +167,29 @@ test('the carrier callback needs the token, and a form is read as a form', async
   assert.equal(ping.statusCode, 200);
   assert.equal(ping.body, 'ok');
 
+  // VoIP.ms's URL Callback delivers over GET with the text in the query, and it
+  // retries until the body is exactly `ok`.
+  const texted = await app.inject({
+    method: 'GET',
+    url: '/public/sms/voipms?token=test-token-123&id=carrier-get&to=%2B14132642700&from=%2B14155550003&message=get+text',
+  });
+  assert.equal(texted.statusCode, 200);
+  assert.equal(texted.body, 'ok');
+  assert.equal(db_.get("SELECT body FROM messages WHERE provider_id = 'carrier-get'").body, 'get text');
+
+  const retried = await app.inject({
+    method: 'GET',
+    url: '/public/sms/voipms?token=test-token-123&id=carrier-get&to=%2B14132642700&from=%2B14155550003&message=get+text',
+  });
+  assert.equal(retried.body, 'ok');
+  assert.equal(db_.all("SELECT id FROM messages WHERE provider_id = 'carrier-get'").length, 1);
+
+  const badGet = await app.inject({
+    method: 'GET',
+    url: '/public/sms/voipms?token=wrong&id=carrier-get-bad&to=%2B14132642700&from=%2B14155550004&message=nope',
+  });
+  assert.equal(badGet.statusCode, 401);
+  assert.equal(db_.get("SELECT id FROM messages WHERE provider_id = 'carrier-get-bad'"), undefined);
+
   await app.close();
 });
