@@ -40,18 +40,29 @@ const stamp = (value) => {
 const xml = (body) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n${body}\n`;
 
+/**
+ * Absolute, because the handset does not resolve a relative URI: the XML
+ * Browser opens whatever string is in `<URI>`, and `/api/...` is not a URL it
+ * can fetch. The host is the one the phone used, so a LAN address stays a LAN
+ * address even when the platform's public origin is something else.
+ */
+const origin = (request) => {
+  const proto = String(request.headers['x-forwarded-proto'] || '').split(',')[0].trim() || 'http';
+  const host = String(request.headers['x-forwarded-host'] || request.headers.host || '').trim();
+  return host ? `${proto}://${host}` : '';
+};
+
 const listUrl = (request) => {
   const token = String(request.query?.token || '');
-  return `/api/public/phone/texts?token=${encodeURIComponent(token)}`;
+  return `${origin(request)}/api/public/phone/texts?token=${encodeURIComponent(token)}`;
 };
 
 function listScreen(rows, request, { title = 'Texts', beep = 'no' } = {}) {
-  const base = listUrl(request);
   const items = rows
     .map(
       (row, index) => `  <MenuItem index="${index}">
     <Title>${escapeXml(clipped(`${row.direction === 'outbound' ? 'To ' : ''}${row.direction === 'outbound' ? row.to_e164 : row.from_e164} · ${stamp(row.sent_at)}`, 42))}</Title>
-    <URI>${escapeXml(`${base.replace('/texts?', `/texts/${row.id}?`)}`)}</URI>
+    <URI>${escapeXml(`${origin(request)}/api/public/phone/texts/${row.id}?token=${encodeURIComponent(String(request.query?.token || ''))}`)}</URI>
   </MenuItem>`
     )
     .join('\n');
@@ -64,7 +75,7 @@ ${items}
 
 function detailScreen(row, request) {
   const token = String(request.query?.token || '');
-  const deleteUrl = `/api/public/phone/texts/${row.id}/delete?token=${encodeURIComponent(token)}`;
+  const deleteUrl = `${origin(request)}/api/public/phone/texts/${row.id}/delete?token=${encodeURIComponent(token)}`;
   const body = clipped(row.body, 160);
   return xml(`<YealinkIPPhoneFormattedTextScreen Beep="no" timeout="60" CancelAction="${escapeXml(listUrl(request))}">
   <Line>${escapeXml(clipped(row.from_e164 || 'unknown', 36))}</Line>
