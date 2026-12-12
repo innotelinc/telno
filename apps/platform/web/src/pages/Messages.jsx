@@ -166,6 +166,30 @@ function CarrierMessages({ toast }) {
     }
   };
 
+  const remove = async (message) => {
+    // Deleting is not only a console action: the text is on the carrier's
+    // history too, and leaving it there would mean it comes back on the next
+    // backfill. The handset's own copy is local to the phone and stays.
+    if (!window.confirm('Delete this text here and from the VoIP.ms history?')) return;
+    setBusy(message.id);
+    try {
+      const data = await api.del(`/messages/${message.id}`);
+      setItems((list) => list.filter((item) => item.id !== message.id));
+      const extensions = (data?.handset?.extensions || []).join(', ');
+      toast.success(
+        'Deleted',
+        data?.carrierDeleted
+          ? `Removed here and from VoIP.ms${extensions ? `. The desk phone (${extensions}) keeps its own copy.` : '.'}`
+          : 'Removed here. This one was not on the carrier, so nothing was deleted there.'
+      );
+      load();
+    } catch (err) {
+      toast.error('Could not delete the message', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const retry = async (message) => {
     setBusy(message.id);
     try {
@@ -255,9 +279,16 @@ function CarrierMessages({ toast }) {
                         <Button size="sm" variant="ghost" icon="refresh" loading={busy === message.id} onClick={() => retry(message)}>
                           Requeue
                         </Button>
-                      ) : (
-                        <span className="tiny dim">—</span>
-                      )}
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon="trash"
+                        title="Delete here and from VoIP.ms"
+                        aria-label={`Delete the ${message.channel} message ${message.direction === 'inbound' ? 'from' : 'to'} ${message.direction === 'inbound' ? message.from : message.to}`}
+                        loading={busy === message.id}
+                        onClick={() => remove(message)}
+                      />
                     </td>
                   </tr>
                 ))}

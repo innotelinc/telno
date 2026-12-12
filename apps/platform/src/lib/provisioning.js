@@ -245,6 +245,10 @@ function yealinkProfile({ device, extension, token }) {
     '# extension in the console and the next fetch carries the new name.',
     'auto_provision.repeat.enable = 1',
     'auto_provision.repeat.minutes = 60',
+    // Texts are received as SIP MESSAGEs from the switch. The key is on by
+    // default on a Yealink, but a profile that never says so is one factory
+    // reset away from a handset that silently ignores them.
+    'features.text_message.enable = 1',
   ];
   if (line) {
     lines.push(

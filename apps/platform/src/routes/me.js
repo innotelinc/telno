@@ -30,6 +30,7 @@ import { assignMailbox, mailboxRow, mailboxViewFor, optOut, useTelnoAddress } fr
 import * as stalwart from '../lib/stalwart.js';
 import { applyAfterChange } from '../telephony/index.js';
 import { applyListened, removeSpoolMessage } from '../lib/voicemail-sync.js';
+import { deleteMessage } from '../lib/sms.js';
 
 /**
  * A customer's own corner of the platform.
@@ -397,9 +398,9 @@ export default async function meRoutes(app) {
     const row = db_.get('SELECT * FROM messages WHERE id = ?', [request.params.id]);
     const owns = row && messageBelongsTo(ownedScope(request.account.id), row);
     if (!owns) throw notFound('That message is not on your account');
-    db_.run('DELETE FROM messages WHERE id = ?', [row.id]);
-    logEvent({ actor: request.account.email, action: 'message.deleted', subject: row.id, ip: request.ip });
-    return { ok: true };
+    // The customer's delete goes through the same path as staff's: the carrier
+    // copy is removed too, or the row stays so the deletion can be retried.
+    return deleteMessage(row, { actor: request.account.email, ip: request.ip });
   });
 
   /** Voicemail left on this account's extensions and numbers. */

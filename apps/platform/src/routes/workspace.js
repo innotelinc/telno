@@ -14,6 +14,7 @@ import {
 import { formatNumber, normalizeNumber } from '../lib/e164.js';
 import { resolveNumber } from '../lib/registry.js';
 import { isOptedOut } from '../lib/sms-optout.js';
+import { deleteMessage } from '../lib/sms.js';
 import { badRequest, conflict, HttpError, notFound } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
 import { telephonyStatus } from '../telephony/index.js';
@@ -1527,6 +1528,18 @@ export default async function workspaceRoutes(app) {
       { actor: request.account.email, action: 'message.status', subject: row.id, ip: request.ip, cast, touch: false }
     );
     return { message: messageView(fresh) };
+  });
+
+  /**
+   * Delete a text everywhere the platform can reach it: this database and the
+   * carrier's history. A text the carrier still holds goes first, so a refusal
+   * keeps the row and the operator can try again. The handset's own inbox is
+   * named in the answer rather than silently claimed — see lib/sms.js.
+   */
+  app.delete('/messages/:id', { preHandler: requireWrite }, async (request) => {
+    const row = db_.get('SELECT * FROM messages WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('Message not found');
+    return deleteMessage(row, { actor: request.account.email, ip: request.ip });
   });
 
   /* -------------------------------------------------------------- billing -- */

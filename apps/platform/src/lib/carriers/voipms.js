@@ -352,6 +352,29 @@ export async function sendSmsMessage({ to, text, from = '' }) {
   return { delivered: true, provider: 'voipms', did, dst, raw: body };
 }
 
+/**
+ * Texts the carrier still holds, newest first.
+ *
+ * The URL callback is the fast path and can miss: a restart, a token that was
+ * wrong when the text arrived, or a callback that was never saved leaves the
+ * text on the carrier's own history and nowhere else. `getSMS` is that history,
+ * so it is both the backfill and the proof an operator can read when a customer
+ * says a text never came. Dates are `YYYY-MM-DD` on the account's clock.
+ */
+export async function listReceivedSms({ from = '', to = '', limit = 200 } = {}) {
+  // type 1 is received; all_messages asks for MMS rows too.
+  const body = await call('getSMS', { from, to, type: 1, limit, all_messages: 1 });
+  return Array.isArray(body.sms) ? body.sms : [];
+}
+
+/** Delete one text from the carrier's history, by the id it gave us. */
+export async function deleteSmsMessage(id) {
+  const key = String(id ?? '').trim();
+  if (!/^\d+$/.test(key)) throw badRequest('A carrier text is deleted by the numeric id the carrier gave it');
+  const body = await call('deleteSMS', { id: key });
+  return { deleted: true, id: key, raw: body };
+}
+
 /** Release a DID back to the provider. This cannot be undone. */
 export async function releaseNumber(e164, { comment = 'Released from the Telno console' } = {}) {
   const did = providerDid(e164);

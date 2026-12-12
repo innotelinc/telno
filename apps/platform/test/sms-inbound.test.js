@@ -120,6 +120,27 @@ test('a receipt stamped a moment ahead of the clock is still ingested', () => {
   assert.equal(db_.get("SELECT * FROM messages WHERE provider_id = 'sip:sweep-future'").body, 'ahead text');
 });
 
+test('a text the handset cannot be reached on is still stored, not failed', async () => {
+  // No extension answers this number in this fixture, and the switch is not
+  // connected in a test process; neither may stop the row being written.
+  const result = sms.recordInbound({ from: '+14155550171', to: '+14132642700', body: 'no handset', providerId: 'sip:no-handset' });
+  assert.equal(result.duplicate, false);
+  assert.equal(db_.get('SELECT body FROM messages WHERE id = ?', [result.id]).body, 'no handset');
+  const delivery = await sms.deliverToHandsets({ numberId: result.numberId, from: '+14155550171', to: '+14132642700', body: 'no handset' });
+  assert.ok(delivery.skipped, 'with no switch session the delivery is skipped, not thrown');
+  assert.deepEqual(delivery.sent, []);
+});
+
+test('deleting a text removes the row and never claims the handset was wiped', async () => {
+  const result = sms.recordInbound({ from: '+14155550172', to: '+14132642700', body: 'delete me', providerId: 'sip:delete-me', deliver: false });
+  const row = db_.get('SELECT * FROM messages WHERE id = ?', [result.id]);
+  const deleted = await sms.deleteMessage(row, { actor: 'test' });
+  // A switch receipt is not on the carrier, so there is nothing to delete there.
+  assert.equal(deleted.carrierDeleted, false);
+  assert.equal(deleted.handset.remoteDelete, false);
+  assert.equal(db_.get('SELECT id FROM messages WHERE id = ?', [result.id]), undefined);
+});
+
 test('the carrier callback needs the token, and a form is read as a form', async () => {
   putSecret('SMS_INBOUND_TOKEN', 'test-token-123', 'test');
   const app = Fastify();

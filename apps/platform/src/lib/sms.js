@@ -26,8 +26,13 @@ import { logEvent } from './audit.js';
 import { normalizeNumber } from './e164.js';
 import { consentKeyword, recordConsent } from './sms-optout.js';
 import { getSecret, putSecret, secretState } from './vault.js';
+import { deleteSmsMessage, listReceivedSms } from './carriers/voipms.js';
 
 const TOKEN_NAME = 'SMS_INBOUND_TOKEN';
+/** How far back the carrier history is re-read, so a missed callback is still a text. */
+const BACKFILL_DAYS = 2;
+/** Where the backfill remembers the newest carrier id it has already handled. */
+const WATERMARK = 'sms.backfill_watermark';
 /** How much of a text is kept. One carrier SMS is 160 characters; a handset can
  *  send a longer concatenated one, and refusing the tail is not useful. */
 const MAX_BODY = 1600;
@@ -70,7 +75,7 @@ function kindOf({ type = '', media = '' } = {}) {
  * twice, or the same text arriving over SIP and over HTTP cannot become two
  * rows and two unread marks.
  */
-export function recordInbound({ from = '', to = '', body = '', type = '', media = '', providerId = '' } = {}) {
+export function recordInbound({ from = '', to = '', body = '', type = '', media = '', providerId = '', deliver = true } = {}) {
   const text = String(body ?? '').slice(0, MAX_BODY);
   const channel = kindOf({ type, media });
   const near = dialable(from);
@@ -108,7 +113,17 @@ export function recordInbound({ from = '', to = '', body = '', type = '', media 
       detail: `${consent} by text`,
     });
   }
-  return { ok: true, duplicate: false, id, channel, consent: consent || null };
+  // A text has a third home besides this table and the carrier: the desk phone
+  // that answers the number. A handset has no inbox API of its own, so the
+  // switch hands it the same text as a SIP MESSAGE. Fire-and-forget on purpose:
+  // the row is already stored, and an unplugged phone is not a reason to fail
+  // the carrier's callback.
+  if (deliver) {
+    void deliverToHandsets({ numberId: number?.id || null, from: sender, to: did, body: text }).catch((err) => {
+      console.error('[sms] handset delivery failed', err.message);
+    });
+  }
+  return { ok: true, duplicate: false, id, numberId: number?.id || null, channel, consent: consent || null };
 }
 
 /**
@@ -181,7 +196,153 @@ export function sweepSmsInbox({ minAgeMs = 2000 } = {}) {
   return { ingested };
 }
 
+/**
+ * The extensions that answer a number.
+ *
+ * A line owns one primary DID and any number of extra ones, so both tables are
+ * read: the desk phone registered as 101 is the handset a text to its DID has
+ * to reach.
+ */
+export function handsetDeliveries(numberId) {
+  if (!numberId) return [];
+  return db_
+    .all(
+      `SELECT e.extension AS extension
+         FROM extensions e
+        WHERE e.enabled = 1 AND e.number_id = ?
+        UNION
+       SELECT e.extension AS extension
+         FROM extension_numbers en
+         JOIN extensions e ON e.id = en.extension_id
+        WHERE e.enabled = 1 AND en.number_id = ?`,
+      [numberId, numberId]
+    )
+    .map((row) => String(row.extension || '').trim())
+    .filter(Boolean);
+}
+
+/**
+ * Put a received text on the handset(s) that answer the number.
+ *
+ * `res_pjsip_messaging` sends it from the switch, which is already the phone's
+ * SIP server, so nothing new is exposed to the internet. The phone shows it
+ * under Message → Text Message with the sender's number, exactly as if the
+ * carrier had delivered it over SIP.
+ */
+export async function deliverToHandsets({ numberId = null, from = '', to = '', body = '' } = {}) {
+  if (!ami().connected) return { sent: [], skipped: 'the switch is not connected' };
+  const extensions = handsetDeliveries(numberId);
+  if (!extensions.length) return { sent: [], skipped: 'no extension answers this number' };
+  const host = String(config.telephony?.sipDomain || '').trim();
+  if (!host) return { sent: [], skipped: 'no SIP domain is configured' };
+  const sender = String(from || '').replace(/[^\d+]/g, '').replace(/^\+/, '');
+  const text = String(body ?? '').slice(0, MAX_BODY);
+  if (!text) return { sent: [], skipped: 'the text is empty' };
+  const sent = [];
+  for (const extension of extensions) {
+    const reply = await ami().send('MessageSend', {
+      Destination: `pjsip:${extension}`,
+      To: `sip:${extension}@${host}`,
+      From: `sip:${sender || extension}@${host}`,
+      Body: text,
+    });
+    const ok = /success/i.test(String(reply?.Response || ''));
+    sent.push({ extension, ok, detail: String(reply?.Message || '') });
+    if (!ok) {
+      logEvent({
+        actor: 'switch',
+        action: 'sms.handset_failed',
+        subject: extension,
+        detail: String(reply?.Message || 'the switch did not accept the message'),
+      });
+    }
+  }
+  return { sent };
+}
+
+/**
+ * Read the carrier's own history and store what the callback missed.
+ *
+ * The ids here are the ids the callback carries, so a text that arrived by both
+ * paths is one row. The watermark is what keeps the first run from replaying
+ * weeks of history onto the handset: only ids newer than the last sweep are
+ * delivered to a phone.
+ */
+export async function backfillSms({ days = BACKFILL_DAYS } = {}) {
+  const to = new Date();
+  const from = new Date(to.getTime() - Math.max(1, days) * 86400000);
+  const day = (date) => date.toISOString().slice(0, 10);
+  const rows = await listReceivedSms({ from: day(from), to: day(to), limit: 200 });
+  const mark = Number(db_.get('SELECT value FROM settings WHERE key = ?', [WATERMARK])?.value || 0);
+  let newest = mark;
+  let imported = 0;
+  const fresh = [];
+  for (const row of rows) {
+    const id = String(row?.id || '').trim();
+    if (!/^\d+$/.test(id)) continue;
+    const numeric = Number(id);
+    if (numeric > newest) newest = numeric;
+    const result = recordInbound({
+      from: row.contact,
+      to: row.did,
+      body: row.message,
+      providerId: id,
+      // Delivered below, and only while the text is newer than the watermark.
+      deliver: false,
+    });
+    if (!result.duplicate) {
+      imported += 1;
+      fresh.push({ numeric, ...result, from: row.contact, to: row.did, body: row.message });
+    }
+  }
+  // A missing watermark is a first run: it sets the mark and replays nothing,
+  // because old texts are history, not a reason to ring every handset.
+  if (mark > 0) {
+    for (const item of fresh.filter((entry) => entry.numeric > mark)) {
+      try {
+        await deliverToHandsets({ numberId: item.numberId, from: item.from, to: item.to, body: item.body });
+      } catch (err) {
+        console.error('[sms] backfill handset delivery failed', err.message);
+      }
+    }
+  }
+  if (newest > mark) {
+    db_.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [
+      WATERMARK,
+      String(newest),
+    ]);
+  }
+  return { seen: rows.length, imported };
+}
+
+/**
+ * Delete a text from every place the platform can reach.
+ *
+ * Two copies are ours: this table and the carrier's history. A text the carrier
+ * still holds is deleted there first — if VoIP.ms refuses, the row stays, so
+ * "deleted" never means "gone here, still on the bill". The third copy is the
+ * handset's own SMS inbox: a Yealink keeps it locally and offers no remote
+ * delete, so the answer names the extensions instead of claiming it.
+ */
+export async function deleteMessage(row, { actor = 'console', ip = '' } = {}) {
+  if (!row) return { ok: false };
+  const carrierId = String(row.provider_id || '').trim();
+  const onCarrier = /^\d+$/.test(carrierId);
+  if (onCarrier) await deleteSmsMessage(carrierId);
+  db_.run('DELETE FROM messages WHERE id = ?', [row.id]);
+  const extensions = handsetDeliveries(row.number_id);
+  logEvent({
+    actor,
+    action: 'message.deleted',
+    subject: row.id,
+    detail: onCarrier ? `carrier text ${carrierId}` : 'not held by the carrier',
+    ip,
+  });
+  return { ok: true, id: row.id, carrierDeleted: onCarrier, handset: { extensions, remoteDelete: false } };
+}
+
 let sweeper = null;
+let backfiller = null;
 
 export function startSms() {
   if (sweeper || !config.sms.enabled) return;
@@ -201,11 +362,29 @@ export function startSms() {
   } catch (err) {
     console.error('[sms] startup sweep failed', err.message);
   }
+  // The carrier's history is the safety net under the callback: a text whose
+  // URL delivery was missed is still in the console a few minutes later.
+  const pull = async () => {
+    try {
+      const result = await backfillSms();
+      if (result.imported) console.log(`[sms] backfill imported ${result.imported} text(s) from the carrier`);
+    } catch (err) {
+      // No carrier configured is the normal case on a fresh install.
+      if (!/not.?configured|credential/i.test(err.message)) console.error('[sms] backfill failed', err.message);
+    }
+  };
+  setTimeout(pull, 15_000).unref?.();
+  // Five minutes: the callback is the fast path, this only has to catch what
+  // it missed, and the carrier's API has a daily call budget.
+  backfiller = setInterval(pull, 300_000);
+  if (backfiller.unref) backfiller.unref();
 }
 
 export function stopSms() {
   clearInterval(sweeper);
+  clearInterval(backfiller);
   sweeper = null;
+  backfiller = null;
 }
 
 /** A token for the carrier's callback, minted once and kept in the vault. */
