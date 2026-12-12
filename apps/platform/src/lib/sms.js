@@ -328,17 +328,31 @@ export async function deleteMessage(row, { actor = 'console', ip = '' } = {}) {
   if (!row) return { ok: false };
   const carrierId = String(row.provider_id || '').trim();
   const onCarrier = /^\d+$/.test(carrierId);
-  if (onCarrier) await deleteSmsMessage(carrierId);
+  let carrierDeleted = onCarrier;
+  let carrierNote = onCarrier ? `carrier text ${carrierId}` : 'not held by the carrier';
+  if (onCarrier) {
+    try {
+      await deleteSmsMessage(carrierId);
+    } catch (err) {
+      // A text the carrier has already purged is not a refusal: it cannot be
+      // deleted twice, and keeping the local row forever would mean a message
+      // nobody can remove from the console. Any other refusal still keeps the
+      // row, so "deleted" never means "gone here, still on the bill".
+      if (err?.details?.status !== 'invalid_sms') throw err;
+      carrierDeleted = false;
+      carrierNote = `carrier no longer holds text ${carrierId}`;
+    }
+  }
   db_.run('DELETE FROM messages WHERE id = ?', [row.id]);
   const extensions = handsetDeliveries(row.number_id);
   logEvent({
     actor,
     action: 'message.deleted',
     subject: row.id,
-    detail: onCarrier ? `carrier text ${carrierId}` : 'not held by the carrier',
+    detail: carrierNote,
     ip,
   });
-  return { ok: true, id: row.id, carrierDeleted: onCarrier, handset: { extensions, remoteDelete: false } };
+  return { ok: true, id: row.id, carrierDeleted, handset: { extensions, remoteDelete: false } };
 }
 
 let sweeper = null;
