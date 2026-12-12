@@ -90,7 +90,7 @@ async function platform(path, options = {}) {
   if (!KEY) {
     throw new Error('TELNO_AGENT_KEY is not set; the platform will refuse every AI Numbers call');
   }
-  const response = await fetch(`${BASE}/api/ai-numbers${path}`, {
+  const response = await fetch(`${BASE}/api/public/agent/ai-numbers${path}`, {
     ...options,
     headers: {
       'content-type': 'application/json',
