@@ -430,6 +430,13 @@ export const config = {
     // however many sweeps happen in between.
     reminderGapHours: Math.max(1, int(env.REMINDER_GAP_HOURS, 20)),
 
+    // An AI Number's text allowance is warned about before it runs out, once at
+    // the low rung and once when it is used up. The rung is a percentage of the
+    // month's included texts; the sweep is minutes between passes.
+    usageAlerts: bool(env.USAGE_ALERTS, true),
+    usageAlertPercent: Math.min(Math.max(int(env.USAGE_ALERT_PERCENT, 80), 50), 99),
+    usageAlertSweepMinutes: Math.max(10, int(env.USAGE_ALERT_SWEEP_MINUTES, 60)),
+
     // Escalation: a final notice states a date, and the suspension happens on
     // that date. Turning this off leaves the reminder ladder running but never
     // switches a customer off.

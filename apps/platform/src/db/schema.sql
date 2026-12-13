@@ -1278,3 +1278,24 @@ CREATE TABLE IF NOT EXISTS mail_aliases (
   number_id       TEXT REFERENCES numbers (id) ON DELETE SET NULL,
   created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+
+-- ------------------------------------------------------------ usage alerts --
+-- What an AI Number has already been warned about, so a warning is sent once a
+-- month per line and threshold rather than on every sweep. The period is the
+-- month the allowance belongs to: a new month is a new allowance, and the same
+-- warning becomes due again without anyone resetting a flag.
+CREATE TABLE IF NOT EXISTS usage_alerts (
+  id           TEXT PRIMARY KEY,
+  number_id    TEXT NOT NULL REFERENCES numbers (id) ON DELETE CASCADE,
+  threshold    INTEGER NOT NULL,
+  period_start TEXT NOT NULL,
+  to_email     TEXT NOT NULL DEFAULT '',
+  -- 'sent' is the warning for the highest threshold reached; 'covered' is a
+  -- lower rung the same message already spoke about (100% covers 80%).
+  status       TEXT NOT NULL DEFAULT 'sent' CHECK (status IN ('sent', 'covered')),
+  provider     TEXT NOT NULL DEFAULT '',
+  sent_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_alerts_once
+  ON usage_alerts (number_id, threshold, period_start);

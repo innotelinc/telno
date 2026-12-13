@@ -297,6 +297,82 @@ export function customerLoginEmail({ account, password, signInUrl }) {
   };
 }
 
+/**
+ * A text allowance that is running low, or has run out.
+ *
+ * One message per line per threshold per month: the sweep records what it sent,
+ * so a container that restarts every hour does not warn every hour. The number,
+ * the count and what is left are in the subject and the text part as well as
+ * the card, because a warning that only exists in the markup is not a warning.
+ */
+export function usageAlertEmail({ number, usage, threshold = 80, resetsOn = '', portalUrl = '', accountName = '' }) {
+  const count = (value) => new Intl.NumberFormat('en-US').format(Number(value) || 0);
+  const total = Number(usage?.total) || 0;
+  const allowance = Number(usage?.allowance) || 0;
+  const remaining = Math.max(allowance - total, 0);
+  const percent = Number.isFinite(usage?.percent)
+    ? usage.percent
+    : allowance
+      ? Math.round((total / allowance) * 100)
+      : 0;
+  const used = Math.min(percent, 999);
+  const line = String(number || '').trim() || 'Your AI Number';
+  const usedUp = Number(threshold) >= 100;
+  const reset = day(resetsOn);
+  const name = String(accountName || '').trim() || 'there';
+
+  const lead = usedUp
+    ? `Every text included with this line this month has been carried: ${count(total)} of ${count(allowance)}.`
+    : `This line has carried ${count(total)} of the ${count(allowance)} texts included each month — ${used}% of the allowance, with ${count(remaining)} left.`;
+  const after = reset
+    ? `The allowance starts again on ${reset}.`
+    : 'The allowance starts again at the beginning of next month.';
+  const advice = usedUp
+    ? ' The line keeps working; if you expect to keep sending at this rate, raise the allowance on your plan in the portal or add a second line.'
+    : '';
+
+  const subject = usedUp
+    ? `AI Number ${line}: monthly text allowance used`
+    : `AI Number ${line}: ${used}% of the monthly texts used`;
+
+  const html = card({
+    eyebrow: 'AI Number text allowance',
+    amount: `${count(total)} / ${count(allowance)}`,
+    pill: usedUp ? 'Allowance used' : `${used}% used`,
+    pillTone: usedUp ? '#b42318' : '#b54708',
+    pillBackground: usedUp ? '#fee4e2' : '#fef0c7',
+    intro: `${lead} ${after}${advice}`,
+    rows: [
+      ['AI Number', line],
+      ['Texts this month', count(total)],
+      ['Included each month', count(allowance)],
+      ['Left this month', count(remaining)],
+    ],
+    totalLabel: 'Left this month',
+    total: `${count(remaining)} texts`,
+    footer:
+      'You are receiving this because this AI Number is on your account. This notice is sent once a month when the allowance runs low and once more when it is used up.',
+    cta: portalUrl ? { label: 'Open the portal', href: portalUrl } : null,
+  });
+
+  const text = [
+    `Hello ${name},`,
+    '',
+    `${lead} ${after}${advice}`,
+    '',
+    `  AI Number:   ${line}`,
+    `  This month:  ${count(total)} texts`,
+    `  Included:    ${count(allowance)} texts`,
+    `  Left:        ${count(remaining)} texts`,
+    ...(portalUrl ? ['', `Follow the meter for every AI Number: ${portalUrl}`] : []),
+    '',
+    'You are receiving this because this AI Number is on your account.',
+    'This notice is sent once a month when the allowance runs low and once more when it is used up.',
+  ].join('\n');
+
+  return { subject, text, html };
+}
+
 export function invoiceEmail(invoice) {
   const amount = money(invoice.amount_cents, invoice.currency);
   // The lines the total is made of. An invoice that says "$14.00" is a demand;

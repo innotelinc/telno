@@ -13,6 +13,7 @@ import { startReminderSweep } from './lib/reminders.js';
 import { ensureSuspensionAudio } from './lib/suspension.js';
 import { startRentalSweep } from './lib/rentals.js';
 import { startMonthlyInvoicing } from './lib/invoicing.js';
+import { startUsageAlertSweep } from './lib/usage-alerts.js';
 import { startInterviewGrading } from './lib/interview-grader.js';
 import { applyStagedRestore, startBackupSchedule, setRestoreHandler } from './lib/backup.js';
 import { ensureStaffSubscriptions, seedCommerce } from './lib/subscriptions.js';
@@ -150,6 +151,7 @@ let stopBackups = () => {};
 let stopRentals = () => {};
 let stopInvoicing = () => {};
 let stopInterviewGrading = () => {};
+let stopUsageAlerts = () => {};
 
 try {
   await app.listen({ port: config.port, host: config.host });
@@ -169,6 +171,9 @@ try {
   // its own so a call that ended a minute ago gets a report without anyone
   // pressing a button — and an incomplete call is graded too.
   stopInterviewGrading = startInterviewGrading();
+  // An AI Number that crosses its monthly text rung while the console is closed
+  // still needs to be said out loud, so the warning is on its own sweep too.
+  stopUsageAlerts = startUsageAlertSweep();
   console.log(
     `[telno] ${config.isProd ? 'production' : 'development'} on http://${config.host}:${config.port} ` +
       `(${config.directory.domains.length} directory hosts, telephony ${config.telephony.simulate ? 'simulated' : 'AMI'})`
@@ -188,6 +193,7 @@ const shutdown = async (signal) => {
   stopInvoicing();
   stopBackups();
   stopInterviewGrading();
+  stopUsageAlerts();
   try {
     await app.close();
   } catch (err) {
