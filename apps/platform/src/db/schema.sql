@@ -512,6 +512,10 @@ CREATE TABLE IF NOT EXISTS voice_agents (
   -- there. Kept so a second push updates that workflow rather than creating a
   -- duplicate with the same name.
   dograh_workflow_id INTEGER,
+  -- A credential for this number alone, so a customer's agent reaches its own
+  -- texts without holding the install key that opens every agent tool.
+  agent_key_hash   TEXT,
+  agent_key_hint   TEXT NOT NULL DEFAULT '',
   calls_handled    INTEGER NOT NULL DEFAULT 0,
   avg_handling_sec INTEGER NOT NULL DEFAULT 0,
   created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),

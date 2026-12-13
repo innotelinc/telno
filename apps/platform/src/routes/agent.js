@@ -5,6 +5,7 @@ import { formatNumber, normalizeNumber } from '../lib/e164.js';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
 import { sendAgentMail } from '../lib/agent-mail.js';
+import { agentForKey, anyAgentKey } from '../lib/agent-keys.js';
 import { sendSms } from '../lib/channels.js';
 import { deleteMessage } from '../lib/sms.js';
 import { isOptedOut } from '../lib/sms-optout.js';
@@ -44,10 +45,54 @@ const requireAgent = async (request) => {
   }
 };
 
+/**
+ * The AI Numbers surface accepts the install key or a number's own key.
+ *
+ * A per-number key is deliberately not enough for the call tools above: those
+ * mail an address a caller chose, and a customer's agent must not be able to
+ * use the platform as a mail relay. Here it is the right credential — it is
+ * what makes a sold number usable without handing out the install's secret.
+ */
+const requireAiNumberAgent = async (request) => {
+  const global = String(config.agent.key || '');
+  const given = String(request.headers[KEY_HEADER] || '');
+  if (global) {
+    const expected = createHash('sha256').update(global).digest();
+    const hashed = createHash('sha256').update(given).digest();
+    if (timingSafeEqual(expected, hashed)) {
+      request.aiAgentScope = null;
+      return;
+    }
+  }
+  const scoped = agentForKey(given);
+  if (scoped) {
+    request.aiAgentScope = scoped;
+    return;
+  }
+  if (!global && !anyAgentKey()) {
+    throw new HttpError(503, 'agent_tools_unavailable', 'Agent tools are not configured on this install');
+  }
+  throw new HttpError(401, 'unauthorized', 'A valid agent key is required');
+};
+
 const agentConfig = { preHandler: requireAgent, config: { rateLimit: { max: 60, timeWindow: '1 hour' } } };
 // A number assigned to an AI agent is read and written far more often than the
 // call tools take a message: one agent may poll its inbox every minute.
-const aiNumberConfig = { preHandler: requireAgent, config: { rateLimit: { max: 600, timeWindow: '1 minute' } } };
+const aiNumberConfig = { preHandler: requireAiNumberAgent, config: { rateLimit: { max: 600, timeWindow: '1 minute' } } };
+
+/**
+ * A number's own key only reaches that number.
+ *
+ * The install key has no scope and sees every AI Number, which is what the
+ * operator console and the runtime need. A key issued to one customer is bound
+ * to the persona it was issued for.
+ */
+const withinScope = (request, found) => {
+  const scope = request.aiAgentScope;
+  if (scope && scope.id !== found.agent.id) {
+    throw forbidden('That key belongs to another AI Number');
+  }
+};
 
 /**
  * The number an AI agent answers, by id or E.164.
@@ -365,14 +410,16 @@ export default async function agentRoutes(app) {
    * line is its own before it texts or checks its inbox, and gets the number,
    * the agent persona and the message count in one answer.
    */
-  app.get('/ai-numbers', aiNumberConfig, async () => {
+  app.get('/ai-numbers', aiNumberConfig, async (request) => {
+    const scope = request.aiAgentScope;
     const rows = db_.all(
       `SELECT n.id, n.e164, n.region, n.carrier, a.id AS agent_id, a.name AS agent_name,
               (SELECT COUNT(*) FROM messages m WHERE m.number_id = n.id) AS messages
          FROM voice_agents a
          JOIN numbers n ON n.id = a.number_id
-        WHERE a.status = 'active'
-        ORDER BY a.name`
+        WHERE a.status = 'active'${scope ? ' AND a.id = ?' : ''}
+        ORDER BY a.name`,
+      scope ? [scope.id] : []
     );
     return {
       items: rows.map((row) => ({
@@ -390,6 +437,7 @@ export default async function agentRoutes(app) {
   app.get('/ai-numbers/:id/messages', aiNumberConfig, async (request) => {
     const found = aiNumber(request.params.id);
     if (!found) throw notFound('No active AI agent answers that number');
+    withinScope(request, found);
     const limit = v.integer(request.query?.limit, { name: 'limit', min: 1, max: 200, required: false, fallback: 50 });
     const items = db_
       .all('SELECT * FROM messages WHERE number_id = ? ORDER BY sent_at DESC LIMIT ?', [found.number.id, limit])
@@ -421,6 +469,7 @@ export default async function agentRoutes(app) {
   app.post('/ai-numbers/:id/messages', aiNumberConfig, async (request, reply) => {
     const found = aiNumber(request.params.id);
     if (!found) throw notFound('No active AI agent answers that number');
+    withinScope(request, found);
     const body = request.body || {};
     const parsed = normalizeNumber(v.str(body.to, { name: 'to', max: 40 }));
     if (!parsed.ok) throw badRequest(`to is not a valid number (${parsed.reason})`);
@@ -475,9 +524,9 @@ export default async function agentRoutes(app) {
   app.delete('/ai-numbers/messages/:id', aiNumberConfig, async (request) => {
     const row = db_.get('SELECT * FROM messages WHERE id = ?', [request.params.id]);
     if (!row) throw notFound('Message not found');
-    if (!row.number_id || !aiNumber(row.number_id)) {
-      throw forbidden('That text is not on a number an AI agent answers');
-    }
+    const found = row.number_id ? aiNumber(row.number_id) : null;
+    if (!found) throw forbidden('That text is not on a number an AI agent answers');
+    withinScope(request, found);
     return deleteMessage(row, { actor: 'ai-agent', ip: request.ip });
   });
 

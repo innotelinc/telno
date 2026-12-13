@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, relativeTime } from '../api.js';
 import {
   Badge,
@@ -53,6 +53,10 @@ export default function AiNumbers() {
   const [busy, setBusy] = useState('');
   const [form, setForm] = useState(BLANK);
   const [key, setKey] = useState('');
+  // A key is only valid for the number it was issued for, so the page remembers
+  // which number the visible key belongs to rather than showing it everywhere.
+  const [keyOwner, setKeyOwner] = useState('');
+  const [keyRow, setKeyRow] = useState('');
   const [keyError, setKeyError] = useState('');
 
   const load = async () => {
@@ -76,7 +80,8 @@ export default function AiNumbers() {
   const items = data?.items || [];
   const available = data?.available || [];
   const texts = items.reduce((sum, row) => sum + row.texts, 0);
-  const config = useMemo(() => (data ? snippet(data.mcp, key) : ''), [data, key]);
+  const selected = items.find((row) => row.id === keyRow) || items[0] || null;
+  const config = data ? snippet(data.mcp, selected && keyOwner === selected.agent.id ? key : '') : '';
 
   const copy = async (text, label) => {
     try {
@@ -87,17 +92,20 @@ export default function AiNumbers() {
     }
   };
 
-  const revealKey = async () => {
+  const issueKey = async () => {
+    if (!selected) return;
+    setBusy(`key:${selected.agent.id}`);
     setKeyError('');
     try {
-      const result = await api.get('/ai-numbers/key');
-      if (!result.configured) {
-        setKeyError('No agent key is set on this install. Add AGENT_TOOL_KEY to the environment.');
-        return;
-      }
+      const result = await api.post(`/ai-numbers/${selected.agent.id}/key`);
+      setData((current) => ({ ...current, items: result.items }));
       setKey(result.key);
+      setKeyOwner(selected.agent.id);
+      toast.success('Key issued', `Copy it now — it is shown once and ends ${result.hint}.`);
     } catch (err) {
       setKeyError(err.message);
+    } finally {
+      setBusy('');
     }
   };
 
@@ -106,6 +114,12 @@ export default function AiNumbers() {
     try {
       const result = await api.post('/ai-numbers', form);
       setData((current) => ({ ...current, items: result.items, available: result.available }));
+      // The new number's key comes back exactly once, with the assignment.
+      if (result.key) {
+        setKey(result.key);
+        setKeyOwner(result.item.agent.id);
+        setKeyRow(result.item.id);
+      }
       setOpen(false);
       setForm(BLANK);
       toast.success(
@@ -172,7 +186,11 @@ export default function AiNumbers() {
           value={items.filter((row) => row.agent.status === 'active').length}
           foot={items.some((row) => row.agent.status !== 'active') ? 'Some are paused' : 'All answering'}
         />
-        <Stat label="MCP key" value={data?.mcp?.hasKey ? 'Set' : 'Missing'} foot="AGENT_TOOL_KEY" />
+        <Stat
+          label="Number keys"
+          value={items.filter((row) => row.keyHint).length}
+          foot={`of ${items.length} issued`}
+        />
       </div>
 
       <Card
@@ -259,25 +277,45 @@ export default function AiNumbers() {
         }
       >
         <p className="tiny dim" style={{ marginTop: 0 }}>
-          Register this with an MCP client (Claude Desktop, Cursor, or the runtime that runs your agent). The key is
-          the install&apos;s agent key: it protects every agent tool, so it is shown only to an owner and never
-          included until you ask for it.
+          Register this with an MCP client (Claude Desktop, Cursor, or the runtime that runs your agent). Each AI
+          Number has a key of its own: it opens that number&apos;s texts and nothing else, so a customer&apos;s agent
+          never holds the install key that protects every agent tool. A key is shown once — issuing another revokes
+          the previous one.
         </p>
-        <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
-          <code className="tiny mono">{data?.mcp ? `${data.mcp.command} ${data.mcp.args.join(' ')}` : '—'}</code>
-          {key ? (
-            <Badge tone="warning">key revealed</Badge>
+        <div className="row wrap" style={{ gap: 8, alignItems: 'flex-end' }}>
+          <Select
+            label="Number"
+            value={selected?.id || ''}
+            onChange={(event) => setKeyRow(event.target.value)}
+            hint="The configuration below carries this number's key."
+          >
+            {items.map((row) => (
+              <option key={row.id} value={row.id}>
+                {row.display}
+                {row.agent?.name ? ` · ${row.agent.name}` : ''}
+              </option>
+            ))}
+          </Select>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon="key"
+            disabled={!selected}
+            loading={busy === `key:${selected?.agent.id}`}
+            onClick={issueKey}
+          >
+            {selected?.keyHint ? 'Rotate key' : 'Issue key'}
+          </Button>
+          {selected?.keyHint ? (
+            <Badge tone="neutral">current key ends {selected.keyHint}</Badge>
           ) : (
-            <Button size="sm" variant="ghost" icon="key" onClick={revealKey}>
-              Include the key
-            </Button>
+            <Badge tone="warning">no key yet</Badge>
           )}
-          {key ? (
-            <Button size="sm" variant="ghost" icon="x" onClick={() => setKey('')}>
-              Hide
-            </Button>
-          ) : null}
+          {key && keyOwner === selected?.agent.id ? <Badge tone="warning">key revealed</Badge> : null}
         </div>
+        <p className="tiny dim" style={{ margin: '8px 0 0' }}>
+          <code className="tiny mono">{data?.mcp ? `${data.mcp.command} ${data.mcp.args.join(' ')}` : '—'}</code>
+        </p>
         {keyError ? (
           <p className="tiny" style={{ color: 'var(--danger)', margin: '8px 0 0' }}>
             {keyError}

@@ -448,6 +448,107 @@ export function FaxTab() {
   );
 }
 
+/**
+ * The AI Numbers on this account, and the key their agent uses.
+ *
+ * A number sold as an AI Number carries its own credential: the customer issues
+ * it here, pastes it into their MCP client, and the agent reads and sends on
+ * that line without holding the install key that opens every agent tool.
+ */
+function AiNumbersCard() {
+  const toast = useToast();
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [issued, setIssued] = useState(null);
+
+  useEffect(() => {
+    api
+      .get('/me/ai-numbers')
+      .then(setData)
+      .catch(() => setData({ enabled: false, items: [] }));
+  }, []);
+
+  const snippetFor = (key) =>
+    `TELNO_BASE_URL=${data?.mcp?.baseUrl || ''}\nTELNO_AGENT_KEY=${key}`;
+
+  const copy = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('Copied', 'Paste it into your MCP client.');
+    } catch {
+      toast.error('Could not copy', 'Select the text and copy it by hand.');
+    }
+  };
+
+  const issue = async (row) => {
+    setBusy(row.agentId);
+    try {
+      const result = await api.post(`/me/ai-numbers/${row.agentId}/key`);
+      setIssued({ agentId: row.agentId, key: result.key });
+      setData(await api.get('/me/ai-numbers'));
+      toast.success('Key issued', `Copy it now — it is shown once and ends ${result.hint}.`);
+    } catch (err) {
+      toast.error('Could not issue a key', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  if (!data?.enabled || !data.items?.length) return null;
+
+  return (
+    <Card title="AI Numbers" subtitle="Lines an AI agent answers, with a key for its client">
+      <div className="stack" style={{ gap: 14 }}>
+        {data.items.map((row) => (
+          <div key={row.agentId} className="stack" style={{ gap: 8 }}>
+            <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+              <strong className="num">{row.number}</strong>
+              <span className="tiny dim">{row.agent}</span>
+              <Badge tone={row.status === 'active' ? 'success' : 'warning'}>{row.status}</Badge>
+              <span className="tiny dim">
+                {row.texts} text{row.texts === 1 ? '' : 's'}
+                {row.keyHint ? ` · key ending ${row.keyHint}` : ' · no key yet'}
+              </span>
+              <Button size="sm" variant="ghost" icon="key" loading={busy === row.agentId} onClick={() => issue(row)}>
+                {row.keyHint ? 'New key' : 'Issue key'}
+              </Button>
+            </div>
+            {issued?.agentId === row.agentId ? (
+              <div className="stack" style={{ gap: 6 }}>
+                <pre
+                  className="mono tiny"
+                  style={{
+                    margin: 0,
+                    padding: 12,
+                    borderRadius: 8,
+                    background: 'var(--surface-2, rgba(127,127,127,0.08))',
+                    overflowX: 'auto',
+                    whiteSpace: 'pre',
+                  }}
+                >
+                  {snippetFor(issued.key)}
+                </pre>
+                <div className="row" style={{ gap: 8 }}>
+                  <Button size="sm" variant="primary" icon="copy" onClick={() => copy(snippetFor(issued.key))}>
+                    Copy
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setIssued(null)}>
+                    Done
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ))}
+        <p className="tiny dim" style={{ margin: 0 }}>
+          Paste this into the MCP client that runs your agent. The key opens this number&apos;s texts and nothing else;
+          issuing a new one revokes the old one. A delete removes the text here and at the carrier.
+        </p>
+      </div>
+    </Card>
+  );
+}
+
 export function AgentsTab() {
   const toast = useToast();
   const [items, setItems] = useState(null);
@@ -526,6 +627,7 @@ export function AgentsTab() {
   if (!items.length) {
     return (
       <div className="stack" style={{ gap: 14 }}>
+        <AiNumbersCard />
         {toolsCard}
         <Card title="Voice agents" subtitle="Agents answering your numbers">
           <Empty icon="wave" title="No agent on your numbers yet">
@@ -539,6 +641,7 @@ export function AgentsTab() {
 
   return (
     <div className="stack" style={{ gap: 14 }}>
+      <AiNumbersCard />
       {toolsCard}
       {items.map((agent) => (
         <Card

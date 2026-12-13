@@ -299,6 +299,11 @@ function migrate(db) {
     // — a decline after a fulfil, or a double click — crediting the account
     // twice for money it only paid once.
     ['number_requests', 'deposit_returned_at', 'TEXT'],
+    // An AI Number may authenticate as itself. The hash is what the platform
+    // checks; the last four characters are what an operator can read back to
+    // tell two issued keys apart. The key itself is shown once, when issued.
+    ['voice_agents', 'agent_key_hash', 'TEXT'],
+    ['voice_agents', 'agent_key_hint', "TEXT NOT NULL DEFAULT ''"],
   ];
   for (const [table, column, type] of additions) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((existing) => existing.name === column)) {

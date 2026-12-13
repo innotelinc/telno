@@ -31,6 +31,7 @@ import * as stalwart from '../lib/stalwart.js';
 import { applyAfterChange } from '../telephony/index.js';
 import { applyListened, removeSpoolMessage } from '../lib/voicemail-sync.js';
 import { deleteMessage } from '../lib/sms.js';
+import { mintAgentKey } from '../lib/agent-keys.js';
 
 /**
  * A customer's own corner of the platform.
@@ -604,6 +605,79 @@ export default async function meRoutes(app) {
     db_.run(`UPDATE voice_agents SET ${sets}, updated_at = ? WHERE id = ?`, [...Object.values(patch), now(), row.id]);
     logEvent({ actor: request.account.email, action: 'me.agent_updated', subject: row.name, detail: JSON.stringify(patch), ip: request.ip });
     return { agent: agentView(db_.get('SELECT * FROM voice_agents WHERE id = ?', [row.id]), scope) };
+  });
+
+  /**
+   * The AI Numbers on this account: the lines an agent answers, and the key its
+   * client uses.
+   *
+   * The line and the texts are the customer's. The key is issued here, because
+   * connecting an agent is what the subscription is for — an operator should
+   * not have to relay a secret over the phone. Only the hint comes back on a
+   * read; the key itself is in the answer that issued it and nowhere else.
+   */
+  app.get('/me/ai-numbers', async (request) => {
+    if (!voiceAgentsEntitled(request.account)) {
+      return { enabled: false, items: [], mcp: null };
+    }
+    const mcp = {
+      command: 'node',
+      args: ['/app/mcp/ai-numbers.js'],
+      baseUrl: String(config.publicUrl || '').replace(/\/+$/, ''),
+    };
+    const scope = ownedScope(request.account.id);
+    if (!scope.numberIds.length) return { enabled: true, items: [], mcp };
+    const rows = db_.all(
+      `SELECT a.id, a.name, a.status, a.agent_key_hint,
+              n.id AS number_id, n.e164, n.region,
+              (SELECT COUNT(*) FROM messages m WHERE m.number_id = n.id) AS texts,
+              (SELECT MAX(m.sent_at) FROM messages m WHERE m.number_id = n.id) AS last_text_at
+         FROM voice_agents a
+         JOIN numbers n ON n.id = a.number_id
+        WHERE ${inList('a.number_id', scope.numberIds)}
+        ORDER BY n.e164`,
+      scope.numberIds
+    );
+    return {
+      enabled: true,
+      mcp,
+      items: rows.map((row) => ({
+        agentId: row.id,
+        agent: row.name,
+        status: row.status,
+        e164: row.e164,
+        number: formatNumber(row.e164),
+        region: row.region || '',
+        texts: row.texts || 0,
+        lastTextAt: row.last_text_at || null,
+        keyHint: row.agent_key_hint || '',
+      })),
+    };
+  });
+
+  /** A new key for one of this account's AI Numbers; the old one stops working. */
+  app.post('/me/ai-numbers/:agentId/key', async (request) => {
+    if (!voiceAgentsEntitled(request.account)) {
+      throw forbidden('Voice agents are an add-on. Add it to your plan to manage an agent.');
+    }
+    const scope = ownedScope(request.account.id);
+    const row = db_.get('SELECT * FROM voice_agents WHERE id = ?', [request.params.agentId]);
+    if (!row || !scope.numberIds.includes(row.number_id)) throw notFound('That AI Number is not on your account');
+    const minted = mintAgentKey();
+    db_.run('UPDATE voice_agents SET agent_key_hash = ?, agent_key_hint = ?, updated_at = ? WHERE id = ?', [
+      minted.hash,
+      minted.hint,
+      now(),
+      row.id,
+    ]);
+    logEvent({
+      actor: request.account.email,
+      action: 'me.ai_number_key_issued',
+      subject: row.name,
+      detail: `new key ending ${minted.hint}`,
+      ip: request.ip,
+    });
+    return { agentId: row.id, key: minted.key, hint: minted.hint };
   });
 
   /**

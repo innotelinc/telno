@@ -5,6 +5,7 @@ import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
 import { phoneTextsToken, phoneTextsUrl } from '../lib/phone-texts.js';
 import * as v from '../lib/validate.js';
+import { mintAgentKey } from '../lib/agent-keys.js';
 
 /**
  * AI Numbers in the console.
@@ -35,13 +36,16 @@ const itemView = (row) => ({
   agent: { id: row.agent_id, name: row.agent_name, status: row.agent_status },
   texts: row.texts || 0,
   lastTextAt: row.last_text_at || null,
+  // The last four characters of the number's own key, or '' when it has none.
+  // The key itself is not stored in a readable form and is shown only once.
+  keyHint: row.agent_key_hint || '',
 });
 
 const assigned = () =>
   db_
     .all(
       `SELECT n.id, n.e164, n.region, n.carrier, n.status,
-              a.id AS agent_id, a.name AS agent_name, a.status AS agent_status,
+              a.id AS agent_id, a.name AS agent_name, a.status AS agent_status, a.agent_key_hint,
               (SELECT COUNT(*) FROM messages m WHERE m.number_id = n.id) AS texts,
               (SELECT MAX(sent_at) FROM messages m WHERE m.number_id = n.id) AS last_text_at
          FROM voice_agents a
@@ -140,9 +144,13 @@ export default async function aiNumbersRoutes(app) {
       'Thanks for calling. This is the AI assistant — how can I help?';
 
     const id = newId('vag_');
+    // The number is sold with a credential of its own; it is returned once, in
+    // the reply that created it, and never again.
+    const minted = mintAgentKey();
     db_.run(
-      `INSERT INTO voice_agents (id, name, voice, language, model, greeting, prompt, number_id, status, record_inbound, record_outbound)
-       VALUES (?, ?, ?, ?, ?, ?, '', ?, 'active', 0, 0)`,
+      `INSERT INTO voice_agents (id, name, voice, language, model, greeting, prompt, number_id, status,
+                                 record_inbound, record_outbound, agent_key_hash, agent_key_hint)
+       VALUES (?, ?, ?, ?, ?, ?, '', ?, 'active', 0, 0, ?, ?)`,
       [
         id,
         name,
@@ -151,6 +159,8 @@ export default async function aiNumbersRoutes(app) {
         'telno-voice-1',
         greeting,
         number.id,
+        minted.hash,
+        minted.hint,
       ]
     );
     logEvent({
@@ -161,7 +171,35 @@ export default async function aiNumbersRoutes(app) {
       ip: request.ip,
     });
     reply.status(201);
-    return { item: item(id), items: assigned(), available: available() };
+    return { item: item(id), items: assigned(), available: available(), key: minted.key };
+  });
+
+  /**
+   * Issue a new key for one AI Number.
+   *
+   * Rotation is the same call as issue: the old key stops working the moment
+   * the hash is replaced, which is exactly what a customer who thinks a key
+   * leaked needs. The plaintext is in the answer and nowhere else.
+   */
+  app.post('/ai-numbers/:agentId/key', { preHandler: app.requireRole('owner') }, async (request) => {
+    const agent = db_.get('SELECT * FROM voice_agents WHERE id = ?', [request.params.agentId]);
+    if (!agent) throw notFound('AI agent not found');
+    if (!agent.number_id) throw badRequest('That agent is not attached to a number');
+    const minted = mintAgentKey();
+    db_.run('UPDATE voice_agents SET agent_key_hash = ?, agent_key_hint = ?, updated_at = ? WHERE id = ?', [
+      minted.hash,
+      minted.hint,
+      now(),
+      agent.id,
+    ]);
+    logEvent({
+      actor: request.account?.email || 'console',
+      action: 'ai_number.key_issued',
+      subject: agent.name,
+      detail: `new key ending ${minted.hint}`,
+      ip: request.ip,
+    });
+    return { agentId: agent.id, key: minted.key, hint: minted.hint, items: assigned() };
   });
 
   /**
