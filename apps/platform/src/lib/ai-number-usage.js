@@ -41,6 +41,7 @@ export function messageUsageByNumber(numberIds, reference = new Date()) {
        FROM messages
       WHERE number_id IN (${ids.map(() => '?').join(', ')})
         AND sent_at >= ? AND sent_at < ?
+        AND status <> 'failed'
       GROUP BY number_id, direction`,
     [...ids, start, end]
   );

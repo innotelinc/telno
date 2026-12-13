@@ -66,11 +66,11 @@ for (const [id, name, numberId] of [
   );
 }
 
-function addText(numberId, direction, sentAt, body = 'hello') {
+function addText(numberId, direction, sentAt, body = 'hello', status = '') {
   db_.run(
     `INSERT INTO messages (id, channel, direction, number_id, from_e164, to_e164, body, status, sent_at)
      VALUES (?, 'sms', ?, ?, '', '', ?, ?, ?)`,
-    [newId('msg_'), direction, numberId, body, direction === 'inbound' ? 'received' : 'sent', sentAt]
+    [newId('msg_'), direction, numberId, body, status || (direction === 'inbound' ? 'received' : 'sent'), sentAt]
   );
 }
 
@@ -83,6 +83,8 @@ const lastMonth = new Date(Date.parse(start) - 86_400_000).toISOString();
 addText(myNumber, 'inbound', thisMonth);
 addText(myNumber, 'inbound', thisMonth);
 addText(myNumber, 'outbound', thisMonth);
+// A send the carrier refused is a row, but not a text the line carried.
+addText(myNumber, 'outbound', thisMonth, 'refused by the carrier', 'failed');
 addText(myNumber, 'inbound', lastMonth, 'before the meter');
 for (let i = 0; i < 5; i += 1) addText(otherNumber, 'inbound', thisMonth);
 
@@ -118,7 +120,7 @@ test('usage counts this month on the requested numbers only', () => {
   assert.deepEqual(
     { sent: usage.get(myNumber).sent, received: usage.get(myNumber).received, total: usage.get(myNumber).total },
     { sent: 1, received: 2, total: 3 },
-    'the text from last month and the other line are not in this month\'s count'
+    'last month, the other line and the carrier-refused send are not counted'
   );
 });
 
