@@ -66,6 +66,9 @@ const STARTER_PLANS = [
     description:
       'One number assigned to an AI agent: it answers the calls, replies to texts and gives the agent the tools to read and send messages over MCP. Built for agents that need a line of their own.',
     price_cents: 3900,
+    // A line for an agent is a line that texts; the allowance is part of the
+    // bundle rather than a surprise on the first invoice.
+    included_messages: 1000,
     interval: 'month',
     features: ['ai-numbers', 'calling', 'sms', 'voicemail', 'voice-agents'],
     sort_order: 5,
@@ -255,9 +258,9 @@ export function seedCommerce() {
     const id = newId('pln_');
     db_.run(
       `INSERT INTO plans (id, slug, name, tagline, description, price_cents, currency, interval,
-                          seats, included_minutes, minutes_unlimited, audience, internal, is_default,
-                          featured, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, 1, 0, 1, ?, ?, ?, ?, ?)`,
+                          seats, included_minutes, included_messages, minutes_unlimited, audience,
+                          internal, is_default, featured, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, 'USD', ?, 1, 0, ?, 1, ?, ?, ?, ?, ?)`,
       [
         id,
         plan.slug,
@@ -266,6 +269,7 @@ export function seedCommerce() {
         plan.description,
         plan.price_cents,
         plan.interval,
+        plan.included_messages || 0,
         plan.audience,
         plan.internal || 0,
         plan.is_default || 0,
@@ -277,6 +281,10 @@ export function seedCommerce() {
       db_.run("INSERT OR IGNORE INTO plan_features (plan_id, feature_key, mode) VALUES (?, ?, 'included')", [id, key]);
     }
   }
+  // An install that seeded AI Numbers before the allowance existed gets it
+  // once. A row an operator has deliberately set to another figure (or cleared)
+  // is left alone, which is why this only fills the unset value.
+  db_.run("UPDATE plans SET included_messages = 1000 WHERE slug = 'ai-numbers' AND included_messages = 0");
   ensureAddonCatalog();
 }
 
@@ -394,6 +402,9 @@ export const planView = (row, features = []) => ({
   interval: row.interval,
   seats: row.seats,
   includedMinutes: row.included_minutes,
+  // The monthly text allowance the plan carries; zero on every plan but AI
+  // Numbers, and what the usage meter divides by.
+  includedMessages: row.included_messages ?? 0,
   // A flat-rate plan says "unlimited" rather than printing a meter nobody
   // watches; the flag travels with the plan so every page agrees.
   minutesUnlimited: !!row.minutes_unlimited,
@@ -474,6 +485,7 @@ export function savePlan(payload, { id = '' } = {}) {
     interval: payload.interval,
     seats: payload.seats,
     included_minutes: payload.includedMinutes,
+    included_messages: payload.includedMessages,
     minutes_unlimited: payload.minutesUnlimited,
     audience: payload.audience,
     active: payload.active,
@@ -492,6 +504,7 @@ export function savePlan(payload, { id = '' } = {}) {
       interval: 'interval',
       seats: 'seats',
       included_minutes: 'included_minutes',
+      included_messages: 'included_messages',
       minutes_unlimited: 'minutes_unlimited',
       audience: 'audience',
       active: 'active',
@@ -517,8 +530,8 @@ export function savePlan(payload, { id = '' } = {}) {
   const newPlanId = newId('pln_');
   db_.run(
     `INSERT INTO plans (id, slug, name, tagline, description, price_cents, currency, interval, seats,
-                        included_minutes, minutes_unlimited, audience, active, featured, sort_order)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        included_minutes, included_messages, minutes_unlimited, audience, active, featured, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       newPlanId,
       fields.slug || `plan-${newPlanId.slice(-6)}`,
@@ -530,6 +543,7 @@ export function savePlan(payload, { id = '' } = {}) {
       fields.interval || 'month',
       fields.seats ?? 1,
       fields.included_minutes ?? 0,
+      fields.included_messages ?? 0,
       // A new plan is flat rate with unlimited calling unless told otherwise.
       fields.minutes_unlimited ?? 1,
       fields.audience || 'business',

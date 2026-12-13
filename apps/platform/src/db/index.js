@@ -304,6 +304,10 @@ function migrate(db) {
     // tell two issued keys apart. The key itself is shown once, when issued.
     ['voice_agents', 'agent_key_hash', 'TEXT'],
     ['voice_agents', 'agent_key_hint', "TEXT NOT NULL DEFAULT ''"],
+    // The AI Numbers plan includes a monthly text allowance. It lives on the
+    // plan so the bundle can change without a deploy, and so every surface that
+    // reads a plan reads the allowance from the same row as its price.
+    ['plans', 'included_messages', 'INTEGER NOT NULL DEFAULT 0'],
   ];
   for (const [table, column, type] of additions) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((existing) => existing.name === column)) {

@@ -86,6 +86,9 @@ export default function Billing() {
   const [rent, setRent] = useState(null);
   const [invoiceItems, setInvoiceItems] = useState([]);
   const [lineForm, setLineForm] = useState({ description: '', amount: '' });
+  // AI Numbers carry a monthly text allowance; usage belongs beside the rent
+  // because it is what the subscription is metered on.
+  const [aiUsage, setAiUsage] = useState(null);
   // A promotion is a negative line on one invoice, so it is recorded rather
   // than quietly overwriting the amount.
   const [promoFor, setPromoFor] = useState(null);
@@ -94,7 +97,7 @@ export default function Billing() {
 
   const load = async () => {
     try {
-      const [data, dunning, rentData, hookData, people] = await Promise.all([
+      const [data, dunning, rentData, hookData, people, aiNumbers] = await Promise.all([
         api.get(`/billing/invoices${tab ? `?status=${tab}` : ''}`),
         api.get('/billing/accounts'),
         api.get('/billing/rent'),
@@ -102,6 +105,7 @@ export default function Billing() {
         // invoices still have to load.
         api.get('/billing/payments/webhook').catch(() => null),
         api.get('/billing/customers').catch(() => null),
+        api.get('/ai-numbers').catch(() => null),
       ]);
       setItems(data.items);
       setSummary(data.summary);
@@ -111,6 +115,7 @@ export default function Billing() {
       setCustomerSummary(people?.summary || null);
       setRent(rentData);
       setWebhook(hookData?.webhook || null);
+      setAiUsage(aiNumbers);
     } catch (err) {
       toast.error('Could not load billing', err.message);
     } finally {
@@ -759,6 +764,49 @@ export default function Billing() {
         <Stat label="Paid" value={summary?.paidCount ?? '—'} foot="Settled" />
         <Stat label="Currencies" value={summary?.currencies ?? '—'} foot="Reported separately" />
       </div>
+
+      {aiUsage?.items?.length ? (
+        <Card
+          title="AI Numbers usage"
+          subtitle={`Texts this month against each line's ${(aiUsage.plan?.includedMessages || 0).toLocaleString()} included`}
+        >
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Number</th>
+                  <th>Agent</th>
+                  <th className="align-right">Sent</th>
+                  <th className="align-right">Received</th>
+                  <th className="align-right">This month</th>
+                  <th className="align-right">Remaining</th>
+                </tr>
+              </thead>
+              <tbody>
+                {aiUsage.items.map((row) => (
+                  <tr key={row.id}>
+                    <td className="tiny mono nowrap">{row.display}</td>
+                    <td className="tiny">{row.agent?.name || '—'}</td>
+                    <td className="align-right tiny mono">{row.usage?.sent ?? 0}</td>
+                    <td className="align-right tiny mono">{row.usage?.received ?? 0}</td>
+                    <td className="align-right tiny mono">{row.usage?.total ?? 0}</td>
+                    <td className="align-right tiny mono">
+                      {row.usage?.remaining ?? '—'}
+                      {row.usage?.overage ? (
+                        <span style={{ color: 'var(--danger)' }}> · {row.usage.overage} over</span>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="tiny dim" style={{ margin: '10px 0 0' }}>
+            Counted from the first of the month (UTC). The allowance is part of the plan, not an extra line on the
+            invoice; overage is shown so a line that outgrows its bundle is visible before renewal.
+          </p>
+        </Card>
+      ) : null}
 
       {summary?.byCurrency?.length ? (
         <Card title="Outstanding by currency" subtitle="Open plus overdue, per currency — never summed across">

@@ -6,6 +6,7 @@ import { logEvent } from '../lib/audit.js';
 import { phoneTextsToken, phoneTextsUrl } from '../lib/phone-texts.js';
 import * as v from '../lib/validate.js';
 import { mintAgentKey } from '../lib/agent-keys.js';
+import { includedMessages, messageUsageByNumber, usageView } from '../lib/ai-number-usage.js';
 
 /**
  * AI Numbers in the console.
@@ -41,18 +42,21 @@ const itemView = (row) => ({
   keyHint: row.agent_key_hint || '',
 });
 
-const assigned = () =>
-  db_
-    .all(
-      `SELECT n.id, n.e164, n.region, n.carrier, n.status,
-              a.id AS agent_id, a.name AS agent_name, a.status AS agent_status, a.agent_key_hint,
-              (SELECT COUNT(*) FROM messages m WHERE m.number_id = n.id) AS texts,
-              (SELECT MAX(sent_at) FROM messages m WHERE m.number_id = n.id) AS last_text_at
-         FROM voice_agents a
-         JOIN numbers n ON n.id = a.number_id
-        ORDER BY n.e164`
-    )
-    .map(itemView);
+const assigned = (allowance = 0) => {
+  const rows = db_.all(
+    `SELECT n.id, n.e164, n.region, n.carrier, n.status,
+            a.id AS agent_id, a.name AS agent_name, a.status AS agent_status, a.agent_key_hint,
+            (SELECT COUNT(*) FROM messages m WHERE m.number_id = n.id) AS texts,
+            (SELECT MAX(sent_at) FROM messages m WHERE m.number_id = n.id) AS last_text_at
+       FROM voice_agents a
+       JOIN numbers n ON n.id = a.number_id
+      ORDER BY n.e164`
+  );
+  // One query for every line: the meter is per month, while `texts` above is
+  // the whole inbox the page opens on.
+  const usage = messageUsageByNumber(rows.map((row) => row.id));
+  return rows.map((row) => ({ ...itemView(row), usage: usageView(usage.get(row.id), allowance) }));
+};
 
 const available = () =>
   db_
@@ -88,21 +92,44 @@ export default async function aiNumbersRoutes(app) {
    * The key itself is not in this answer: it is the write credential for every
    * agent tool, so it is read separately and only by an owner.
    */
-  app.get('/ai-numbers', staff, async () => ({
-    items: assigned(),
-    available: available(),
-    plan: { slug: 'ai-numbers', name: 'AI Numbers', priceCents: 3900, currency: 'USD', interval: 'month' },
-    mcp: {
-      command: 'node',
-      args: [MCP_ARG],
-      baseUrl: String(config.publicUrl || '').replace(/\/+$/, ''),
-      hasKey: !!String(config.agent.key || ''),
-    },
-    phone: {
-      url: phoneTextsToken() ? phoneTextsUrl() : '',
-      configured: !!phoneTextsToken(),
-    },
-  }));
+  app.get('/ai-numbers', staff, async () => {
+    const planRow = db_.get("SELECT * FROM plans WHERE slug = 'ai-numbers'");
+    const allowance = includedMessages(planRow);
+    const items = assigned(allowance);
+    const totals = items.reduce(
+      (sum, row) => ({
+        sent: sum.sent + row.usage.sent,
+        received: sum.received + row.usage.received,
+        total: sum.total + row.usage.total,
+      }),
+      { sent: 0, received: 0, total: 0 }
+    );
+    return {
+      items,
+      available: available(),
+      plan: {
+        slug: 'ai-numbers',
+        name: planRow?.name || 'AI Numbers',
+        priceCents: planRow?.price_cents ?? 3900,
+        currency: planRow?.currency || 'USD',
+        interval: planRow?.interval || 'month',
+        includedMessages: allowance,
+      },
+      // The allowance is per line, but the console's first question is how much
+      // of the bundle the whole account has used this month.
+      usage: usageView(totals, allowance),
+      mcp: {
+        command: 'node',
+        args: [MCP_ARG],
+        baseUrl: String(config.publicUrl || '').replace(/\/+$/, ''),
+        hasKey: !!String(config.agent.key || ''),
+      },
+      phone: {
+        url: phoneTextsToken() ? phoneTextsUrl() : '',
+        configured: !!phoneTextsToken(),
+      },
+    };
+  });
 
   /** The agent key, for the owner pasting a client configuration. */
   app.get('/ai-numbers/key', { preHandler: app.requireRole('owner') }, async () => ({

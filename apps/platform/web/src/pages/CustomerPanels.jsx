@@ -506,7 +506,7 @@ function AiNumbersCard() {
               <span className="tiny dim">{row.agent}</span>
               <Badge tone={row.status === 'active' ? 'success' : 'warning'}>{row.status}</Badge>
               <span className="tiny dim">
-                {row.texts} text{row.texts === 1 ? '' : 's'}
+                {row.usage ? `${row.usage.total} of ${row.usage.allowance.toLocaleString()} texts this month` : `${row.texts} text${row.texts === 1 ? '' : 's'}`}
                 {row.keyHint ? ` · key ending ${row.keyHint}` : ' · no key yet'}
               </span>
               <Button size="sm" variant="ghost" icon="key" loading={busy === row.agentId} onClick={() => issue(row)}>

@@ -937,6 +937,9 @@ CREATE TABLE IF NOT EXISTS plans (
   -- Kept for a metered plan should one come back; a consumer plan leaves it at
   -- zero and sets minutes_unlimited instead.
   included_minutes INTEGER NOT NULL DEFAULT 0,
+  -- The texts an AI Numbers line may carry each month. Zero states no
+  -- allowance; every other plan leaves it there and the AI Numbers plan sets it.
+  included_messages INTEGER NOT NULL DEFAULT 0,
   -- 1 means the plan sells unlimited calling and shows no minute meter.
   minutes_unlimited INTEGER NOT NULL DEFAULT 1,
   -- Who the plan is sold to. The public pages group by this, so a home plan

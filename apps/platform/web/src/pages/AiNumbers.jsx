@@ -180,7 +180,15 @@ export default function AiNumbers() {
 
       <div className="grid stats">
         <Stat label="AI Numbers" value={items.length} foot="DIDs an agent answers" />
-        <Stat label="Texts" value={texts} foot="Across every AI Number" />
+        <Stat
+          label="Texts this month"
+          value={data?.usage?.total ?? texts}
+          foot={
+            data?.plan?.includedMessages
+              ? `of ${data.plan.includedMessages.toLocaleString()} included`
+              : 'Across every AI Number'
+          }
+        />
         <Stat
           label="Active agents"
           value={items.filter((row) => row.agent.status === 'active').length}
@@ -209,7 +217,7 @@ export default function AiNumbers() {
                 <tr>
                   <th>Number</th>
                   <th>Agent</th>
-                  <th>Texts</th>
+                  <th>Texts (mo)</th>
                   <th>Last text</th>
                   <th className="align-right">Actions</th>
                 </tr>
@@ -227,7 +235,12 @@ export default function AiNumbers() {
                         <span className="tiny">{row.agent.name}</span>
                       </div>
                     </td>
-                    <td className="tiny num">{row.texts}</td>
+                    <td className="tiny num">
+                      {row.usage?.total ?? row.texts}
+                      {row.usage?.allowance ? (
+                        <span className="dim"> / {row.usage.allowance.toLocaleString()}</span>
+                      ) : null}
+                    </td>
                     <td className="tiny dim nowrap">{row.lastTextAt ? relativeTime(row.lastTextAt) : '—'}</td>
                     <td className="align-right">
                       <a className="btn ghost sm" href="/messages">

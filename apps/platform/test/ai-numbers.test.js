@@ -24,6 +24,8 @@ test('AI Numbers is seeded, priced and on the public catalog', () => {
   assert.ok(plan, 'the plan is on sale');
   assert.equal(plan.name, 'AI Numbers');
   assert.equal(plan.priceCents, 3900);
+  // The bundle is part of the product: a line for an agent texts.
+  assert.equal(plan.includedMessages, 1000);
   assert.equal(plan.currency, 'USD');
   assert.equal(plan.interval, 'month');
   assert.equal(plan.audience, 'business');

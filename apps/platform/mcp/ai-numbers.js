@@ -32,7 +32,7 @@ const TOOLS = [
   {
     name: 'list_ai_numbers',
     description:
-      'List the phone numbers assigned to AI agents on this Telno install, with the agent that answers each one.',
+      'List the phone numbers assigned to AI agents on this Telno install, with the agent that answers each one and the texts it has carried this month against its allowance.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {

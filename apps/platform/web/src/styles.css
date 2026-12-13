@@ -1680,6 +1680,40 @@ table.table {
 }
 .site-domains a:hover { color: var(--text); border-color: var(--accent); }
 
+.site-ai {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 860px) { .site-ai { grid-template-columns: 1fr; } }
+.site-ai-panel,
+.site-ai-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 26px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.012));
+}
+.site-ai-plan { border-color: rgba(111, 102, 255, 0.5); background: var(--accent-soft); }
+.site-ai h2 { margin: 0; font-size: clamp(1.5rem, 3vw, 2.1rem); letter-spacing: -0.03em; line-height: 1.1; }
+.site-ai p { margin: 0; color: var(--text-2); line-height: 1.6; }
+.site-ai-bullets { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 10px; }
+.site-ai-bullets li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 0.88rem;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+.site-ai-bullets svg { color: var(--success); flex: none; margin-top: 3px; }
+.site-ai-price { display: flex; align-items: baseline; gap: 4px; }
+.site-ai-price strong { font-size: 2rem; letter-spacing: -0.03em; }
+.site-ai-plan .site-list { flex: 1; }
+
 .site-features {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));

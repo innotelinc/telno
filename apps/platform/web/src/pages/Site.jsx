@@ -165,6 +165,9 @@ export default function Site() {
   }, [pricing]);
 
   const defaultPlan = (pricing?.plans || []).find((plan) => plan.isDefault) || pricing?.plans?.[0];
+  // The AI Numbers plan is the featured one; the section below is rendered from
+  // its row so the copy, the price and the allowance cannot drift from checkout.
+  const aiPlan = (pricing?.plans || []).find((plan) => plan.slug === 'ai-numbers');
   const canonical = domains.find((domain) => domain.host === (pricing?.brand?.domain || domains[0]?.host)) || domains[0];
 
   return (
@@ -179,6 +182,7 @@ export default function Site() {
 
         <nav className="site-links" aria-label="Sections">
           <a href="#product">Product</a>
+          <a href="#ai-numbers">AI Numbers</a>
           <a href="#how">How it works</a>
           <a href="#pricing">Pricing</a>
           <a href="#signup">Sign up</a>
@@ -374,6 +378,64 @@ export default function Site() {
             </article>
           </div>
         </section>
+
+        {aiPlan ? (
+          <section id="ai-numbers" className="site-section">
+            <div className="site-ai">
+              <div className="site-ai-panel">
+                <span className="site-eyebrow">AI Numbers</span>
+                <h2>A phone number that belongs to an AI agent.</h2>
+                <p>
+                  One line, one persona, and an inbox the agent can work. Calls are answered with a greeting you
+                  write; texts land in the same console your team uses; and over MCP the agent reads, replies and
+                  deletes — on its own number, with a key that opens nothing else.
+                </p>
+                <ul className="site-ai-bullets">
+                  <li>
+                    <Icon name="check" size={14} />
+                    <span>Answers inbound calls with a greeting you can edit at any time.</span>
+                  </li>
+                  <li>
+                    <Icon name="check" size={14} />
+                    <span>Reads, sends and deletes texts — a delete reaches the carrier, not only the console.</span>
+                  </li>
+                  <li>
+                    <Icon name="check" size={14} />
+                    <span>Its own MCP credential: the agent&apos;s tools reach that number and nothing else.</span>
+                  </li>
+                  <li>
+                    <Icon name="check" size={14} />
+                    <span>
+                      {aiPlan.includedMessages
+                        ? `${aiPlan.includedMessages.toLocaleString()} texts a month included with the line.`
+                        : 'Texting, voicemail and the agent tools in one line.'}
+                    </span>
+                  </li>
+                </ul>
+              </div>
+              <div className="site-ai-plan">
+                <span className="tiny dim">The plan</span>
+                <div className="site-ai-price">
+                  <strong>{money(aiPlan.priceCents, aiPlan.currency)}</strong>
+                  <span className="tiny dim">/{aiPlan.interval}</span>
+                </div>
+                <p className="tiny muted">{aiPlan.tagline}</p>
+                <ul className="site-list">
+                  {aiPlan.features.slice(0, 6).map((feature) => (
+                    <li key={feature.key}>{feature.label}</li>
+                  ))}
+                </ul>
+                <Button variant="primary" onClick={() => scrollToSignup(aiPlan)}>
+                  Choose {aiPlan.name}
+                </Button>
+                <p className="tiny dim" style={{ margin: 0 }}>
+                  Assign the number to the agent in the console, then connect the client with the key issued for that
+                  line.
+                </p>
+              </div>
+            </div>
+          </section>
+        ) : null}
 
         <section id="features" className="site-section">
           <div className="site-section-head">
