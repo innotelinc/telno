@@ -784,7 +784,12 @@ export default function Customer() {
           voiceAgents ? (
             <AgentsTab />
           ) : (
-            <VoiceAgentsAddon plans={data?.addonPlans || []} subscribeUrl={data?.subscribeUrl || '/subscribe'} />
+            <VoiceAgentsAddon
+              plans={(data?.addonPlans || []).filter((plan) =>
+                (plan.features || []).some((feature) => feature.key === 'voice-agents')
+              )}
+              subscribeUrl={data?.subscribeUrl || '/subscribe'}
+            />
           )
         ) : null}
 
@@ -917,6 +922,57 @@ export default function Customer() {
                   )}
                 </div>
               </div>
+            </Card>
+
+            <Card
+              title="Add-ons"
+              subtitle={
+                data?.plan?.name
+                  ? `Capability ${data.plan.name} does not include`
+                  : 'Capability sold on top of a plan'
+              }
+            >
+              {data?.addonPlans?.length ? (
+                <div className="stack" style={{ gap: 8 }}>
+                  {data.addonPlans.map((plan) => (
+                    <div
+                      key={plan.id}
+                      className="row wrap"
+                      style={{
+                        gap: 12,
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '10px 12px',
+                        border: '1px solid var(--border)',
+                        borderRadius: 10,
+                      }}
+                    >
+                      <div>
+                        <strong>{plan.name}</strong>
+                        <div className="tiny dim">{plan.tagline}</div>
+                      </div>
+                      <div className="row" style={{ gap: 12, alignItems: 'center' }}>
+                        <span className="mono">
+                          {money(plan.priceCents, plan.currency)}/{plan.interval}
+                        </span>
+                        <a
+                          className="btn primary sm"
+                          href={`${data?.subscribeUrl || '/subscribe'}?plan=${encodeURIComponent(plan.slug)}`}
+                        >
+                          Add it
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                  <span className="tiny dim">
+                    Billed with your subscription. An add-on can be cancelled without changing your plan.
+                  </span>
+                </div>
+              ) : (
+                <p className="tiny dim" style={{ margin: 0 }}>
+                  Nothing to add: your plan already includes every capability on sale.
+                </p>
+              )}
             </Card>
 
             <Card title="Data" subtitle="What this platform keeps about your line">

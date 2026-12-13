@@ -64,6 +64,27 @@ export default function Pricing() {
     }
   };
 
+  /** An add-on is a plan too, so its price is the plan row the customer buys. */
+  const saveAddon = async (plan) => {
+    const raw = drafts[`addon-${plan.id}`] ?? (plan.priceCents / 100).toFixed(2);
+    const dollars = Number(raw);
+    if (!Number.isFinite(dollars) || dollars < 0) {
+      toast.error('Enter a monthly price', 'Dollars and cents, such as 2.50.');
+      return;
+    }
+    const cents = Math.round(dollars * 100);
+    setBusy(`addon-${plan.id}`);
+    try {
+      await api.patch(`/plans/${plan.id}`, { priceCents: cents });
+      toast.success('Add-on price saved', `${plan.name} is ${money(cents, plan.currency)} a month on top of a plan.`);
+      load();
+    } catch (err) {
+      toast.error('Could not save the price', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const onSale = (plans || []).filter((plan) => plan.active && !plan.internal && plan.audience !== 'addon');
   const addons = (plans || []).filter((plan) => plan.active && plan.audience === 'addon');
   const priced = (numbers || []).filter((row) => row.monthlyCostCents > 0);
@@ -147,6 +168,65 @@ export default function Pricing() {
               </tbody>
             </table>
           </div>
+        )}
+      </Card>
+
+      <Card
+        title="Add-ons"
+        subtitle="Capability a plan does not include, sold monthly on top of it"
+      >
+        {!plans ? (
+          <Loading rows={3} />
+        ) : addons.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Add-on</th>
+                  <th>What it adds</th>
+                  <th>Price per month</th>
+                  <th className="align-right">Save</th>
+                </tr>
+              </thead>
+              <tbody>
+                {addons.map((plan) => (
+                  <tr key={plan.id}>
+                    <td className="tiny">
+                      <strong>{plan.name}</strong>
+                      <div className="tiny dim">{plan.tagline}</div>
+                    </td>
+                    <td className="tiny">
+                      {plan.features.map((feature) => feature.label).join(' · ') || '—'}
+                    </td>
+                    <td>
+                      <Input
+                        value={drafts[`addon-${plan.id}`] ?? (plan.priceCents / 100).toFixed(2)}
+                        onChange={(event) =>
+                          setDrafts({ ...drafts, [`addon-${plan.id}`]: event.target.value })
+                        }
+                        inputMode="decimal"
+                        className="mono"
+                        aria-label={`Monthly price for ${plan.name}`}
+                      />
+                    </td>
+                    <td className="align-right">
+                      <Button
+                        size="sm"
+                        loading={busy === `addon-${plan.id}`}
+                        onClick={() => saveAddon(plan)}
+                      >
+                        Save
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="tiny dim" style={{ padding: 16, margin: 0 }}>
+            No add-ons in the catalog. Mark a feature as sold as an add-on on Plans and its price is set here.
+          </p>
         )}
       </Card>
 

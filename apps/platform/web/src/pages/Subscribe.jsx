@@ -91,9 +91,16 @@ export default function Subscribe({ locked = null, user = null }) {
   }
 
   // Add-ons are plans too, but they are bought on top of service: they get
-  // their own strip instead of appearing as another "choose a plan" card.
+  // their own strip instead of appearing as another "choose a plan" card, and
+  // only the ones carrying capability the chosen plan does not already include
+  // are offered at all.
   const plans = (pricing?.plans || []).filter((plan) => plan.audience !== 'addon');
-  const addons = pricing?.addonPlans || [];
+  const chosenFeatures = new Set((chosen?.features || []).map((feature) => feature.key));
+  const addons = chosen
+    ? (pricing?.addonPlans || []).filter((plan) =>
+        plan.features.some((feature) => !chosenFeatures.has(feature.key))
+      )
+    : [];
 
   return (
     <div className="public-shell">
@@ -226,10 +233,10 @@ export default function Subscribe({ locked = null, user = null }) {
       {addons.length ? (
         <section className="plan-group">
           <div className="plan-group-head">
-            <h2>Add-ons</h2>
+            <h2>Add to {chosen.name}</h2>
             <p className="tiny dim">
-              Extra capability for a line you already hold. Add-ons are billed with your plan and can be cancelled on
-              their own.
+              Only the capabilities {chosen.name} does not include. Each is billed monthly with your plan and can be
+              cancelled on its own.
             </p>
           </div>
           <div className="pricing-grid">
@@ -245,11 +252,13 @@ export default function Subscribe({ locked = null, user = null }) {
                 </div>
                 <p className="tiny muted">{plan.tagline}</p>
                 <ul className="plan-features">
-                  {plan.features.map((feature) => (
-                    <li key={feature.key}>
-                      <Icon name="check" size={13} /> {feature.label}
-                    </li>
-                  ))}
+                  {plan.features
+                    .filter((feature) => !chosenFeatures.has(feature.key))
+                    .map((feature) => (
+                      <li key={feature.key}>
+                        <Icon name="check" size={13} /> {feature.label}
+                      </li>
+                    ))}
                 </ul>
                 <Button
                   onClick={() => {

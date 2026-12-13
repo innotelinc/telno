@@ -217,20 +217,36 @@ const PROMOTION_PLAN = {
  * same entitlement check. `audience: 'addon'` is what keeps them out of the
  * base ladders and off the "choose a plan" grid, and what makes the platform
  * union their features into an existing customer rather than replace it.
+ *
+ * One plan per capability, not one bundle for everything: a customer is shown
+ * only the add-ons whose capability their own plan lacks, so each has to be
+ * priced and bought on its own. The figures below are suggestions — the plan
+ * row is the price, and the Pricing page edits it.
  */
+const ADDON_PRICES = {
+  'voice-agents': 2900,
+  'ai-grading': 1900,
+  campaigns: 2400,
+  'marketing-autopilot': 3900,
+  rostering: 2900,
+  recording: 1500,
+};
+
 const STARTER_ADDON_PLANS = [
-  {
-    slug: 'voice-agents',
-    name: 'Voice agents',
+  ...STARTER_FEATURES.filter((feature) => feature[4]).map(([key, label, description], index) => ({
+    slug: key,
+    name: label,
     audience: 'addon',
-    tagline: 'An AI agent answers your line and takes a message.',
-    description: 'Adds voice agents to the numbers you already hold: they answer, greet callers and take messages, and you can edit the greeting and pause them from your portal.',
-    price_cents: 2900,
+    tagline: `${label}, on the line you already hold.`,
+    description: `${description}. Added to your plan for one monthly price, and cancelled on its own.`,
+    price_cents: ADDON_PRICES[key] ?? 1900,
     interval: 'month',
-    features: ['voice-agents'],
-    sort_order: 200,
-  },
+    features: [key],
+    sort_order: 200 + index,
+  })),
   {
+    // The one bundle left: three capabilities at less than their sum, for a
+    // customer who wants the whole marketing pipeline in a single line.
     slug: 'marketing',
     name: 'Marketing',
     audience: 'addon',
@@ -240,7 +256,7 @@ const STARTER_ADDON_PLANS = [
     price_cents: 4900,
     interval: 'month',
     features: ['campaigns', 'ai-grading', 'marketing-autopilot', 'voice-agents'],
-    sort_order: 210,
+    sort_order: 260,
   },
 ];
 
@@ -472,6 +488,21 @@ export function listPlans({ activeOnly = false, withFeatures = true } = {}) {
 }
 
 export const planById = (id) => db_.get('SELECT * FROM plans WHERE id = ? OR slug = ?', [id, id]) || null;
+
+/**
+ * The add-ons worth showing to somebody holding `featureKeys`.
+ *
+ * An add-on carries capability, so it is only an offer if it carries at least
+ * one thing the customer's own plan does not already include. Printing a price
+ * for something they are already paying for is not an upsell, it is a mistake
+ * on the bill.
+ */
+export const addonOffersFor = (featureKeys = []) => {
+  const held = new Set(featureKeys || []);
+  return listPlans({ activeOnly: true }).filter(
+    (plan) => plan.audience === 'addon' && plan.features.some((feature) => !held.has(feature.key))
+  );
+};
 
 export function savePlan(payload, { id = '' } = {}) {
   const existing = id ? planById(id) : null;
@@ -1085,7 +1116,8 @@ export function publicPricing() {
       .all('SELECT * FROM features WHERE active = 1 AND addon = 1 ORDER BY sort_order')
       .map((row) => featureView(row)),
     // What an add-on costs: a plan with `audience: 'addon'`, listed on the
-    // subscribe page beside the base ladders rather than inside them.
+    // subscribe page beside the base ladders rather than inside them. The page
+    // narrows these to the capabilities the plan being bought does not include.
     addonPlans: plans.filter((plan) => plan.audience === 'addon'),
     subscribeUrl: config.subscribeUrl || '',
   };

@@ -1,7 +1,7 @@
 import { extname } from 'node:path';
 import { db_, newId, now } from '../db/index.js';
 import { formatNumber, normalizeNumber } from '../lib/e164.js';
-import { entitlementFor, planView, subscriptionForAccount, subscriptionView } from '../lib/subscriptions.js';
+import { addonOffersFor, entitlementFor, planView, subscriptionForAccount, subscriptionView } from '../lib/subscriptions.js';
 import { payUrlForInvoice, stripeConfigured } from '../lib/payments.js';
 import { publicBrand } from '../lib/brand.js';
 import { addItem, invoiceForMonth, itemsFor, recalcInvoice } from '../lib/invoicing.js';
@@ -231,9 +231,9 @@ export default async function meRoutes(app) {
       // The base subscription, not an add-on row: an add-on changes what the
       // line can do, not which plan the customer is on.
       subscription: entitlement.subscription || (subscription ? subscriptionView(subscription) : null),
-      addonPlans: db_
-        .all("SELECT * FROM plans WHERE active = 1 AND audience = 'addon' ORDER BY sort_order")
-        .map((row) => planView(row)),
+      // Only the add-ons this plan does not already include: an offer for
+      // capability the customer already pays for is not an offer.
+      addonPlans: addonOffersFor(entitlement.features || []),
       subscribeUrl: config.subscribeUrl || '/subscribe',
       lines,
       // The customer's own mailbox: one address for every number they hold,

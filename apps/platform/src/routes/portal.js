@@ -6,6 +6,7 @@ import { verifyPassword } from '../lib/security.js';
 import { paymentStatus, stripeConfigured } from '../lib/payments.js';
 import {
   LIVE_STATUSES,
+  addonOffersFor,
   changeSubscriptionPlan,
   createCustomerAccount,
   defaultPlan,
@@ -192,7 +193,7 @@ export default async function portalRoutes(app) {
       entitlement,
       subscription,
       plans: listPlans({ activeOnly: true }).filter((plan) => plan.audience !== 'addon' && !plan.internal),
-      addonPlans: listPlans({ activeOnly: true }).filter((plan) => plan.audience === 'addon'),
+      addonPlans: addonOffersFor(entitlement.features || []),
       payments: { configured: stripeConfigured() && config.payments.enabled },
       subscribeUrl: config.subscribeUrl || '/subscribe',
       // A subscriber who has just paid is in the same first login as anyone else,
