@@ -6,7 +6,7 @@ import { logEvent } from '../lib/audit.js';
 import { phoneTextsToken, phoneTextsUrl } from '../lib/phone-texts.js';
 import * as v from '../lib/validate.js';
 import { mintAgentKey } from '../lib/agent-keys.js';
-import { includedMessages, messageUsageByNumber, usageView } from '../lib/ai-number-usage.js';
+import { includedMessages, messageUsageByNumber, usageHistory, usageView } from '../lib/ai-number-usage.js';
 
 /**
  * AI Numbers in the console.
@@ -96,6 +96,7 @@ export default async function aiNumbersRoutes(app) {
     const planRow = db_.get("SELECT * FROM plans WHERE slug = 'ai-numbers'");
     const allowance = includedMessages(planRow);
     const items = assigned(allowance);
+    const history = usageHistory(items.map((row) => row.id));
     const totals = items.reduce(
       (sum, row) => ({
         sent: sum.sent + row.usage.sent,
@@ -118,6 +119,7 @@ export default async function aiNumbersRoutes(app) {
       // The allowance is per line, but the console's first question is how much
       // of the bundle the whole account has used this month.
       usage: usageView(totals, allowance),
+      history,
       mcp: {
         command: 'node',
         args: [MCP_ARG],

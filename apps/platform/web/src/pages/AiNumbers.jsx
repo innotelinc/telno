@@ -18,6 +18,9 @@ import {
 
 const BLANK = { numberId: '', name: '', greeting: '' };
 
+const monthLabel = (month) =>
+  new Date(`${month}-01T00:00:00Z`).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
+
 const snippet = (mcp, key) =>
   JSON.stringify(
     {
@@ -80,6 +83,8 @@ export default function AiNumbers() {
   const items = data?.items || [];
   const available = data?.available || [];
   const texts = items.reduce((sum, row) => sum + row.texts, 0);
+  const history = data?.history || [];
+  const historyPeak = Math.max(1, ...history.map((row) => row.total));
   const selected = items.find((row) => row.id === keyRow) || items[0] || null;
   const config = data ? snippet(data.mcp, selected && keyOwner === selected.agent.id ? key : '') : '';
 
@@ -122,6 +127,8 @@ export default function AiNumbers() {
       }
       setOpen(false);
       setForm(BLANK);
+      // The new line starts at zero for this month; reread so the chart agrees.
+      load();
       toast.success(
         `${result.item.display} is an AI Number`,
         `${result.item.agent.name} answers it. Open a text and it is on the line.`
@@ -145,6 +152,7 @@ export default function AiNumbers() {
     try {
       const result = await api.del(`/ai-numbers/${row.agent.id}`);
       setData((current) => ({ ...current, items: result.items, available: result.available }));
+      load();
       toast.success('Released', `${row.display} can be assigned again.`);
     } catch (err) {
       toast.error('Could not release the number', err.message);
@@ -200,6 +208,35 @@ export default function AiNumbers() {
           foot={`of ${items.length} issued`}
         />
       </div>
+
+      {history.length ? (
+        <Card
+          title="Texts by month"
+          subtitle="The allowance resets on the 1st; this is what the lines have carried"
+          actions={
+            <Badge tone="accent">
+              {history.reduce((sum, row) => sum + row.total, 0).toLocaleString()} texts
+            </Badge>
+          }
+        >
+          <div className="bars" role="img" aria-label="AI Number texts for the last six months">
+            {history.map((row) => (
+              <div
+                key={row.month}
+                className="bar"
+                data-empty={row.total === 0 ? 'true' : 'false'}
+                data-label={`${monthLabel(row.month)}: ${row.total} texts`}
+                style={{ height: `${Math.max(4, (row.total / historyPeak) * 100)}%` }}
+              />
+            ))}
+          </div>
+          <div className="legend" style={{ marginTop: 10, justifyContent: 'space-between' }}>
+            <span>{monthLabel(history[0].month)}</span>
+            <span className="dim">sent and received, failed sends excluded</span>
+            <span>{monthLabel(history[history.length - 1].month)}</span>
+          </div>
+        </Card>
+      ) : null}
 
       <Card
         title="The line"

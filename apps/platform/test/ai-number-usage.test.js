@@ -28,7 +28,7 @@ const { signSession } = await import('../src/lib/security.js');
 const { installAuth, SESSION_COOKIE } = await import('../src/plugins/auth.js');
 const { default: aiNumbersRoutes } = await import('../src/routes/ai-numbers.js');
 const { default: meRoutes } = await import('../src/routes/me.js');
-const { messageUsageByNumber, usageWindow, DEFAULT_INCLUDED_MESSAGES } = await import(
+const { messageUsageByNumber, usageHistory, usageWindow, DEFAULT_INCLUDED_MESSAGES } = await import(
   '../src/lib/ai-number-usage.js'
 );
 
@@ -124,6 +124,28 @@ test('usage counts this month on the requested numbers only', () => {
   );
 });
 
+test('history keeps one bucket per month, oldest first, with zero months kept', () => {
+  const history = usageHistory([myNumber], 6);
+  assert.equal(history.length, 6);
+  assert.deepEqual(
+    history.map((row) => row.total),
+    [0, 0, 0, 0, 1, 3],
+    'four months with nothing, then last month, then this month'
+  );
+  const current = history[history.length - 1];
+  assert.deepEqual(
+    { sent: current.sent, received: current.received, month: current.month },
+    { sent: 1, received: 2, month: start.slice(0, 7) },
+    'the failed send is not a text the line carried'
+  );
+  assert.ok(history[0].periodStart < history[1].periodStart, 'buckets run oldest to newest');
+  assert.deepEqual(
+    usageHistory([], 3).map((row) => row.total),
+    [0, 0, 0],
+    'a line with no numbers still answers with the months asked for'
+  );
+});
+
 test('the console reports usage per line and against the allowance', async (t) => {
   const server = await consoleApp(t);
   const response = await server.inject({ method: 'GET', url: '/ai-numbers' });
@@ -138,6 +160,9 @@ test('the console reports usage per line and against the allowance', async (t) =
   assert.equal(mine.usage.total, 3);
   assert.equal(mine.usage.allowance, 1000);
   assert.equal(mine.usage.remaining, 997);
+
+  assert.equal(body.history.length, 6);
+  assert.equal(body.history[body.history.length - 1].total, 8, 'every line, this month');
 });
 
 test('the portal shows the account its own usage, not the estate\'s', async () => {
@@ -158,6 +183,9 @@ test('the portal shows the account its own usage, not the estate\'s', async () =
   );
   assert.equal(body.items[0].usage.total, 3);
   assert.equal(body.items[0].usage.periodStart, start);
+  assert.equal(body.history.length, 6);
+  assert.equal(body.history[body.history.length - 1].total, 3, 'only this account\'s line');
+  assert.equal(body.history[body.history.length - 2].total, 1);
 });
 
 test('a line over its allowance reports the overage instead of a negative remainder', async (t) => {

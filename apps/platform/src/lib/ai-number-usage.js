@@ -57,6 +57,51 @@ export function messageUsageByNumber(numberIds, reference = new Date()) {
 }
 
 /**
+ * Texts per calendar month, oldest first, for a set of numbers.
+ *
+ * The allowance is a monthly meter, so the second question after "how much is
+ * left" is "is this line growing". Buckets are the same UTC months the meter is
+ * measured in, and a month with no texts is a zero bucket rather than a gap, so
+ * a chart keeps both its shape and its spacing.
+ */
+export function usageHistory(numberIds, months = 6, reference = new Date()) {
+  const ids = [...new Set((numberIds || []).filter(Boolean))];
+  const count = Math.min(Math.max(Math.round(Number(months) || 6), 1), 24);
+  const year = reference.getUTCFullYear();
+  const month = reference.getUTCMonth();
+  const buckets = [];
+  for (let back = count - 1; back >= 0; back -= 1) {
+    const first = new Date(Date.UTC(year, month - back, 1));
+    buckets.push({
+      month: first.toISOString().slice(0, 7),
+      periodStart: first.toISOString(),
+      sent: 0,
+      received: 0,
+      total: 0,
+    });
+  }
+  if (!ids.length) return buckets;
+  const byMonth = new Map(buckets.map((bucket) => [bucket.month, bucket]));
+  const rows = db_.all(
+    `SELECT substr(sent_at, 1, 7) AS month, direction, COUNT(*) AS count
+       FROM messages
+      WHERE number_id IN (${ids.map(() => '?').join(', ')})
+        AND sent_at >= ? AND sent_at < ?
+        AND status <> 'failed'
+      GROUP BY month, direction`,
+    [...ids, buckets[0].periodStart, usageWindow(reference).end]
+  );
+  for (const row of rows) {
+    const bucket = byMonth.get(row.month);
+    if (!bucket) continue;
+    if (row.direction === 'inbound') bucket.received += row.count;
+    else bucket.sent += row.count;
+    bucket.total += row.count;
+  }
+  return buckets;
+}
+
+/**
  * A usage count read against the allowance.
  *
  * `remaining` and `percent` are null when no allowance is stated, which is what

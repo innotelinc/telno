@@ -21,8 +21,10 @@ const when = (value) =>
       }).format(new Date(value))
     : '—';
 
+const monthLabel = (month) =>
+  new Date(`${month}-01T00:00:00Z`).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
+
 const clock = (seconds) => {
-  const total = Math.max(0, Math.round(Number(seconds) || 0));
   const minutes = Math.floor(total / 60);
   return `${minutes}:${String(total % 60).padStart(2, '0')}`;
 };
@@ -540,6 +542,36 @@ function AiNumbersCard() {
             ) : null}
           </div>
         ))}
+        {data.history?.length ? (
+          <div className="stack" style={{ gap: 4 }}>
+            <div
+              className="bars"
+              style={{ height: 44 }}
+              role="img"
+              aria-label="Texts on your AI Numbers for the last six months"
+            >
+              {data.history.map((row) => (
+                <div
+                  key={row.month}
+                  className="bar"
+                  data-empty={row.total === 0 ? 'true' : 'false'}
+                  data-label={`${monthLabel(row.month)}: ${row.total} texts`}
+                  style={{
+                    height: `${Math.max(
+                      4,
+                      (row.total / Math.max(1, ...data.history.map((entry) => entry.total))) * 100
+                    )}%`,
+                  }}
+                />
+              ))}
+            </div>
+            <div className="row tiny dim" style={{ justifyContent: 'space-between' }}>
+              <span>{monthLabel(data.history[0].month)}</span>
+              <span>Last {data.history.length} months</span>
+              <span>{monthLabel(data.history[data.history.length - 1].month)}</span>
+            </div>
+          </div>
+        ) : null}
         <p className="tiny dim" style={{ margin: 0 }}>
           Paste this into the MCP client that runs your agent. The key opens this number&apos;s texts and nothing else;
           issuing a new one revokes the old one. A delete removes the text here and at the carrier.

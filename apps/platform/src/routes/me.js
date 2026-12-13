@@ -32,7 +32,7 @@ import { applyAfterChange } from '../telephony/index.js';
 import { applyListened, removeSpoolMessage } from '../lib/voicemail-sync.js';
 import { deleteMessage } from '../lib/sms.js';
 import { mintAgentKey } from '../lib/agent-keys.js';
-import { includedMessages, messageUsageByNumber, usageView } from '../lib/ai-number-usage.js';
+import { includedMessages, messageUsageByNumber, usageHistory, usageView } from '../lib/ai-number-usage.js';
 
 /**
  * A customer's own corner of the platform.
@@ -627,7 +627,7 @@ export default async function meRoutes(app) {
     };
     const allowance = includedMessages(db_.get("SELECT * FROM plans WHERE slug = 'ai-numbers'"));
     const scope = ownedScope(request.account.id);
-    if (!scope.numberIds.length) return { enabled: true, items: [], mcp, allowance };
+    if (!scope.numberIds.length) return { enabled: true, items: [], mcp, allowance, history: usageHistory([]) };
     const rows = db_.all(
       `SELECT a.id, a.name, a.status, a.agent_key_hint,
               n.id AS number_id, n.e164, n.region,
@@ -642,10 +642,14 @@ export default async function meRoutes(app) {
     // The customer sees the same meter the console does, on the lines they
     // hold: a text allowance that only an operator can read is not an allowance.
     const usage = messageUsageByNumber(rows.map((row) => row.number_id));
+    // The months behind the meter, for the same lines — the customer's own
+    // history, read from the same rows as their current count.
+    const history = usageHistory(rows.map((row) => row.number_id));
     return {
       enabled: true,
       mcp,
       allowance,
+      history,
       items: rows.map((row) => ({
         agentId: row.id,
         agent: row.name,
