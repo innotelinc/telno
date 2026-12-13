@@ -15,7 +15,7 @@ import { store } from './store.js';
 import { buildFaxRender, pageToSvg, renderFaxPdf, textDocumentPages } from './render.js';
 import { documentText } from './docs.js';
 import { imagePdf } from './images.js';
-import { renderPdfPage } from './raster.js';
+import { renderPdfPage, renderPdfPages } from './raster.js';
 import { providerStatus, estimateCost } from './providers.js';
 import {
   cancelFax,
@@ -176,12 +176,40 @@ function managedInTelno() {
   throw new HttpError(409, 'Numbers are managed in Telno. Add, edit or release them under Numbers in the console.');
 }
 
+/**
+ * A stored PDF plus a page image per page.
+ *
+ * The PDF is what gets transmitted; the page images are what the viewer and the
+ * download render, so a fax shows the document instead of a card naming it.
+ * Page images live under `<document id>-p<n>` and are not rows of their own in
+ * any other sense, so a document is self-describing without a schema change.
+ */
+function savePdfDocument(buffer, { name, pages, mime = 'application/pdf' }) {
+  const file = store.files.save(buffer, { name, mime, pages });
+  const stem = String(name || 'document').replace(/\.[a-z0-9]+$/i, '');
+  renderPdfPages(buffer).forEach((png, index) => {
+    store.files.save(png, {
+      id: `${file.id}-p${index + 1}`,
+      name: `${stem} · page ${index + 1}.png`,
+      mime: 'image/png',
+      pages: 1,
+    });
+  });
+  return file;
+}
+
 function normalizeDocuments(documentIds) {
   const ids = clampList(documentIds).slice(0, 10);
   const documents = [];
   for (const id of ids) {
     const file = store.files.get(id);
     if (!file) throw new HttpError(422, `Attachment ${id} no longer exists. Upload it again.`);
+    const pageIds = [];
+    for (let page = 1; ; page += 1) {
+      const rendered = store.files.get(`${file.id}-p${page}`);
+      if (!rendered) break;
+      pageIds.push(rendered.id);
+    }
     documents.push({
       id: file.id,
       name: file.name,
@@ -189,6 +217,7 @@ function normalizeDocuments(documentIds) {
       sizeLabel: formatBytes(file.size),
       pages: file.pages,
       kind: file.kind,
+      ...(pageIds.length ? { pageIds } : {}),
     });
   }
   return documents;
@@ -260,7 +289,12 @@ async function removeFax(fax) {
   }
   if (fax.direction === 'in') {
     for (const doc of fax.documents || []) {
-      if (doc?.id) store.files.remove(doc.id);
+      if (!doc?.id) continue;
+      // The page images are separate files, one per page; they go with the
+      // document or they stay on disk with nothing pointing at them.
+      const pageCount = Array.isArray(doc.pageIds) ? doc.pageIds.length : Number(doc.pages) || 1;
+      for (let page = 1; page <= pageCount; page += 1) store.files.remove(`${doc.id}-p${page}`);
+      store.files.remove(doc.id);
     }
   }
   store.faxes.remove(fax.id);
@@ -614,7 +648,11 @@ const routes = [
         createdAt: fax.created_at,
         direction: fax.direction,
       });
-    const pdf = renderFaxPdf(render.pages, { title: fax.subject, createdAt: fax.created_at });
+    const pdf = renderFaxPdf(render.pages, {
+      title: fax.subject,
+      createdAt: fax.created_at,
+      image: (fileId) => store.files.read(fileId)?.buffer || null,
+    });
     res.writeHead(200, {
       'Content-Type': 'application/pdf',
       'Content-Length': pdf.length,
@@ -695,7 +733,7 @@ const routes = [
         if (!text || !text.trim()) throw new HttpError(422, `${part.filename} has no readable text.`);
         const pages = textDocumentPages(part.filename, text);
         const pdf = renderFaxPdf(pages, { title: part.filename });
-        accepted.push(store.files.save(pdf, { name: part.filename, mime: 'application/pdf', pages: pages.length }));
+        accepted.push(savePdfDocument(pdf, { name: part.filename, pages: pages.length }));
         if (accepted.length >= 10) break;
         continue;
       }
@@ -705,13 +743,15 @@ const routes = [
         // cannot read stays an image, which is what happened before.
         const pdf = imagePdf(part.content, mime, part.filename);
         if (pdf) {
-          accepted.push(store.files.save(pdf, { name: part.filename, mime: 'application/pdf', pages: 1 }));
+          accepted.push(savePdfDocument(pdf, { name: part.filename, pages: 1 }));
           if (accepted.length >= 10) break;
           continue;
         }
       }
       const pages = isPdf ? countPdfPages(part.content) : 1;
-      const saved = store.files.save(part.content, { name: part.filename, mime, pages });
+      const saved = isPdf
+        ? savePdfDocument(part.content, { name: part.filename, pages })
+        : store.files.save(part.content, { name: part.filename, mime, pages });
       accepted.push(saved);
       if (accepted.length >= 10) break;
     }

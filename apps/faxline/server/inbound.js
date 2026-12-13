@@ -18,6 +18,7 @@
  */
 import { store } from './store.js';
 import { buildFaxRender } from './render.js';
+import { renderPdfPages } from './raster.js';
 import { broadcast } from './hub.js';
 import { nowIso } from './util.js';
 import { deliverWebhook } from './webhooks.js';
@@ -75,12 +76,26 @@ async function receivedDocument(row) {
   if (!row.hasDocument) return null;
   const pdf = await consolePdf(row.id);
   if (pdf) {
-    const saved = store.files.save(pdf, {
-      name: `${String(row.documentName || row.id).replace(/\.(tiff?|pdf)$/i, '')}.pdf`,
-      mime: 'application/pdf',
-      pages: row.pages,
-    });
-    return { ...saved, pages: Math.max(1, Number(row.pages) || 1), kind: 'file' };
+    const name = `${String(row.documentName || row.id).replace(/\.(tiff?|pdf)$/i, '')}.pdf`;
+    const saved = store.files.save(pdf, { name, mime: 'application/pdf', pages: row.pages });
+    // The received page is the document: rasterise it so the inbox shows what
+    // arrived rather than a card saying a page exists.
+    const stem = name.replace(/\.pdf$/i, '');
+    const pageIds = renderPdfPages(pdf).map(
+      (png, index) =>
+        store.files.save(png, {
+          id: `${saved.id}-p${index + 1}`,
+          name: `${stem} · page ${index + 1}.png`,
+          mime: 'image/png',
+          pages: 1,
+        }).id,
+    );
+    return {
+      ...saved,
+      pages: pageIds.length || Math.max(1, Number(row.pages) || 1),
+      kind: 'file',
+      ...(pageIds.length ? { pageIds } : {}),
+    };
   }
   const tiff = await consoleTiff(row.id);
   if (!tiff) return null;

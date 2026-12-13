@@ -12,7 +12,7 @@ import {
   seededRandom,
   uid,
 } from './util.js';
-import { buildFaxRender } from './render.js';
+import { buildFaxRender, renderFaxPdf, textDocumentPages } from './render.js';
 
 // The database and the stored fax bytes live on a mounted volume in a
 // deployment, so the directory is configurable; `data/` beside the code is the
@@ -400,7 +400,9 @@ const contacts = {
 
 const files = {
   save(buffer, meta) {
-    const id = uid('doc');
+    // Page images are saved under a derived id (`<document id>-p<n>`) so a
+    // document can find its own pages without another table to keep in step.
+    const id = meta.id || uid('doc');
     const name = safeFileName(meta.name, 'document.pdf');
     fs.writeFileSync(path.join(FILES_DIR, id), buffer);
     db.prepare('INSERT INTO files (id, name, mime, size, pages, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
@@ -845,12 +847,79 @@ const INBOUND_SUBJECTS = [
   'Acknowledgment of service',
 ];
 
+/**
+ * A demo document with pages, not a name on a card.
+ *
+ * The workspace used to seed attachments that had no file behind them, so the
+ * viewer drew a placeholder for a document it could not show. A packet is
+ * typeset here and stored as the PDF that is transmitted; the same page model
+ * is kept with the document, so the viewer and the exported fax show the
+ * packet's own pages without a rasterisation pass at every boot.
+ */
+function demoPacketText(name, subject) {
+  const title = String(name || 'Document').replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ');
+  return [
+    title.toUpperCase(),
+    '',
+    'TRANSMISSION SUMMARY',
+    `Subject: ${subject}`,
+    '',
+    'This packet travels with the fax named on the cover page. Every page that',
+    'follows is part of the document itself, rendered from the file the sender',
+    'attached, so the receiving machine prints the document rather than a note',
+    'about where the document lives.',
+    '',
+    'CONTENTS',
+    '1. Transmission summary',
+    '2. Document detail',
+    '3. Confirmation and signature',
+    '',
+    'DOCUMENT DETAIL',
+    'The sending office prepared this copy for the recipient named on the cover',
+    'page. Reference numbers, quantities and dates in the original document are',
+    'preserved, and the page count on the cover matches the pages transmitted.',
+    '',
+    'CONFIRMATION',
+    'Please confirm receipt by return fax. If any page is missing or illegible,',
+    'reply to the sending number and a replacement transmission will be queued.',
+    '',
+    'Authorised by: Fax desk',
+    'Signature: ______________________________',
+    '',
+    'This transmission is confidential and intended only for the recipient named',
+    'on the cover page. If received in error, notify the sender and destroy all',
+    'copies.',
+  ].join('\n');
+}
+
+function seedDocument(name, subject, { cache } = {}) {
+  const cached = cache?.get(name);
+  if (cached) return cached;
+  const pages = textDocumentPages(name, demoPacketText(name, subject));
+  const pdf = renderFaxPdf(pages, { title: name });
+  const file = files.save(pdf, { name, mime: 'application/pdf', pages: pages.length });
+  const document = {
+    id: file.id,
+    name: file.name,
+    mime: 'application/pdf',
+    sizeLabel: file.sizeLabel,
+    pages: pages.length,
+    kind: 'pdf',
+    textPages: pages,
+  };
+  cache?.set(name, document);
+  return document;
+}
+
 function seedFaxes() {
   const random = seededRandom(20261110);
   const current = readSettings();
   const contactsList = contacts.list();
   const numbersList = numbers.list();
   const items = [];
+  // Subjects repeat across the demo month; one packet per name is enough, and
+  // the outbound rows never delete their files on removal.
+  const packetCache = new Map();
 
   // 34 outbound faxes across the last 30 days.
   for (let i = 0; i < 34; i += 1) {
@@ -864,14 +933,7 @@ function seedFaxes() {
     if (created.getTime() > Date.now()) {
       created.setTime(Date.now() - (5 + Math.floor(random() * 600)) * 60_000);
     }
-    const documents = template.docs.map((name) => ({
-      id: `seed-${i}-${name}`,
-      name,
-      mime: 'application/pdf',
-      sizeLabel: formatBytes(120_000 + Math.floor(random() * 900_000)),
-      pages: 1 + Math.floor(random() * 4),
-      kind: 'pdf',
-    }));
+    const documents = template.docs.map((name) => seedDocument(name, template.subject, { cache: packetCache }));
     let pages = 1 + documents.reduce((sum, doc) => sum + doc.pages, 0);
     const quality = pick(['standard', 'standard', 'fine', 'ultra'], random);
     let status = 'delivered';
@@ -969,24 +1031,18 @@ function seedFaxes() {
     const daysAgo = Math.floor(random() * 24);
     const created = addDays(new Date(), -daysAgo);
     created.setUTCHours(9 + Math.floor(random() * 8), Math.floor(random() * 60), 0, 0);
-    const bodyPages = 1 + Math.floor(random() * 4);
     const unread = i < 4;
+    // Received packets are not shared: deleting an inbound fax removes its
+    // files, and a cached packet would leave the next row with none.
+    const document = seedDocument(`${sender.name} — ${subject}.pdf`, subject);
     const render = buildFaxRender({
       settings: current,
       from: sender.number,
       to: toNumber.number,
       recipientName: `${current.workspaceName} · Fax desk`,
       subject,
-      note: `Inbound fax received on ${toNumber.number}. ${bodyPages} page(s) captured at 200 dpi, fine resolution.`,
-      documents: [
-        {
-          id: `seed-in-${i}`,
-          name: `${sender.name} — ${subject}.pdf`,
-          pages: bodyPages,
-          sizeLabel: formatBytes(140_000 + Math.floor(random() * 600_000)),
-          kind: 'pdf',
-        },
-      ],
+      note: `Inbound fax received on ${toNumber.number}. ${document.pages} page(s) captured at 200 dpi, fine resolution.`,
+      documents: [document],
       createdAt: created.toISOString(),
       direction: 'in',
     });
@@ -1024,6 +1080,17 @@ function seedFaxes() {
   scheduled.setUTCHours(17, 45, 0, 0);
   if (scheduled.getTime() < Date.now()) scheduled.setUTCDate(scheduled.getUTCDate() + 1);
   const scheduledContact = contactsList[0];
+  const packet = seedDocument('Compliance-packet.pdf', 'Weekly compliance packet', { cache: packetCache });
+  const packetRender = buildFaxRender({
+    settings: current,
+    from: numbersList[0].number,
+    to: scheduledContact.fax,
+    recipientName: scheduledContact.name,
+    subject: 'Weekly compliance packet',
+    note: 'Scheduled weekly transmission of the compliance packet.',
+    documents: [packet],
+    createdAt: nowIso(),
+  });
   items.push({
     direction: 'out',
     status: 'scheduled',
@@ -1032,8 +1099,8 @@ function seedFaxes() {
     recipient_name: `${scheduledContact.name} · ${scheduledContact.company}`,
     subject: 'Weekly compliance packet',
     note: 'Scheduled weekly transmission of the compliance packet. Automatically retries up to three times during business hours.',
-    pages: 4,
-    // overwritten by the page count of the rendered packet below
+    // The cover plus the packet's own pages, as rendered below.
+    pages: packetRender.pageCount,
     quality: 'fine',
     scheduled_at: scheduled.toISOString(),
     created_at: nowIso(),
@@ -1041,19 +1108,8 @@ function seedFaxes() {
     provider: 'simulator',
     attempts: 0,
     timeline: [{ at: nowIso(), status: 'scheduled', label: 'Scheduled', detail: `Queued for ${scheduled.toISOString()}` }],
-    documents: [],
-    render: buildFaxRender({
-      settings: current,
-      from: numbersList[0].number,
-      to: scheduledContact.fax,
-      recipientName: scheduledContact.name,
-      subject: 'Weekly compliance packet',
-      note: 'Scheduled weekly transmission of the compliance packet.',
-      documents: [
-        { id: 'seed-sched-1', name: 'Compliance-packet.pdf', pages: 3, sizeLabel: '412 KB', kind: 'pdf' },
-      ],
-      createdAt: nowIso(),
-    }),
+    documents: [packet],
+    render: packetRender,
     tags: ['Scheduled'],
     read: true,
   });

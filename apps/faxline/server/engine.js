@@ -85,8 +85,13 @@ async function documentsFor(fax) {
  * cover and handing it over first keeps the page order the preview promised.
  */
 function coverFor(fax) {
-  const pages = fax.render?.pages;
-  if (!Array.isArray(pages) || !pages.length) return null;
+  // Only the pages the workspace composed. The attachments travel as documents
+  // of their own, so drawing their pages into the cover would send them twice —
+  // and an unrendered attachment would put a card in front of the real file.
+  const pages = (Array.isArray(fax.render?.pages) ? fax.render.pages : []).filter(
+    (page) => page.kind === 'cover' || page.kind === 'continuation',
+  );
+  if (!pages.length) return null;
   const base = String(fax.subject || 'cover').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
   return {
     name: `${base || 'cover'}.pdf`,

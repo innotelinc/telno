@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -24,6 +24,51 @@ export function rendererAvailable() {
     probed = !probe.error && probe.status === 0;
   }
   return probed;
+}
+
+/**
+ * Every page of a PDF as an 8-bit grey PNG.
+ *
+ * An attachment is part of the fax, not a label describing one: the page the
+ * sender uploaded has to arrive as that page. Ghostscript rasterises the whole
+ * document in one call so an uploaded PDF becomes the pages the viewer renders
+ * and the PDF writer embeds; a caller with no renderer gets an empty list and
+ * can fall back to a card instead of losing the attachment.
+ */
+export function renderPdfPages(buffer, { resolution = 150, maxPages = 50 } = {}) {
+  if (!rendererAvailable()) return [];
+  let dir = '';
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'faxline-pages-'));
+    const input = join(dir, 'source.pdf');
+    const pattern = join(dir, 'page-%04d.png');
+    writeFileSync(input, buffer);
+    const result = spawnSync(
+      binary(),
+      [
+        '-q',
+        '-dNOPAUSE',
+        '-dBATCH',
+        '-dSAFER',
+        '-sDEVICE=pnggray',
+        `-r${resolution}`,
+        '-dFirstPage=1',
+        `-dLastPage=${maxPages}`,
+        `-sOutputFile=${pattern}`,
+        input,
+      ],
+      { encoding: 'utf8', timeout: 120_000 },
+    );
+    if (result.error || result.status !== 0) return [];
+    return readdirSync(dir)
+      .filter((entry) => /^page-\d+\.png$/.test(entry))
+      .sort()
+      .map((entry) => readFileSync(join(dir, entry)));
+  } catch {
+    return [];
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /**

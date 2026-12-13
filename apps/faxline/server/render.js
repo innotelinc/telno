@@ -164,7 +164,13 @@ export function buildFaxRender({
     timeZone: 'UTC',
   });
 
-  const attachmentPages = documents.reduce((sum, doc) => sum + Math.max(1, Number(doc.pages) || 1), 0);
+  // A document with rendered page images is exactly as long as those images;
+  // its `pages` field is only a hint for one that has none.
+  const attachmentPages = documents.reduce((sum, doc) => {
+    const images = Array.isArray(doc.pageIds) ? doc.pageIds.filter(Boolean).length : 0;
+    const text = Array.isArray(doc.textPages) ? doc.textPages.length : 0;
+    return sum + (images || text || Math.max(1, Number(doc.pages) || 1));
+  }, 0);
   const lineHeight = 15.5;
   const noteLines = note ? wrapText(note, 10.5, CONTENT_W) : ['(No cover message.)'];
   const noteTop = MARGIN + 214;
@@ -273,6 +279,65 @@ export function buildFaxRender({
 
   documents.forEach((doc, index) => {
     const docIndex = pages.length;
+    // The attachment's own pages, not a card about them. An older row (or a
+    // host without a renderer) has no page images and falls through to the
+    // card below, which no longer claims the far end will draw the document.
+    const pageIds = Array.isArray(doc.pageIds) ? doc.pageIds.filter(Boolean) : [];
+    const imageIds = pageIds.length ? pageIds : doc.kind === 'image' && doc.id ? [doc.id] : [];
+    // A document that was typeset here (the demo packets, a text or Word
+    // upload) already has its pages as layout blocks; they are the pages.
+    const textPages = Array.isArray(doc.textPages) ? doc.textPages : [];
+
+    if (textPages.length) {
+      textPages.forEach((model, pageIndex) => {
+        pages.push({
+          kind: 'document',
+          label:
+            textPages.length > 1
+              ? `${doc.name || `Attachment ${index + 1}`} · page ${pageIndex + 1}`
+              : doc.name || `Attachment ${index + 1}`,
+          blocks: Array.isArray(model?.blocks) ? model.blocks : [],
+          image: null,
+          docIndex,
+        });
+      });
+      return;
+    }
+
+    if (imageIds.length) {
+      imageIds.forEach((fileId, pageIndex) => {
+        const blocks = [];
+        blocks.push(block.text(MARGIN, MARGIN + 20, doc.name || `Document ${index + 1}`, {
+          size: 12,
+          weight: 'bold',
+          color: ink,
+        }));
+        const counter =
+          imageIds.length > 1
+            ? `ATTACHMENT ${index + 1} OF ${documents.length} · PAGE ${pageIndex + 1} OF ${imageIds.length}`
+            : `ATTACHMENT ${index + 1} OF ${documents.length}`;
+        blocks.push(block.text(MARGIN, MARGIN + 38, counter, {
+          size: 7.5,
+          font: 'mono',
+          color: muted,
+          tracking: 1.4,
+        }));
+        blocks.push(block.rule(MARGIN, MARGIN + 50, PAGE_W - MARGIN));
+        blocks.push(block.image(MARGIN, MARGIN + 68, CONTENT_W, 560, fileId, doc.name));
+        pages.push({
+          kind: 'document',
+          label:
+            imageIds.length > 1
+              ? `${doc.name || `Attachment ${index + 1}`} · page ${pageIndex + 1}`
+              : doc.name || `Attachment ${index + 1}`,
+          blocks,
+          image: { fileId, name: doc.name },
+          docIndex,
+        });
+      });
+      return;
+    }
+
     const blocks = [];
     blocks.push(block.text(MARGIN, MARGIN + 20, doc.name || `Document ${index + 1}`, {
       size: 12,
@@ -288,33 +353,30 @@ export function buildFaxRender({
       }),
     );
     blocks.push(block.rule(MARGIN, MARGIN + 50, PAGE_W - MARGIN));
-
-    if (doc.kind === 'image') {
-      blocks.push(block.image(MARGIN, MARGIN + 68, CONTENT_W, 560, doc.id, doc.name));
-    } else {
-      blocks.push(block.rect(MARGIN, MARGIN + 68, CONTENT_W, 560, soft));
-      blocks.push(
-        block.text(MARGIN + 24, MARGIN + 106, 'Rendered by the receiving fax machine', {
-          size: 11,
-          color: muted,
-        }),
-      );
-      blocks.push(
-        block.text(MARGIN + 24, MARGIN + 128, `${doc.name}`, { size: 13, weight: 'bold', color: ink }),
-      );
-      blocks.push(
-        block.text(MARGIN + 24, MARGIN + 148, `${doc.pages || 1} page(s) · ${doc.sizeLabel || ''}`, {
-          size: 9,
-          font: 'mono',
-          color: muted,
-        }),
-      );
-    }
+    blocks.push(block.rect(MARGIN, MARGIN + 68, CONTENT_W, 560, soft));
+    blocks.push(
+      block.text(MARGIN + 24, MARGIN + 106, 'ATTACHED DOCUMENT', {
+        size: 8,
+        font: 'mono',
+        color: muted,
+        tracking: 1.4,
+      }),
+    );
+    blocks.push(
+      block.text(MARGIN + 24, MARGIN + 128, `${doc.name}`, { size: 13, weight: 'bold', color: ink }),
+    );
+    blocks.push(
+      block.text(MARGIN + 24, MARGIN + 148, `${doc.pages || 1} page(s) · ${doc.sizeLabel || ''}`, {
+        size: 9,
+        font: 'mono',
+        color: muted,
+      }),
+    );
     pages.push({
       kind: 'document',
       label: doc.name || `Attachment ${index + 1}`,
       blocks,
-      image: doc.kind === 'image' ? { fileId: doc.id, name: doc.name } : null,
+      image: null,
       docIndex,
     });
   });
@@ -446,7 +508,48 @@ function rgbaToRgb(color) {
   return hexToRgb(value);
 }
 
-function contentStream(page) {
+/**
+ * The pixels of a PNG the PDF writer can embed.
+ *
+ * Ghostscript writes the attachment pages as 8-bit grey PNGs. A PDF image
+ * XObject takes the same zlib-compressed rows the PNG's IDAT chunks already
+ * hold when it declares the PNG predictor, so the bytes are copied instead of
+ * re-compressed — and a PNG this reader does not understand (interlaced, or
+ * not grey) returns null rather than an image nobody can decode.
+ */
+function pngImage(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 33 || buffer.readUInt32BE(0) !== 0x89504e47) return null;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  const chunks = [];
+  let offset = 8;
+  while (offset + 8 <= buffer.length) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.toString('latin1', offset + 4, offset + 8);
+    const start = offset + 8;
+    const end = start + length;
+    if (end > buffer.length) break;
+    if (type === 'IHDR' && length >= 13) {
+      width = buffer.readUInt32BE(start);
+      height = buffer.readUInt32BE(start + 4);
+      bitDepth = buffer[start + 8];
+      colorType = buffer[start + 9];
+      interlace = buffer[start + 12];
+    } else if (type === 'IDAT') {
+      chunks.push(buffer.subarray(start, end));
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = end + 4;
+  }
+  if (!width || !height || bitDepth !== 8 || colorType !== 0 || interlace !== 0 || !chunks.length) return null;
+  return { width, height, data: Buffer.concat(chunks) };
+}
+
+function contentStream(page, images = new Map()) {
   const ops = ['1 1 1 rg', `0 0 ${PAGE_W} ${PAGE_H} re f`];
   for (const item of page.blocks) {
     if (item.type === 'rect') {
@@ -459,17 +562,32 @@ function contentStream(page) {
       ops.push(`${item.width} w`);
       ops.push(`${item.x1} ${PAGE_H - item.y} m ${item.x2} ${PAGE_H - item.y} l S`);
     } else if (item.type === 'image') {
-      const [r, g, b] = rgbaToRgb('#eef0f6');
-      ops.push(`${r.toFixed(3)} ${g.toFixed(3)} ${b.toFixed(3)} rg`);
-      ops.push(`${item.x} ${PAGE_H - item.y - item.h} ${item.w} ${item.h} re f`);
-      ops.push('0.55 0.6 0.72 RG 0.8 w');
-      ops.push(`${item.x} ${PAGE_H - item.y - item.h} ${item.w} ${item.h} re S`);
-      ops.push('0.34 0.34 0.36 rg');
-      ops.push('BT /F2 9 Tf');
-      ops.push(
-        `${item.x + 12} ${PAGE_H - item.y - 22} Tm (${pdfString(item.label || 'Attached image')}) Tj`,
-      );
-      ops.push('ET');
+      const image = images.get(item.fileId);
+      if (image) {
+        // Fit inside the frame without distorting the page, the way the SVG
+        // preview does with preserveAspectRatio.
+        const scale = Math.min(item.w / image.width, item.h / image.height);
+        const width = image.width * scale;
+        const height = image.height * scale;
+        const x = item.x + (item.w - width) / 2;
+        const y = PAGE_H - item.y - item.h + (item.h - height) / 2;
+        ops.push('q');
+        ops.push(`${width.toFixed(2)} 0 0 ${height.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)} cm`);
+        ops.push(`${image.name} Do`);
+        ops.push('Q');
+      } else {
+        const [r, g, b] = rgbaToRgb('#eef0f6');
+        ops.push(`${r.toFixed(3)} ${g.toFixed(3)} ${b.toFixed(3)} rg`);
+        ops.push(`${item.x} ${PAGE_H - item.y - item.h} ${item.w} ${item.h} re f`);
+        ops.push('0.55 0.6 0.72 RG 0.8 w');
+        ops.push(`${item.x} ${PAGE_H - item.y - item.h} ${item.w} ${item.h} re S`);
+        ops.push('0.34 0.34 0.36 rg');
+        ops.push('BT /F2 9 Tf');
+        ops.push(
+          `${item.x + 12} ${PAGE_H - item.y - 22} Tm (${pdfString(item.label || 'Attached image')}) Tj`,
+        );
+        ops.push('ET');
+      }
     } else if (item.type === 'text') {
       const [r, g, b] = hexToRgb(item.color);
       const font = item.font === 'mono' ? '/F3' : item.weight === 'bold' ? '/F2' : '/F1';
@@ -507,17 +625,51 @@ export function renderFaxPdf(pages, meta = {}) {
   setObject(fontBold, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
   setObject(fontMono, '<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>');
 
+  // Image bytes are supplied by the caller: this module stays pure, so a page
+  // that names a file is resolved through `meta.image` and embedded only when
+  // that resolver returns a PNG this writer can read.
+  const images = new Map();
+  const imageFor = typeof meta.image === 'function' ? meta.image : null;
+  if (imageFor) {
+    for (const page of pages) {
+      for (const item of page.blocks || []) {
+        if (item.type !== 'image' || !item.fileId || images.has(item.fileId)) continue;
+        const png = pngImage(imageFor(item.fileId));
+        if (!png) continue;
+        images.set(item.fileId, { ...png, id: reserve(), name: `/Im${images.size + 1}` });
+      }
+    }
+  }
+
   const pageIds = [];
   for (const page of pages) {
-    const stream = contentStream(page);
+    const stream = contentStream(page, images);
     const contentId = reserve();
     setObject(contentId, `<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
+    const drawn = [
+      ...new Set(
+        (page.blocks || [])
+          .filter((item) => item.type === 'image' && images.has(item.fileId))
+          .map((item) => images.get(item.fileId)),
+      ),
+    ];
+    const xobjects = drawn.length
+      ? ` /XObject << ${drawn.map((image) => `${image.name} ${image.id} 0 R`).join(' ')} >>`
+      : '';
     const pageId = reserve();
     setObject(
       pageId,
-      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R /F3 ${fontMono} 0 R >> >> /Contents ${contentId} 0 R >>`,
+      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R /F3 ${fontMono} 0 R >>${xobjects} >> /Contents ${contentId} 0 R >>`,
     );
     pageIds.push(pageId);
+  }
+
+  for (const image of images.values()) {
+    const head = Buffer.from(
+      `<< /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns ${image.width} >> /Length ${image.data.length} >>\nstream\n`,
+      'latin1',
+    );
+    setObject(image.id, Buffer.concat([head, image.data, Buffer.from('\nendstream', 'latin1')]));
   }
 
   setObject(
@@ -538,10 +690,14 @@ export function renderFaxPdf(pages, meta = {}) {
   const offsets = [];
 
   objects.forEach((body, index) => {
-    const serialized = `${index + 1} 0 obj\n${body}\nendobj\n`;
+    // An image object carries its compressed stream as bytes, so the object is
+    // serialised as a Buffer rather than a string that would re-encode it.
+    const head = Buffer.from(`${index + 1} 0 obj\n`, 'latin1');
+    const payload = Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'latin1');
+    const tail = Buffer.from('\nendobj\n', 'latin1');
     offsets.push(offset);
-    offset += Buffer.byteLength(serialized, 'latin1');
-    chunks.push(Buffer.from(serialized, 'latin1'));
+    offset += head.length + payload.length + tail.length;
+    chunks.push(head, payload, tail);
   });
 
   const xrefStart = offset;
