@@ -724,6 +724,48 @@ export default function Customers({ customerId = '' }) {
                       )}
                     </div>
 
+                    {detail.billing.topups?.length ? (
+                      <div>
+                        <h3 style={{ fontSize: '0.8125rem', marginBottom: 6 }}>Extra texts bought</h3>
+                        <div className="table-wrap">
+                          <table className="table">
+                            <thead>
+                              <tr>
+                                <th>Number</th>
+                                <th>Month</th>
+                                <th className="align-right">Texts</th>
+                                <th className="align-right">Charged</th>
+                                <th>Invoice</th>
+                                <th>Bought</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {detail.billing.topups.map((topup) => (
+                                <tr key={topup.id}>
+                                  <td className="tiny mono nowrap">{topup.number || '—'}</td>
+                                  <td className="tiny dim">{topup.period}</td>
+                                  <td className="num align-right">+{topup.messages.toLocaleString()}</td>
+                                  <td className="num align-right">{money(topup.priceCents, topup.currency)}</td>
+                                  <td className="tiny mono">
+                                    {topup.invoiceNo || '—'}
+                                    {topup.invoicePeriod && topup.invoicePeriod !== topup.period ? (
+                                      <div className="tiny dim">billed {topup.invoicePeriod}</div>
+                                    ) : null}
+                                  </td>
+                                  <td className="tiny dim">{dateOf(topup.createdAt)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <p className="tiny dim" style={{ margin: '8px 0 0' }}>
+                          Each bundle raises that line's allowance until the meter resets on the 1st. When the month's
+                          bill was already settled, the charge moved to the next statement, which is what the invoice
+                          period column shows.
+                        </p>
+                      </div>
+                    ) : null}
+
                     <div>
                       <div className="row wrap" style={{ gap: 8, marginBottom: 6 }}>
                         <h3 style={{ fontSize: '0.8125rem' }}>Payments collected</h3>

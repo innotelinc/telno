@@ -90,6 +90,38 @@ export default function Pricing() {
     }
   };
 
+  /**
+   * The text bundle is a product setting, not a plan row: changing it here
+   * changes the offer the portal sells on the next load, with no deploy.
+   */
+  const saveBundle = async () => {
+    const messages = Number(drafts['topup-messages'] ?? ai.topup.messages);
+    const dollars = Number(drafts['topup-price'] ?? (ai.topup.priceCents / 100).toFixed(2));
+    if (!Number.isFinite(messages) || !Number.isInteger(messages) || messages < 1) {
+      toast.error('Enter a bundle size', 'Whole texts, such as 1000.');
+      return;
+    }
+    if (!Number.isFinite(dollars) || dollars < 0) {
+      toast.error('Enter a bundle price', 'Dollars and cents, such as 19.00.');
+      return;
+    }
+    const priceCents = Math.round(dollars * 100);
+    setBusy('topup');
+    try {
+      const data = await api.put('/system/ai-numbers', { bundle: { messages, priceCents } });
+      setAi((current) => ({ ...current, ...data }));
+      setDrafts({ ...drafts, 'topup-messages': '', 'topup-price': '' });
+      toast.success(
+        'Text bundle saved',
+        `${messages.toLocaleString()} texts for ${money(priceCents)} a month, sold prorated from the portal.`
+      );
+    } catch (err) {
+      toast.error('Could not save the bundle', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const onSale = (plans || []).filter((plan) => plan.active && !plan.internal && plan.audience !== 'addon');
   const addons = (plans || []).filter((plan) => plan.active && plan.audience === 'addon');
   const priced = (numbers || []).filter((row) => row.monthlyCostCents > 0);
@@ -243,17 +275,32 @@ export default function Pricing() {
           <Loading rows={2} />
         ) : (
           <div className="stack" style={{ gap: 12 }}>
+            <div className="row wrap" style={{ gap: 26, alignItems: 'flex-end' }}>
+              <div>
+                <div className="tiny dim">Texts in the bundle</div>
+                <Input
+                  value={drafts['topup-messages'] ?? String(ai.topup.messages)}
+                  onChange={(event) => setDrafts({ ...drafts, 'topup-messages': event.target.value })}
+                  inputMode="numeric"
+                  className="mono"
+                  aria-label="Texts in the AI Number bundle"
+                />
+              </div>
+              <div>
+                <div className="tiny dim">List price per month</div>
+                <Input
+                  value={drafts['topup-price'] ?? (ai.topup.priceCents / 100).toFixed(2)}
+                  onChange={(event) => setDrafts({ ...drafts, 'topup-price': event.target.value })}
+                  inputMode="decimal"
+                  className="mono"
+                  aria-label="Monthly price of the AI Number bundle"
+                />
+              </div>
+              <Button size="sm" loading={busy === 'topup'} onClick={saveBundle}>
+                Save bundle
+              </Button>
+            </div>
             <div className="row wrap" style={{ gap: 26 }}>
-              <div>
-                <div className="tiny dim">Bundle</div>
-                <div style={{ fontWeight: 600 }}>{ai.topup.messages.toLocaleString()} texts</div>
-              </div>
-              <div>
-                <div className="tiny dim">List price</div>
-                <div style={{ fontWeight: 600 }}>
-                  {money(ai.topup.priceCents, ai.topup.currency)} / month
-                </div>
-              </div>
               <div>
                 <div className="tiny dim">Today, prorated</div>
                 <div style={{ fontWeight: 600 }}>{money(ai.topup.prorated.priceCents, ai.topup.currency)}</div>

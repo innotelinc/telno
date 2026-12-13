@@ -34,9 +34,9 @@ import { deleteMessage } from '../lib/sms.js';
 import { mintAgentKey } from '../lib/agent-keys.js';
 import { includedMessages, messageUsageByNumber, usageHistory, usageView } from '../lib/ai-number-usage.js';
 import {
-  TEXT_TOPUP,
   allowanceForNumber,
   purchaseTopup,
+  textTopup,
   topupMessagesByNumber,
   topupOffer,
   topupsForAccount,
@@ -738,11 +738,12 @@ export default async function meRoutes(app) {
       number,
       actor: request.account.email,
     });
+    const bundle = textTopup();
     logEvent({
       actor: request.account.email,
       action: 'me.ai_number_allowance_bought',
       subject: number.e164,
-      detail: `+${TEXT_TOPUP.messages} texts for ${result.period} at ${result.priceCents}c (invoice ${result.invoiceNo}, ${result.invoicePeriod})`,
+      detail: `+${bundle.messages} texts for ${result.period} at ${result.priceCents}c (invoice ${result.invoiceNo}, ${result.invoicePeriod})`,
       ip: request.ip,
     });
 

@@ -1,4 +1,5 @@
 import { db_, newId, now } from '../db/index.js';
+import { logEvent } from './audit.js';
 import { addItem, invoiceForMonth } from './invoicing.js';
 import { nextPeriod } from './rentals.js';
 import { usageWindow } from './ai-number-usage.js';
@@ -17,8 +18,55 @@ import { formatNumber } from './e164.js';
  * one place to look, and the customer can read what the extra texts cost.
  */
 
-/** The bundle the portal sells. One size, priced per month. */
-export const TEXT_TOPUP = Object.freeze({ messages: 1000, priceCents: 1900, currency: 'USD' });
+/**
+ * The bundle the portal sells. One size, priced per month.
+ *
+ * Both figures are settings rows rather than constants, so an operator can
+ * change the offer from Pricing without a deploy; the portal, the buy button
+ * and the price book all read the same row, so none of them can quote a size or
+ * price another one does not charge. The values below are only the first-run
+ * default.
+ */
+export const TEXT_TOPUP_DEFAULTS = Object.freeze({ messages: 1000, priceCents: 1900, currency: 'USD' });
+
+const MESSAGES_KEY = 'ai_numbers.topup_messages';
+const PRICE_KEY = 'ai_numbers.topup_price_cents';
+
+const settingNumber = (key, fallback, { min, max }) => {
+  const value = Number(db_.get('SELECT value FROM settings WHERE key = ?', [key])?.value);
+  if (!Number.isFinite(value) || value < min || value > max) return fallback;
+  return Math.round(value);
+};
+
+/** What one bundle is, today. */
+export function textTopup() {
+  return {
+    messages: settingNumber(MESSAGES_KEY, TEXT_TOPUP_DEFAULTS.messages, { min: 1, max: 1_000_000 }),
+    priceCents: settingNumber(PRICE_KEY, TEXT_TOPUP_DEFAULTS.priceCents, { min: 0, max: 10_000_000 }),
+    currency: TEXT_TOPUP_DEFAULTS.currency,
+  };
+}
+
+/** Change the bundle the portal sells; the next offer quotes it. */
+export function saveTextTopup({ messages, priceCents }, { actor = '', ip = '' } = {}) {
+  const write = (key, value) =>
+    db_.run(
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      [key, String(value)]
+    );
+  if (messages !== undefined) write(MESSAGES_KEY, messages);
+  if (priceCents !== undefined) write(PRICE_KEY, priceCents);
+  const bundle = textTopup();
+  logEvent({
+    actor: actor || 'system',
+    action: 'ai_numbers.topup_bundle_set',
+    subject: `${bundle.messages} texts`,
+    detail: `${bundle.priceCents}c ${bundle.currency}`,
+    ip,
+  });
+  return bundle;
+}
 
 const dayMs = 86_400_000;
 
@@ -76,14 +124,10 @@ export function proratedTopupPrice(priceCents, at = new Date()) {
  * the one for the month being topped up; when that bill is already settled, the
  * prorated charge joins the next month's bill instead of reopening a paid one.
  */
-export function purchaseTopup({
-  account,
-  number,
-  messages = TEXT_TOPUP.messages,
-  priceCents = TEXT_TOPUP.priceCents,
-  actor = '',
-  at = new Date(),
-}) {
+export function purchaseTopup({ account, number, messages, priceCents, actor = '', at = new Date() }) {
+  const bundle = textTopup();
+  messages = Math.round(Number(messages) || bundle.messages);
+  priceCents = Math.round(Number(priceCents) || bundle.priceCents);
   const period = periodOf(at);
   const charge = proratedTopupPrice(priceCents, at);
 
@@ -131,7 +175,7 @@ export function purchaseTopup({
     messages,
     priceCents: charge.priceCents,
     fullPriceCents: priceCents,
-    currency: TEXT_TOPUP.currency,
+    currency: bundle.currency,
     daysLeft: charge.daysLeft,
     daysTotal: charge.daysTotal,
     period,
@@ -167,7 +211,7 @@ export function topupsForAccount(accountId, limit = 12) {
     number: row.e164 ? formatNumber(row.e164) : '',
     messages: Number(row.messages) || 0,
     priceCents: Number(row.price_cents) || 0,
-    currency: TEXT_TOPUP.currency,
+    currency: TEXT_TOPUP_DEFAULTS.currency,
     period: row.period || '',
     invoiceId: row.invoice_id || '',
     invoiceNo: row.invoice_no || '',
@@ -178,12 +222,13 @@ export function topupsForAccount(accountId, limit = 12) {
 
 /** What the portal's buy button describes, so the copy cannot drift from the charge. */
 export function topupOffer(reference = new Date()) {
-  const charge = proratedTopupPrice(TEXT_TOPUP.priceCents, reference);
+  const bundle = textTopup();
+  const charge = proratedTopupPrice(bundle.priceCents, reference);
   return {
-    messages: TEXT_TOPUP.messages,
+    messages: bundle.messages,
     priceCents: charge.priceCents,
-    fullPriceCents: TEXT_TOPUP.priceCents,
-    currency: TEXT_TOPUP.currency,
+    fullPriceCents: bundle.priceCents,
+    currency: bundle.currency,
     daysLeft: charge.daysLeft,
     daysTotal: charge.daysTotal,
     period: periodOf(reference),

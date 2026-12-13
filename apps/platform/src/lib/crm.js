@@ -4,6 +4,7 @@ import { badRequest, forbidden, notFound } from './errors.js';
 import { formatNumber } from './e164.js';
 import { itemsFor } from './invoicing.js';
 import { entitlementFor, subscriptionForAccount } from './subscriptions.js';
+import { topupsForAccount } from './text-topups.js';
 
 /**
  * The operator's view of a customer.
@@ -458,6 +459,10 @@ export function customerDetail(accountId) {
       currency: customer.plan?.currency || invoices[0]?.currency || 'USD',
       invoices: invoices.map(invoiceView),
       payments: payments.map(paymentView),
+      // Text bundles the customer bought on top of a line's allowance, with
+      // the invoice each was written on. The charge is already on that
+      // invoice; this is the same fact read the way an operator asks it.
+      topups: topupsForAccount(customer.id, 20),
     },
     calls,
     tickets: tickets.map(ticketView),

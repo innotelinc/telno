@@ -23,10 +23,12 @@ process.env.USAGE_ALERT_PERCENT = '80';
 const { db_, newId } = await import('../src/db/index.js');
 const { seedCommerce } = await import('../src/lib/subscriptions.js');
 const {
-  TEXT_TOPUP,
+  TEXT_TOPUP_DEFAULTS,
   allowanceForNumber,
   proratedTopupPrice,
   purchaseTopup,
+  saveTextTopup,
+  textTopup,
   topupMessagesByNumber,
   topupOffer,
   topupsForAccount,
@@ -36,6 +38,8 @@ const { usageView } = await import('../src/lib/ai-number-usage.js');
 
 seedCommerce();
 db_.run("UPDATE plans SET included_messages = 10 WHERE slug = 'ai-numbers'");
+// The bundle is a settings row; these tests pin the defaults it starts from.
+const TEXT_TOPUP = { ...TEXT_TOPUP_DEFAULTS };
 
 const account = { id: newId('acc_'), email: 'topup@example.test', name: 'Topup Co' };
 db_.run(
@@ -165,6 +169,28 @@ test('a topped-up line no longer looks like it is running out', async () => {
   assert.equal(result.sent, 1, 'only the line still on its own bundle is warned');
   assert.equal(sent[0].to, account.email);
   assert.match(sent[0].text, /9 of the 10 texts/);
+});
+
+test('an operator can change the bundle, and the offer and the charge follow it', () => {
+  const saved = saveTextTopup({ messages: 500, priceCents: 1200 }, { actor: 'test' });
+  assert.equal(saved.messages, 500);
+  assert.equal(saved.priceCents, 1200);
+
+  assert.deepEqual(textTopup(), { messages: 500, priceCents: 1200, currency: 'USD' });
+  const offer = topupOffer(new Date('2027-06-16T00:00:00.000Z'));
+  assert.equal(offer.messages, 500);
+  assert.equal(offer.fullPriceCents, 1200);
+  assert.equal(offer.priceCents, 600, 'half of June at the new price');
+
+  const line = makeNumber('+14135550206');
+  const bought = purchaseTopup({ account, number: line, at: new Date('2027-06-16T00:00:00.000Z') });
+  assert.equal(bought.messages, 500, 'the buy button sells what the setting says');
+  assert.equal(bought.fullPriceCents, 1200);
+  assert.equal(bought.priceCents, 600);
+
+  // Back to the defaults so the rest of the suite reads the same bundle.
+  saveTextTopup({ messages: TEXT_TOPUP.messages, priceCents: TEXT_TOPUP.priceCents }, { actor: 'test' });
+  assert.equal(textTopup().priceCents, 1900);
 });
 
 test('the banner follows the switch and speaks at both rungs', () => {

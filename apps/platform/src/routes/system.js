@@ -13,7 +13,7 @@ import { paymentStatus } from '../lib/payments.js';
 import { aiStatus, testAi } from '../lib/ai.js';
 import { brand, saveBrand, publicBrand } from '../lib/brand.js';
 import { bannerEnabled, saveBannerEnabled } from '../lib/usage-alerts.js';
-import { TEXT_TOPUP, topupOffer } from '../lib/text-topups.js';
+import { saveTextTopup, textTopup, topupOffer } from '../lib/text-topups.js';
 import { magnateUrl, publicPricing } from '../lib/subscriptions.js';
 import {
   backupStatus,
@@ -337,16 +337,27 @@ export default async function systemRoutes(app) {
    */
   app.get('/system/ai-numbers', { preHandler: app.requireRole('owner', 'operator') }, async () => ({
     banner: { enabled: bannerEnabled() },
-    // The price book reads the bundle from the same module the portal charges
+    // The price book reads the bundle from the same setting the portal charges
     // from, so a staff page cannot quote a size or price the buy button does
     // not use. The prorated figure is today's, not a stored price.
-    topup: { ...TEXT_TOPUP, prorated: topupOffer() },
+    topup: { ...textTopup(), prorated: topupOffer() },
   }));
 
   app.put('/system/ai-numbers', { preHandler: app.requireRole('owner') }, async (request) => {
     const enabled = v.bool(request.body?.banner, bannerEnabled());
+    const body = request.body || {};
+    let topup = textTopup();
+    // The bundle is edited from the same row the portal sells, so this write is
+    // owner-only and validated like a price anywhere else: a real count, whole
+    // cents, and never a negative charge.
+    if (body.bundle !== undefined) {
+      const messages = v.integer(body.bundle?.messages, { name: 'bundle.messages', min: 1, max: 1_000_000 });
+      const priceCents = v.integer(body.bundle?.priceCents, { name: 'bundle.priceCents', min: 0, max: 10_000_000 });
+      topup = saveTextTopup({ messages, priceCents }, { actor: request.account.email, ip: request.ip });
+    }
     return {
       banner: { enabled: saveBannerEnabled(enabled, { actor: request.account.email, ip: request.ip }) },
+      topup: { ...topup, prorated: topupOffer() },
     };
   });
 
