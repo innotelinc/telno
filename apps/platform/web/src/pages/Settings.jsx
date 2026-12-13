@@ -46,6 +46,8 @@ export default function Settings() {
   const [aiTest, setAiTest] = useState(null);
   const [brandForm, setBrandForm] = useState(null);
   const [savingBrand, setSavingBrand] = useState(false);
+  const [bannerForm, setBannerForm] = useState(null);
+  const [savingBanner, setSavingBanner] = useState(false);
   const [magnateHook, setMagnateHook] = useState('');
   const [magnateToken, setMagnateToken] = useState('');
   const [savingSecret, setSavingSecret] = useState('');
@@ -78,6 +80,31 @@ export default function Settings() {
       .then((data) => setBrandForm(data.brand))
       .catch(() => setBrandForm(null));
   }, []);
+
+  // The low-allowance banner has its own switch. It is read separately for the
+  // same reason: it is a product setting, not a health probe.
+  useEffect(() => {
+    api
+      .get('/system/ai-numbers')
+      .then((data) => setBannerForm(data.banner))
+      .catch(() => setBannerForm(null));
+  }, []);
+
+  const saveBanner = async (enabled) => {
+    setSavingBanner(true);
+    try {
+      const data = await api.put('/system/ai-numbers', { banner: enabled });
+      setBannerForm(data.banner);
+      toast.success(
+        enabled ? 'Banner on' : 'Banner off',
+        'The portal and console AI Numbers pages follow it on the next load.'
+      );
+    } catch (err) {
+      toast.error('Could not change the banner', err.message);
+    } finally {
+      setSavingBanner(false);
+    }
+  };
 
   const saveBrand = async () => {
     setSavingBrand(true);
@@ -1322,6 +1349,38 @@ export default function Settings() {
         ) : (
           <p className="tiny dim" style={{ margin: 0 }}>
             Only an owner can read and change the brand.
+          </p>
+        )}
+      </Card>
+
+      <Card
+        title="AI Numbers"
+        subtitle="What the portal and console say when a line's text allowance runs low"
+        actions={
+          bannerForm ? (
+            <Badge tone={bannerForm.enabled ? 'success' : 'neutral'} dot={bannerForm.enabled}>
+              {bannerForm.enabled ? 'Banner on' : 'Banner off'}
+            </Badge>
+          ) : null
+        }
+      >
+        {bannerForm ? (
+          <div className="stack">
+            <Switch
+              checked={bannerForm.enabled}
+              disabled={savingBanner}
+              label="Show the low-allowance banner on AI Numbers screens"
+              onChange={saveBanner}
+            />
+            <p className="tiny muted" style={{ margin: 0 }}>
+              The banner appears beside a line once it has used 80% of its included texts, and again when the
+              allowance is used up. The email warnings to the account are separate: turning this off hides the
+              on-screen notice and leaves the emails in place.
+            </p>
+          </div>
+        ) : (
+          <p className="tiny dim" style={{ margin: 0 }}>
+            Only an owner can change this.
           </p>
         )}
       </Card>

@@ -186,6 +186,29 @@ export default function AiNumbers() {
         }
       />
 
+      {data?.banners?.length ? (
+        <div className="stack" style={{ gap: 8 }}>
+          {data.banners.map((banner) => (
+            <div
+              key={banner.numberId}
+              role="status"
+              className="tiny"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: `1px solid ${banner.level === 'used' ? 'var(--danger)' : 'var(--warning)'}`,
+                color: banner.level === 'used' ? 'var(--danger)' : 'var(--warning)',
+                background: 'var(--surface-2, rgba(127,127,127,0.06))',
+              }}
+            >
+              <strong>{banner.number}</strong> ·{' '}
+              {banner.level === 'used' ? 'Allowance used: ' : 'Running low: '}
+              {banner.message}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       <div className="grid stats">
         <Stat label="AI Numbers" value={items.length} foot="DIDs an agent answers" />
         <Stat
@@ -256,6 +279,7 @@ export default function AiNumbers() {
                   <th>Agent</th>
                   <th>Texts (mo)</th>
                   <th>Last text</th>
+                  <th>Warned</th>
                   <th className="align-right">Actions</th>
                 </tr>
               </thead>
@@ -279,6 +303,18 @@ export default function AiNumbers() {
                       ) : null}
                     </td>
                     <td className="tiny dim nowrap">{row.lastTextAt ? relativeTime(row.lastTextAt) : '—'}</td>
+                    <td
+                      className="tiny dim nowrap"
+                      title={
+                        row.alerts?.length
+                          ? row.alerts
+                              .map((alert) => `${alert.threshold}% ${alert.status} · ${relativeTime(alert.at)}`)
+                              .join('\n')
+                          : 'No text allowance warning sent yet'
+                      }
+                    >
+                      {row.alerts?.length ? `${row.alerts[0].threshold}% · ${relativeTime(row.alerts[0].at)}` : '—'}
+                    </td>
                     <td className="align-right">
                       <a className="btn ghost sm" href="/messages">
                         <Icon name="message" size={14} /> Texts

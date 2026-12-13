@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { Badge, Button, Card, Empty, Input, Loading, Select, Textarea, useToast } from '../ui.jsx';
+import { Badge, Button, Card, Empty, Input, Loading, Modal, Select, Textarea, useToast } from '../ui.jsx';
 
 /**
  * The customer's own activity: calls, texts, voicemail, fax and the agents
@@ -23,6 +23,9 @@ const when = (value) =>
 
 const monthLabel = (month) =>
   new Date(`${month}-01T00:00:00Z`).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' });
+
+const money = (cents, currency = 'USD') =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency }).format((cents || 0) / 100);
 
 const clock = (seconds) => {
   const minutes = Math.floor(total / 60);
@@ -462,6 +465,7 @@ function AiNumbersCard() {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState('');
   const [issued, setIssued] = useState(null);
+  const [topupRow, setTopupRow] = useState(null);
 
   useEffect(() => {
     api
@@ -479,6 +483,25 @@ function AiNumbersCard() {
       toast.success('Copied', 'Paste it into your MCP client.');
     } catch {
       toast.error('Could not copy', 'Select the text and copy it by hand.');
+    }
+  };
+
+  /** Buy a bundle for the rest of the month, billed on the normal invoice. */
+  const buyTopup = async () => {
+    if (!topupRow) return;
+    setBusy(`topup:${topupRow.agentId}`);
+    try {
+      const result = await api.post(`/me/ai-numbers/${topupRow.agentId}/allowance`);
+      setData(await api.get('/me/ai-numbers'));
+      setTopupRow(null);
+      toast.success(
+        'Texts added',
+        `+${result.messages.toLocaleString()} on ${result.number} — ${money(result.priceCents, result.currency)} on invoice ${result.invoiceNo || 'your bill'}.`
+      );
+    } catch (err) {
+      toast.error('Could not add texts', err.message);
+    } finally {
+      setBusy('');
     }
   };
 
@@ -514,7 +537,31 @@ function AiNumbersCard() {
               <Button size="sm" variant="ghost" icon="key" loading={busy === row.agentId} onClick={() => issue(row)}>
                 {row.keyHint ? 'New key' : 'Issue key'}
               </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={busy === `topup:${row.agentId}`}
+                onClick={() => setTopupRow(row)}
+              >
+                Add texts
+              </Button>
             </div>
+            {row.banner ? (
+              <div
+                role="status"
+                className="tiny"
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: `1px solid ${row.banner.level === 'used' ? 'var(--danger)' : 'var(--warning)'}`,
+                  color: row.banner.level === 'used' ? 'var(--danger)' : 'var(--warning)',
+                  background: 'var(--surface-2, rgba(127,127,127,0.06))',
+                }}
+              >
+                {row.banner.level === 'used' ? 'Allowance used: ' : 'Running low: '}
+                {row.banner.message}
+              </div>
+            ) : null}
             {issued?.agentId === row.agentId ? (
               <div className="stack" style={{ gap: 6 }}>
                 <pre
@@ -577,6 +624,54 @@ function AiNumbersCard() {
           issuing a new one revokes the old one. A delete removes the text here and at the carrier.
         </p>
       </div>
+
+      {topupRow && data.topup ? (
+        <Modal
+          title="Add texts to this line"
+          subtitle={`${topupRow.number} · ${topupRow.agent}`}
+          onClose={() => setTopupRow(null)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setTopupRow(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                loading={busy === `topup:${topupRow.agentId}`}
+                onClick={buyTopup}
+              >
+                Add {data.topup.messages.toLocaleString()} texts
+              </Button>
+            </>
+          }
+        >
+          <div className="stack" style={{ gap: 10 }}>
+            <p className="tiny muted" style={{ margin: 0 }}>
+              The extra texts raise this line&apos;s allowance until the meter resets on the 1st. You pay for the
+              {' '}{data.topup.daysLeft} day{data.topup.daysLeft === 1 ? '' : 's'} left in this month, not for a whole
+              month.
+            </p>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <span className="tiny dim">Extra texts this month</span>
+              <strong>+{data.topup.messages.toLocaleString()}</strong>
+            </div>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <span className="tiny dim">
+                Prorated for {data.topup.daysLeft} of {data.topup.daysTotal} days
+              </span>
+              <strong>{money(data.topup.priceCents, data.topup.currency)}</strong>
+            </div>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <span className="tiny dim">Where it is charged</span>
+              <span className="tiny">Your invoice — nothing is taken from a card now</span>
+            </div>
+            <p className="tiny dim" style={{ margin: 0 }}>
+              A full month of this bundle is {money(data.topup.fullPriceCents, data.topup.currency)}; the charge
+              appears on your bill as a separate line.
+            </p>
+          </div>
+        </Modal>
+      ) : null}
     </Card>
   );
 }

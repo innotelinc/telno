@@ -12,6 +12,7 @@ import { listSecrets, putSecret, deleteSecret } from '../lib/vault.js';
 import { paymentStatus } from '../lib/payments.js';
 import { aiStatus, testAi } from '../lib/ai.js';
 import { brand, saveBrand, publicBrand } from '../lib/brand.js';
+import { bannerEnabled, saveBannerEnabled } from '../lib/usage-alerts.js';
 import { magnateUrl, publicPricing } from '../lib/subscriptions.js';
 import {
   backupStatus,
@@ -323,6 +324,25 @@ export default async function systemRoutes(app) {
       ip: request.ip,
     });
     return { brand: result.brand, public: publicBrand(), channels: channelStatus() };
+  });
+
+  /**
+   * The on-screen low-allowance warning, and the switch that turns it off.
+   *
+   * The email warnings are the record and are not affected by this: an operator
+   * may stop the in-product banner — a white-label deployment with its own
+   * notifications, say — without going silent on a customer running out of
+   * texts.
+   */
+  app.get('/system/ai-numbers', { preHandler: app.requireRole('owner', 'operator') }, async () => ({
+    banner: { enabled: bannerEnabled() },
+  }));
+
+  app.put('/system/ai-numbers', { preHandler: app.requireRole('owner') }, async (request) => {
+    const enabled = v.bool(request.body?.banner, bannerEnabled());
+    return {
+      banner: { enabled: saveBannerEnabled(enabled, { actor: request.account.email, ip: request.ip }) },
+    };
   });
 
   /**

@@ -1299,3 +1299,27 @@ CREATE TABLE IF NOT EXISTS usage_alerts (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_alerts_once
   ON usage_alerts (number_id, threshold, period_start);
+
+-- --------------------------------------------------------- text top-ups --
+-- Extra texts bought for one AI Number for one month. The allowance is a
+-- monthly meter, so a top-up belongs to the month it was bought in and the next
+-- month starts from the plan's own bundle again. The charge is prorated by the
+-- days left in that month and written once, at purchase, onto an invoice line.
+CREATE TABLE IF NOT EXISTS allowance_topups (
+  id                TEXT PRIMARY KEY,
+  account_id        TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  number_id         TEXT NOT NULL REFERENCES numbers (id) ON DELETE CASCADE,
+  messages          INTEGER NOT NULL,
+  -- What was charged for the rest of the month, and what a full month costs.
+  price_cents       INTEGER NOT NULL,
+  full_price_cents  INTEGER NOT NULL,
+  -- The month whose allowance this raises, and the invoice that was charged.
+  period            TEXT NOT NULL,
+  invoice_id        TEXT REFERENCES invoices (id) ON DELETE SET NULL,
+  invoice_period    TEXT NOT NULL DEFAULT '',
+  created_by        TEXT NOT NULL DEFAULT '',
+  created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_allowance_topups_month
+  ON allowance_topups (number_id, period);

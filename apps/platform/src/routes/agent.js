@@ -7,6 +7,7 @@ import { logEvent } from '../lib/audit.js';
 import { sendAgentMail } from '../lib/agent-mail.js';
 import { agentForKey, anyAgentKey } from '../lib/agent-keys.js';
 import { includedMessages, messageUsageByNumber, usageView } from '../lib/ai-number-usage.js';
+import { topupMessagesByNumber } from '../lib/text-topups.js';
 import { sendSms } from '../lib/channels.js';
 import { deleteMessage } from '../lib/sms.js';
 import { isOptedOut } from '../lib/sms-optout.js';
@@ -426,6 +427,9 @@ export default async function agentRoutes(app) {
     // should see the month's count, not only the size of its inbox.
     const allowance = includedMessages(db_.get("SELECT * FROM plans WHERE slug = 'ai-numbers'"));
     const usage = messageUsageByNumber(rows.map((row) => row.id));
+    // An agent should see the allowance the customer actually has, including
+    // any bundle bought for this month on its line.
+    const topups = topupMessagesByNumber(rows.map((row) => row.id));
     return {
       items: rows.map((row) => ({
         id: row.id,
@@ -434,7 +438,7 @@ export default async function agentRoutes(app) {
         carrier: row.carrier || '',
         agent: { id: row.agent_id, name: row.agent_name },
         messages: row.messages || 0,
-        usage: usageView(usage.get(row.id), allowance),
+        usage: usageView(usage.get(row.id), allowance + (topups.get(row.id) || 0)),
       })),
     };
   });

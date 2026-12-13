@@ -1,10 +1,10 @@
 import { db_, newId, now } from '../db/index.js';
 import { config } from '../config.js';
 import { includedMessages, messageUsageByNumber, usageView, usageWindow } from './ai-number-usage.js';
+import { topupMessagesByNumber } from './text-topups.js';
 import { formatNumber } from './e164.js';
 import { usageAlertEmail } from './mail.js';
 import { sendEmail } from './channels.js';
-import { brand } from './brand.js';
 import { logEvent } from './audit.js';
 
 /**
@@ -56,6 +56,63 @@ const alreadyWarned = (numberId, threshold, periodStart) =>
 
 const portalUrl = () => `${String(config.publicUrl || '').replace(/\/+$/, '')}/portal`;
 
+/* ---------------------------------------------------------------- banner -- */
+
+const BANNER_KEY = 'ai_numbers.banner';
+
+/**
+ * Whether the on-screen warning is shown at all.
+ *
+ * The email warnings are the record and always go out; this is the in-product
+ * notice, and an operator may turn it off without turning the emails off. The
+ * setting is stored the same way the brand is, so it is a row an operator can
+ * change rather than a constant a deploy would have to carry.
+ */
+export function bannerEnabled() {
+  const value = db_.get('SELECT value FROM settings WHERE key = ?', [BANNER_KEY])?.value;
+  return String(value || 'on') !== 'off';
+}
+
+export function saveBannerEnabled(enabled, { actor = '', ip = '' } = {}) {
+  db_.run(
+    `INSERT INTO settings (key, value) VALUES (?, ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+    [BANNER_KEY, enabled ? 'on' : 'off']
+  );
+  logEvent({
+    actor: actor || 'system',
+    action: 'ai_numbers.banner_set',
+    subject: enabled ? 'on' : 'off',
+    ip,
+  });
+  return bannerEnabled();
+}
+
+/**
+ * The banner for one line, or null when there is nothing to say.
+ *
+ * Filtered on the server so the two consoles cannot disagree about when a line
+ * is running low, and so turning the banner off means the client has nothing to
+ * render rather than a flag it has to remember to check.
+ */
+export function usageBanner(view) {
+  if (!bannerEnabled() || !view) return null;
+  const low = ALERT_THRESHOLDS()[0];
+  if (!(view.percent >= low)) return null;
+  const usedUp = view.percent >= 100;
+  return {
+    level: usedUp ? 'used' : 'low',
+    threshold: usedUp ? 100 : low,
+    percent: view.percent,
+    total: view.total,
+    allowance: view.allowance,
+    remaining: view.remaining,
+    message: usedUp
+      ? `All ${Number(view.allowance).toLocaleString()} included texts are used this month.`
+      : `${Number(view.remaining).toLocaleString()} of ${Number(view.allowance).toLocaleString()} texts left this month (${view.percent}% used).`,
+  };
+}
+
 /**
  * One pass over every AI Number.
  *
@@ -78,11 +135,14 @@ export async function runUsageAlertSweep({ actor = 'system', reference = new Dat
   if (!lines.length) return summary;
 
   const usage = messageUsageByNumber(lines.map((row) => row.id), reference);
+  // A line that bought extra texts this month has a higher rung to reach; the
+  // warning follows the allowance the customer actually has.
+  const topups = topupMessagesByNumber(lines.map((row) => row.id), reference);
   const { start, end } = usageWindow(reference);
-  const shop = brand();
 
   for (const line of lines) {
-    const view = usageView(usage.get(line.id), allowance, reference);
+    const lineAllowance = allowance + (topups.get(line.id) || 0);
+    const view = usageView(usage.get(line.id), lineAllowance, reference);
     const reached = thresholdList.filter((threshold) => view.percent >= threshold);
     if (!reached.length) continue;
     // A line already warned at its highest rung this month has nothing new to
@@ -144,7 +204,7 @@ export async function runUsageAlertSweep({ actor = 'system', reference = new Dat
       actor,
       action: 'usage.alert_sent',
       subject: owner.email,
-      detail: `${line.e164} at ${view.percent}% of ${allowance} texts (threshold ${highest}%)`,
+      detail: `${line.e164} at ${view.percent}% of ${lineAllowance} texts (threshold ${highest}%)`,
     });
   }
 

@@ -33,6 +33,8 @@ import { applyListened, removeSpoolMessage } from '../lib/voicemail-sync.js';
 import { deleteMessage } from '../lib/sms.js';
 import { mintAgentKey } from '../lib/agent-keys.js';
 import { includedMessages, messageUsageByNumber, usageHistory, usageView } from '../lib/ai-number-usage.js';
+import { TEXT_TOPUP, allowanceForNumber, purchaseTopup, topupMessagesByNumber, topupOffer } from '../lib/text-topups.js';
+import { usageBanner } from '../lib/usage-alerts.js';
 
 /**
  * A customer's own corner of the platform.
@@ -627,7 +629,9 @@ export default async function meRoutes(app) {
     };
     const allowance = includedMessages(db_.get("SELECT * FROM plans WHERE slug = 'ai-numbers'"));
     const scope = ownedScope(request.account.id);
-    if (!scope.numberIds.length) return { enabled: true, items: [], mcp, allowance, history: usageHistory([]) };
+    if (!scope.numberIds.length) {
+      return { enabled: true, items: [], mcp, allowance, history: usageHistory([]), topup: topupOffer() };
+    }
     const rows = db_.all(
       `SELECT a.id, a.name, a.status, a.agent_key_hint,
               n.id AS number_id, n.e164, n.region,
@@ -641,27 +645,37 @@ export default async function meRoutes(app) {
     );
     // The customer sees the same meter the console does, on the lines they
     // hold: a text allowance that only an operator can read is not an allowance.
-    const usage = messageUsageByNumber(rows.map((row) => row.number_id));
+    const numberIds = rows.map((row) => row.number_id);
+    const usage = messageUsageByNumber(numberIds);
+    // Texts bought for this month are part of the allowance on that line, so
+    // the meter and the banners below read what the customer actually holds.
+    const topups = topupMessagesByNumber(numberIds);
     // The months behind the meter, for the same lines — the customer's own
     // history, read from the same rows as their current count.
-    const history = usageHistory(rows.map((row) => row.number_id));
+    const history = usageHistory(numberIds);
     return {
       enabled: true,
       mcp,
       allowance,
       history,
-      items: rows.map((row) => ({
-        agentId: row.id,
-        agent: row.name,
-        status: row.status,
-        e164: row.e164,
-        number: formatNumber(row.e164),
-        region: row.region || '',
-        texts: row.texts || 0,
-        lastTextAt: row.last_text_at || null,
-        keyHint: row.agent_key_hint || '',
-        usage: usageView(usage.get(row.number_id), allowance),
-      })),
+      topup: topupOffer(),
+      items: rows.map((row) => {
+        const lineAllowance = allowance + (topups.get(row.number_id) || 0);
+        const view = usageView(usage.get(row.number_id), lineAllowance);
+        return {
+          agentId: row.id,
+          agent: row.name,
+          status: row.status,
+          e164: row.e164,
+          number: formatNumber(row.e164),
+          region: row.region || '',
+          texts: row.texts || 0,
+          lastTextAt: row.last_text_at || null,
+          keyHint: row.agent_key_hint || '',
+          usage: view,
+          banner: usageBanner(view),
+        };
+      }),
     };
   });
 
@@ -688,6 +702,44 @@ export default async function meRoutes(app) {
       ip: request.ip,
     });
     return { agentId: row.id, key: minted.key, hint: minted.hint };
+  });
+
+  /**
+   * Buy extra texts for one AI Number, for the rest of the month.
+   *
+   * The bundle is a month's worth of texts at a monthly price, so the charge is
+   * the rest of this month's share and the allowance resets on the 1st like the
+   * plan's own. The line is billed on the account's normal invoice: one bill is
+   * the point, and the customer can see what the extra texts cost.
+   */
+  app.post('/me/ai-numbers/:agentId/allowance', async (request) => {
+    if (!voiceAgentsEntitled(request.account)) {
+      throw forbidden('Voice agents are an add-on. Add it to your plan to manage an agent.');
+    }
+    const scope = ownedScope(request.account.id);
+    const row = db_.get('SELECT * FROM voice_agents WHERE id = ?', [request.params.agentId]);
+    if (!row || !scope.numberIds.includes(row.number_id)) throw notFound('That AI Number is not on your account');
+    const number = db_.get('SELECT * FROM numbers WHERE id = ?', [row.number_id]);
+    if (!number) throw notFound('That line has no number on file');
+
+    const result = purchaseTopup({
+      account: request.account,
+      number,
+      actor: request.account.email,
+    });
+    logEvent({
+      actor: request.account.email,
+      action: 'me.ai_number_allowance_bought',
+      subject: number.e164,
+      detail: `+${TEXT_TOPUP.messages} texts for ${result.period} at ${result.priceCents}c (invoice ${result.invoiceNo}, ${result.invoicePeriod})`,
+      ip: request.ip,
+    });
+
+    const base = includedMessages(db_.get("SELECT * FROM plans WHERE slug = 'ai-numbers'"));
+    return {
+      ...result,
+      allowance: allowanceForNumber(number.id, base),
+    };
   });
 
   /**

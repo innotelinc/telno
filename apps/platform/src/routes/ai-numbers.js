@@ -7,6 +7,8 @@ import { phoneTextsToken, phoneTextsUrl } from '../lib/phone-texts.js';
 import * as v from '../lib/validate.js';
 import { mintAgentKey } from '../lib/agent-keys.js';
 import { includedMessages, messageUsageByNumber, usageHistory, usageView } from '../lib/ai-number-usage.js';
+import { topupMessagesByNumber } from '../lib/text-topups.js';
+import { alertHistory, usageBanner } from '../lib/usage-alerts.js';
 
 /**
  * AI Numbers in the console.
@@ -53,9 +55,21 @@ const assigned = (allowance = 0) => {
       ORDER BY n.e164`
   );
   // One query for every line: the meter is per month, while `texts` above is
-  // the whole inbox the page opens on.
-  const usage = messageUsageByNumber(rows.map((row) => row.id));
-  return rows.map((row) => ({ ...itemView(row), usage: usageView(usage.get(row.id), allowance) }));
+  // the whole inbox the page opens on. Texts bought for the month raise the
+  // allowance on that line, and the warnings already sent for it travel with
+  // the row so support can see what the customer was told.
+  const ids = rows.map((row) => row.id);
+  const usage = messageUsageByNumber(ids);
+  const topups = topupMessagesByNumber(ids);
+  return rows.map((row) => {
+    const view = usageView(usage.get(row.id), allowance + (topups.get(row.id) || 0));
+    return {
+      ...itemView(row),
+      usage: view,
+      banner: usageBanner(view),
+      alerts: alertHistory(row.id, 6),
+    };
+  });
 };
 
 const available = () =>
@@ -119,6 +133,12 @@ export default async function aiNumbersRoutes(app) {
       // The allowance is per line, but the console's first question is how much
       // of the bundle the whole account has used this month.
       usage: usageView(totals, allowance),
+      // Lines close to (or past) their allowance, for the page's own banner. It
+      // is filtered here so the on-screen warning follows the same switch the
+      // portal does.
+      banners: items
+        .filter((row) => row.banner)
+        .map((row) => ({ ...row.banner, numberId: row.id, number: row.display })),
       history,
       mcp: {
         command: 'node',
