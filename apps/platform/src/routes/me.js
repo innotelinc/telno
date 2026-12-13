@@ -33,7 +33,14 @@ import { applyListened, removeSpoolMessage } from '../lib/voicemail-sync.js';
 import { deleteMessage } from '../lib/sms.js';
 import { mintAgentKey } from '../lib/agent-keys.js';
 import { includedMessages, messageUsageByNumber, usageHistory, usageView } from '../lib/ai-number-usage.js';
-import { TEXT_TOPUP, allowanceForNumber, purchaseTopup, topupMessagesByNumber, topupOffer } from '../lib/text-topups.js';
+import {
+  TEXT_TOPUP,
+  allowanceForNumber,
+  purchaseTopup,
+  topupMessagesByNumber,
+  topupOffer,
+  topupsForAccount,
+} from '../lib/text-topups.js';
 import { usageBanner } from '../lib/usage-alerts.js';
 
 /**
@@ -254,6 +261,10 @@ export default async function meRoutes(app) {
         nextBillingAt: row.next_billing_at || null,
       })),
       invoices: invoices.map(invoiceView),
+      // Extra texts bought this and previous months, with the invoice that
+      // carries the charge: the customer's Billing tab can name what they paid
+      // for instead of leaving them to scan a description.
+      topups: topupsForAccount(account.id),
       payments: {
         // A boolean, never a key: the portal can say honestly whether an unpaid
         // invoice can be settled online right now.

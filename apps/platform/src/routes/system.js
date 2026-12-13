@@ -13,6 +13,7 @@ import { paymentStatus } from '../lib/payments.js';
 import { aiStatus, testAi } from '../lib/ai.js';
 import { brand, saveBrand, publicBrand } from '../lib/brand.js';
 import { bannerEnabled, saveBannerEnabled } from '../lib/usage-alerts.js';
+import { TEXT_TOPUP, topupOffer } from '../lib/text-topups.js';
 import { magnateUrl, publicPricing } from '../lib/subscriptions.js';
 import {
   backupStatus,
@@ -336,6 +337,10 @@ export default async function systemRoutes(app) {
    */
   app.get('/system/ai-numbers', { preHandler: app.requireRole('owner', 'operator') }, async () => ({
     banner: { enabled: bannerEnabled() },
+    // The price book reads the bundle from the same module the portal charges
+    // from, so a staff page cannot quote a size or price the buy button does
+    // not use. The prorated figure is today's, not a stored price.
+    topup: { ...TEXT_TOPUP, prorated: topupOffer() },
   }));
 
   app.put('/system/ai-numbers', { preHandler: app.requireRole('owner') }, async (request) => {

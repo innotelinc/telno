@@ -19,17 +19,22 @@ export default function Pricing() {
   const toast = useToast();
   const [plans, setPlans] = useState(null);
   const [numbers, setNumbers] = useState(null);
+  // The AI Numbers text bundle: the portal sells it, so its size and price are
+  // read from the same setting the buy button uses.
+  const [ai, setAi] = useState(null);
   const [drafts, setDrafts] = useState({});
   const [busy, setBusy] = useState('');
 
   const load = async () => {
     try {
-      const [planData, numberData] = await Promise.all([
+      const [planData, numberData, aiData] = await Promise.all([
         api.get('/plans'),
         api.get('/numbers?limit=100'),
+        api.get('/system/ai-numbers').catch(() => null),
       ]);
       setPlans(planData.plans || []);
       setNumbers(numberData.items || []);
+      setAi(aiData);
       setDrafts({});
     } catch (err) {
       toast.error('Could not load the price book', err.message);
@@ -227,6 +232,42 @@ export default function Pricing() {
           <p className="tiny dim" style={{ padding: 16, margin: 0 }}>
             No add-ons in the catalog. Mark a feature as sold as an add-on on Plans and its price is set here.
           </p>
+        )}
+      </Card>
+
+      <Card
+        title="AI Number text bundles"
+        subtitle="Extra texts for the rest of the month, on top of the plan's allowance"
+      >
+        {!ai?.topup ? (
+          <Loading rows={2} />
+        ) : (
+          <div className="stack" style={{ gap: 12 }}>
+            <div className="row wrap" style={{ gap: 26 }}>
+              <div>
+                <div className="tiny dim">Bundle</div>
+                <div style={{ fontWeight: 600 }}>{ai.topup.messages.toLocaleString()} texts</div>
+              </div>
+              <div>
+                <div className="tiny dim">List price</div>
+                <div style={{ fontWeight: 600 }}>
+                  {money(ai.topup.priceCents, ai.topup.currency)} / month
+                </div>
+              </div>
+              <div>
+                <div className="tiny dim">Today, prorated</div>
+                <div style={{ fontWeight: 600 }}>{money(ai.topup.prorated.priceCents, ai.topup.currency)}</div>
+                <div className="tiny dim">
+                  {ai.topup.prorated.daysLeft} of {ai.topup.prorated.daysTotal} days left in {ai.topup.prorated.period}
+                </div>
+              </div>
+            </div>
+            <p className="tiny dim" style={{ margin: 0, maxWidth: '68ch' }}>
+              A customer buys this from the portal for one line. The charge is the remaining days' share of the
+              monthly price, written as its own line on that month's invoice — or on the next month's when the bill is
+              already paid. The allowance resets on the 1st and the bundle is never billed again on its own.
+            </p>
+          </div>
         )}
       </Card>
 

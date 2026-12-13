@@ -794,6 +794,7 @@ export default function Customer() {
         ) : null}
 
         {tab === 'invoices' ? (
+          <>
           <Card title="Invoices" subtitle="Everything addressed to your account">
             {data?.invoices?.length ? (
               <div className="table-wrap">
@@ -877,6 +878,42 @@ export default function Customer() {
               </Empty>
             )}
           </Card>
+
+          {data?.topups?.length ? (
+            <Card title="Extra texts" subtitle="Bundles bought on top of a line's monthly allowance">
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Number</th>
+                      <th>Month</th>
+                      <th className="align-right">Texts</th>
+                      <th className="align-right">Paid</th>
+                      <th>Invoice</th>
+                      <th>Bought</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.topups.map((topup) => (
+                      <tr key={topup.id}>
+                        <td className="tiny mono nowrap">{topup.number || '—'}</td>
+                        <td className="tiny dim">{topup.period}</td>
+                        <td className="align-right tiny mono">+{topup.messages.toLocaleString()}</td>
+                        <td className="align-right tiny mono">{money(topup.priceCents, topup.currency)}</td>
+                        <td className="tiny mono">{topup.invoiceNo || '—'}</td>
+                        <td className="tiny dim">{day(topup.createdAt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="tiny dim" style={{ margin: '10px 0 0' }}>
+                Each bundle raises that line's allowance until the meter resets on the 1st. The charge is prorated to
+                the days left in the month and appears as its own line on the invoice named here.
+              </p>
+            </Card>
+          ) : null}
+          </>
         ) : null}
 
         {tab === 'plan' ? (

@@ -29,6 +29,7 @@ const {
   purchaseTopup,
   topupMessagesByNumber,
   topupOffer,
+  topupsForAccount,
 } = await import('../src/lib/text-topups.js');
 const { runUsageAlertSweep, saveBannerEnabled, usageBanner } = await import('../src/lib/usage-alerts.js');
 const { usageView } = await import('../src/lib/ai-number-usage.js');
@@ -118,6 +119,21 @@ test('a paid bill is not reopened; the charge joins the next one', () => {
 
   const june = db_.get('SELECT * FROM invoices WHERE id = ?', [first.invoiceId]);
   assert.equal(june.amount_cents, paidAmount, 'the settled invoice is left exactly as it was paid');
+});
+
+test('the account can trace every bundle it bought to its invoice', () => {
+  const line = makeNumber('+14135550205');
+  const bought = purchaseTopup({ account, number: line, at: new Date('2027-08-16T00:00:00.000Z'), actor: 'test' });
+
+  const row = topupsForAccount(account.id, 50).find((entry) => entry.id === bought.id);
+  assert.ok(row, 'the purchase is on the account list');
+  assert.equal(row.numberId, line.id);
+  assert.equal(row.number, '+1 413 555 0205');
+  assert.equal(row.messages, TEXT_TOPUP.messages);
+  assert.equal(row.priceCents, 981, '16 days of August\'s 31');
+  assert.equal(row.period, '2027-08');
+  assert.equal(row.invoiceNo, bought.invoiceNo);
+  assert.ok(row.createdAt);
 });
 
 test('the portal offer is the same arithmetic the charge uses', () => {

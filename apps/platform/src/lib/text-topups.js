@@ -142,6 +142,40 @@ export function purchaseTopup({
   };
 }
 
+/**
+ * The bundles an account has bought, newest first.
+ *
+ * The charge already sits on the invoice as its own line, but a customer
+ * reading Billing should not have to match a description to a month: this is
+ * the same fact with the number, the bundle, the month and the invoice named.
+ */
+export function topupsForAccount(accountId, limit = 12) {
+  if (!accountId) return [];
+  const rows = db_.all(
+    `SELECT t.*, n.e164, i.invoice_no
+       FROM allowance_topups t
+       LEFT JOIN numbers n ON n.id = t.number_id
+       LEFT JOIN invoices i ON i.id = t.invoice_id
+      WHERE t.account_id = ?
+      ORDER BY t.created_at DESC, t.id DESC
+      LIMIT ?`,
+    [accountId, Math.max(1, Math.round(Number(limit) || 12))]
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    numberId: row.number_id,
+    number: row.e164 ? formatNumber(row.e164) : '',
+    messages: Number(row.messages) || 0,
+    priceCents: Number(row.price_cents) || 0,
+    currency: TEXT_TOPUP.currency,
+    period: row.period || '',
+    invoiceId: row.invoice_id || '',
+    invoiceNo: row.invoice_no || '',
+    invoicePeriod: row.invoice_period || '',
+    createdAt: row.created_at,
+  }));
+}
+
 /** What the portal's buy button describes, so the copy cannot drift from the charge. */
 export function topupOffer(reference = new Date()) {
   const charge = proratedTopupPrice(TEXT_TOPUP.priceCents, reference);
