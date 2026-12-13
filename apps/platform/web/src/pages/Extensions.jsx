@@ -511,7 +511,7 @@ function CreateExtension({ onClose, onSaved, availableNumbers = [], availableAcc
                         ? 'Selected'
                         : item.alreadyHeld
                           ? 'Already held'
-                          : `Buy ${price(item.monthlyCostCents, item.currency)}/mo`}
+                          : 'Buy'}
                     </Button>
                   </div>
                 ))}

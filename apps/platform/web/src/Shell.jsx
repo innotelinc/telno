@@ -53,6 +53,7 @@ const GROUPS = [
       { path: '/mailboxes', label: 'Mailboxes', icon: 'message' },
       { path: '/billing', label: 'Billing', icon: 'card' },
       { path: '/plans', label: 'Plans', icon: 'tag' },
+      { path: '/pricing', label: 'Pricing', icon: 'card' },
       { path: '/estate', label: 'Estate', icon: 'building' },
     ],
   },

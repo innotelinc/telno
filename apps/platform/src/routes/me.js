@@ -246,10 +246,9 @@ export default async function meRoutes(app) {
         carrier: row.carrier,
         lineType: row.line_type,
         status: row.status,
-        // What this line costs its owner a month, so the portal answers "what am
-        // I paying for" without a support ticket.
-        monthlyCostCents: Number(row.monthly_cost_cents || 0),
-        currency: row.cost_currency || 'USD',
+        // The line's rent is part of the invoice total rather than a price of
+        // its own, so the portal shows when the bill covers it and never the
+        // per-number figure.
         nextBillingAt: row.next_billing_at || null,
       })),
       invoices: invoices.map(invoiceView),
@@ -756,8 +755,6 @@ export default async function meRoutes(app) {
       areaCode,
       prefix,
       matched,
-      priceCents: retailPriceCents(),
-      currency: config.voipms.currency,
     };
   });
 
@@ -931,8 +928,6 @@ export default async function meRoutes(app) {
         id: row.id,
         e164: row.e164,
         display: formatNumber(row.e164),
-        monthlyCostCents: cost,
-        currency: config.voipms.currency,
         nextBillingAt: row.next_billing_at,
       },
       line: line ? { id: line.id, extension: line.extension } : null,

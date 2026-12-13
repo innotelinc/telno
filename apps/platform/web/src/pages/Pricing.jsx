@@ -1,0 +1,214 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api.js';
+import { Badge, Button, Card, Input, Loading, PageHeader, Stat, useToast } from '../ui.jsx';
+
+const money = (cents, currency = 'USD') =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency, maximumFractionDigits: 2 }).format(
+    (Number(cents) || 0) / 100
+  );
+
+/**
+ * The price book: every figure the platform charges, in one place.
+ *
+ * A customer should read two things — the invoice and what the plan includes —
+ * not a carrier's wholesale rent. A number's monthly price is set here, billed
+ * inside the invoice, and never printed on a customer page. Plans keep their own
+ * editor; this page is the summary an operator checks before quoting a price.
+ */
+export default function Pricing() {
+  const toast = useToast();
+  const [plans, setPlans] = useState(null);
+  const [numbers, setNumbers] = useState(null);
+  const [drafts, setDrafts] = useState({});
+  const [busy, setBusy] = useState('');
+
+  const load = async () => {
+    try {
+      const [planData, numberData] = await Promise.all([
+        api.get('/plans'),
+        api.get('/numbers?limit=100'),
+      ]);
+      setPlans(planData.plans || []);
+      setNumbers(numberData.items || []);
+      setDrafts({});
+    } catch (err) {
+      toast.error('Could not load the price book', err.message);
+    }
+  };
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const save = async (row) => {
+    const raw = drafts[row.id] ?? (row.monthlyCostCents / 100).toFixed(2);
+    const dollars = Number(raw);
+    if (!Number.isFinite(dollars) || dollars < 0) {
+      toast.error('Enter a monthly price', 'Dollars and cents, such as 2.50.');
+      return;
+    }
+    const cents = Math.round(dollars * 100);
+    setBusy(row.id);
+    try {
+      await api.patch(`/numbers/${row.id}`, { monthlyCostCents: cents });
+      toast.success(
+        'Price saved',
+        `${row.display || row.e164} is ${money(cents, row.currency)} a month inside the invoice.`
+      );
+      load();
+    } catch (err) {
+      toast.error('Could not save the price', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const onSale = (plans || []).filter((plan) => plan.active && !plan.internal && plan.audience !== 'addon');
+  const addons = (plans || []).filter((plan) => plan.active && plan.audience === 'addon');
+  const priced = (numbers || []).filter((row) => row.monthlyCostCents > 0);
+
+  return (
+    <>
+      <PageHeader
+        title="Pricing"
+        subtitle="The price book: what a customer pays, and where each figure is set"
+        actions={
+          <Button variant="ghost" icon="refresh" onClick={load}>
+            Refresh
+          </Button>
+        }
+      />
+
+      <div className="grid stats">
+        <Stat label="Plans on sale" value={onSale.length} foot={`${(plans || []).length} in the catalog`} />
+        <Stat label="Add-ons" value={addons.length} foot="Sold on top of a plan" />
+        <Stat label="Numbers priced" value={priced.length} foot={`of ${(numbers || []).length} in the registry`} />
+      </div>
+
+      <Card
+        title="What the customer sees"
+        subtitle="Two things only: the invoice, and what the plan includes"
+      >
+        <p className="tiny dim" style={{ marginTop: 0 }}>
+          A number's monthly price is part of the invoice total, so it is set here and billed there — customer pages
+          say the line is billed on the invoice rather than printing the carrier's rent. Plan prices and the features
+          they carry are what the public site and the portal show.
+        </p>
+      </Card>
+
+      <Card
+        title="Plans"
+        subtitle="The price and the features a customer is buying"
+        actions={
+          <a className="btn ghost sm" href="/plans">
+            Edit in Plans
+          </a>
+        }
+      >
+        {!plans ? (
+          <Loading rows={3} />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Plan</th>
+                  <th className="align-right">Price</th>
+                  <th>Audience</th>
+                  <th>Features and services</th>
+                </tr>
+              </thead>
+              <tbody>
+                {onSale.map((plan) => (
+                  <tr key={plan.id}>
+                    <td className="tiny">
+                      <strong>{plan.name}</strong>
+                      {plan.featured ? (
+                        <>
+                          {' '}
+                          <Badge tone="accent">Featured</Badge>
+                        </>
+                      ) : null}
+                      <div className="tiny dim">{plan.tagline}</div>
+                    </td>
+                    <td className="align-right mono tiny nowrap">
+                      {money(plan.priceCents, plan.currency)}/{plan.interval}
+                    </td>
+                    <td className="tiny dim">{plan.audience === 'residential' ? 'Home' : 'Business'}</td>
+                    <td className="tiny">
+                      {plan.features.length ? plan.features.map((feature) => feature.label).join(' · ') : '—'}
+                      {plan.includedMessages ? (
+                        <div className="tiny dim">{plan.includedMessages.toLocaleString()} texts a month</div>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card
+        title="Number rent"
+        subtitle="Set the monthly price of a line; it is billed inside the customer's invoice"
+        bodyClass="tight"
+      >
+        {!numbers ? (
+          <div style={{ padding: 16 }}>
+            <Loading rows={3} />
+          </div>
+        ) : numbers.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Number</th>
+                  <th>Line</th>
+                  <th>Price per month</th>
+                  <th className="align-right">Save</th>
+                </tr>
+              </thead>
+              <tbody>
+                {numbers.map((row) => (
+                  <tr key={row.id}>
+                    <td className="tiny mono nowrap">
+                      {row.display || row.e164}
+                      <div className="tiny dim">
+                        {row.provider || 'added by hand'}
+                        {row.accountId ? ' · held by a customer' : ' · unassigned'}
+                      </div>
+                    </td>
+                    <td className="tiny dim">
+                      {row.lineType || 'unknown'}
+                      <div>{row.carrier || '—'}</div>
+                    </td>
+                    <td>
+                      <Input
+                        value={drafts[row.id] ?? (row.monthlyCostCents / 100).toFixed(2)}
+                        onChange={(event) => setDrafts({ ...drafts, [row.id]: event.target.value })}
+                        inputMode="decimal"
+                        className="mono"
+                        aria-label={`Monthly price for ${row.display || row.e164}`}
+                      />
+                    </td>
+                    <td className="align-right">
+                      <Button size="sm" loading={busy === row.id} onClick={() => save(row)}>
+                        Save
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="tiny dim" style={{ padding: 16, margin: 0 }}>
+            No numbers in the registry yet. Add one on Numbers and its price is set here.
+          </p>
+        )}
+      </Card>
+    </>
+  );
+}

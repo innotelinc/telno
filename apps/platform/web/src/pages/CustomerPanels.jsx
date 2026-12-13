@@ -938,10 +938,9 @@ export function ExtensionsTab({ lines = [], onChanged, canBuy = false }) {
 /**
  * A number of your own, bought here rather than by asking support.
  *
- * The price is on the button because a number is a monthly charge: somebody
- * adding one should see what it costs before they press it, not on the next
- * invoice. The rent is billed, not charged to a card now — the same rule the
- * rest of the account follows.
+ * The rent is part of the invoice, so the customer is told the line is billed
+ * there and never shown the carrier's per-number figure. The invoice and the
+ * plan's features are the price they read.
  */
 export function BuyNumberCard({ onChanged }) {
   const toast = useToast();
@@ -951,7 +950,6 @@ export function BuyNumberCard({ onChanged }) {
   // Which of the two searches answered: the prefix asked for, the area code as
   // the closest match, or nothing.
   const [matched, setMatched] = useState('');
-  const [price, setPrice] = useState(null);
   const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState('');
 
@@ -997,7 +995,6 @@ export function BuyNumberCard({ onChanged }) {
       const data = await api.get(`/me/numbers/available?${params.toString()}`);
       setResults(data.items || []);
       setMatched(data.matched || '');
-      setPrice({ cents: data.priceCents, currency: data.currency });
       if (!(data.items || []).length) {
         toast.error('Nothing free in that area code', 'Try another area code — the carrier may have none left in this one.');
       }
@@ -1011,10 +1008,9 @@ export function BuyNumberCard({ onChanged }) {
   };
 
   const buy = async (item) => {
-    const amount = money(item.monthlyCostCents ?? price?.cents, item.currency || price?.currency);
     if (
       !window.confirm(
-        `Add ${item.display || item.e164} for ${amount} a month? It becomes a new extension on your account, and the rent is added to your next bill.`
+        `Add ${item.display || item.e164}? It becomes a new extension on your account, and its rent is billed inside your next invoice.`
       )
     ) {
       return;
@@ -1088,13 +1084,9 @@ export function BuyNumberCard({ onChanged }) {
           <Button type="submit" variant="primary" icon="search" loading={searching}>
             Show five numbers
           </Button>
-          {price ? (
-            <span className="tiny dim">
-              Each number is {money(price.cents, price.currency)} a month, billed on your account.
-            </span>
-          ) : (
-            <span className="tiny dim">Nothing is bought until you pick one of the numbers found.</span>
-          )}
+          <span className="tiny dim">
+            A number&apos;s rent is billed inside your invoice. Nothing is bought until you pick one.
+          </span>
         </div>
       </form>
 
@@ -1111,7 +1103,6 @@ export function BuyNumberCard({ onChanged }) {
                 <tr>
                   <th>Number</th>
                   <th>Region</th>
-                  <th>Monthly</th>
                   <th />
                 </tr>
               </thead>
@@ -1120,9 +1111,6 @@ export function BuyNumberCard({ onChanged }) {
                   <tr key={item.e164}>
                     <td className="mono">{item.display || item.e164}</td>
                     <td className="tiny dim">{item.region || '—'}</td>
-                    <td className="mono tiny">
-                      {money(item.monthlyCostCents ?? price?.cents, item.currency || price?.currency)}
-                    </td>
                     <td className="right">
                       <Button size="sm" loading={busy === item.e164} onClick={() => buy(item)}>
                         Add this line

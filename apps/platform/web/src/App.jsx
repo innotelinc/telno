@@ -29,6 +29,7 @@ import Ontrak from './pages/Ontrak.jsx';
 import Softphone from './pages/Softphone.jsx';
 import Marketing from './pages/Marketing.jsx';
 import Plans from './pages/Plans.jsx';
+import Pricing from './pages/Pricing.jsx';
 import Subscribe from './pages/Subscribe.jsx';
 import Site from './pages/Site.jsx';
 import PublicDirectory from './pages/PublicDirectory.jsx';
@@ -64,6 +65,7 @@ const PAGES = [
   { path: '/mailboxes', title: 'Mailboxes', subtitle: 'One Telno email per customer, named after their number', Component: Mailboxes },
   { path: '/billing', title: 'Billing', subtitle: 'Invoices grouped by currency', Component: Billing },
   { path: '/plans', title: 'Plans and subscriptions', subtitle: 'What the subscribe page sells and who is paying', Component: Plans },
+  { path: '/pricing', title: 'Pricing', subtitle: 'The price book: plan prices, features and number rent', Component: Pricing },
   { path: '/estate', title: 'Estate', subtitle: 'Sites and the equipment installed at them', Component: Estate },
   { path: '/health', title: 'Health', subtitle: 'Live probes across the container', Component: Health },
   { path: '/system', title: 'System console', subtitle: "Asterisk's own CLI on the live switch", Component: System },
