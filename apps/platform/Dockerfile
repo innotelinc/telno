@@ -129,6 +129,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY src ./src
+# The stdio MCP servers are a client-facing path (`node /app/mcp/ai-numbers.js`),
+# so the directory has to be in the image, not only in the repository.
+COPY mcp ./mcp
 COPY --from=build /app/web/dist ./web/dist
 COPY scripts ./scripts
 COPY --chmod=0755 docker/trace-arm.sh /usr/local/bin/trace-arm
