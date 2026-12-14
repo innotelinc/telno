@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import { db_, newId, now } from '../db/index.js';
 import { HttpError, notFound, unauthorized } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
+import { imagePdf } from '../lib/image-pdf.js';
 import { mergePdfs, sendFax, tiffToPdf } from '../lib/fax.js';
 import { EXT_FOR_TYPE, acceptedExtension, describeMedia, mediaName, mediaPath, readStream, removeMedia, saveMedia } from '../lib/media.js';
 import { resolveNumber } from '../lib/registry.js';
@@ -375,6 +376,20 @@ export async function registerFaxlineProxy(app, { transmit = sendFax, toPdf = ti
         try {
           const inputs = prepared.map((item, index) => {
             const path = join(dir, `${index}.pdf`);
+            // A picture is wrapped in a one-page PDF before the join: written
+            // as-is, ghostscript cannot read it and the merge takes the cover
+            // page down with it.
+            const type = String(item.mime || '').toLowerCase();
+            const extension = extname(item.name).toLowerCase();
+            const picture = ['.jpg', '.jpeg', '.png'].includes(extension) || type === 'image/jpeg' || type === 'image/png';
+            if (picture) {
+              const pdf = imagePdf(item.buffer, type || (extension === '.png' ? 'image/png' : 'image/jpeg'), item.name);
+              if (!pdf) {
+                throw new HttpError(422, 'document_image_unreadable', `${item.name} could not be read as a fax page (an 8-bit JPEG or PNG works)`);
+              }
+              writeFileSync(path, pdf);
+              return path;
+            }
             writeFileSync(path, item.buffer);
             return path;
           });

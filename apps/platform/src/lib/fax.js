@@ -11,12 +11,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, extname } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { db_, newId, now } from '../db/index.js';
 import { config } from '../config.js';
 import { ami } from '../telephony/ami.js';
 import { logEvent } from './audit.js';
+import { imagePdf } from './image-pdf.js';
 import { mediaName, saveMedia } from './media.js';
 
 /**
@@ -231,6 +232,8 @@ function postscriptFor(text, stationId) {
   return ps.join('\n');
 }
 
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png']);
+
 /**
  * Produce the TIFF a fax machine can read, from whatever the row carries.
  *
@@ -254,6 +257,26 @@ export function stageDocument(row) {
     }
     if (!gsVersion) {
       return { ok: false, error: 'ghostscript is not installed, so a PDF or image cannot be turned into a fax page' };
+    }
+    if (IMAGE_EXTENSIONS.has(ext)) {
+      // Ghostscript reads PDF and PostScript, not pictures: handed a JPEG it
+      // exits with an unrecoverable error and the attachment never reaches the
+      // wire. The picture is wrapped in a one-page PDF first — a JPEG stays a
+      // JPEG inside it, a PNG becomes the pixels it already holds — so the
+      // machine receives the picture itself.
+      const pdf = imagePdf(readFileSync(source), ext === '.png' ? 'image/png' : 'image/jpeg', basename(source));
+      if (!pdf) {
+        return { ok: false, error: 'this picture could not be read as a fax page (an 8-bit JPEG or PNG works)' };
+      }
+      const pdfPath = join(d.out, `${row.id}.pdf`);
+      writeFileSync(pdfPath, pdf);
+      const converted = runGhostscript(pdfPath, output, preset);
+      try {
+        unlinkSync(pdfPath);
+      } catch {
+        /* staging file is disposable */
+      }
+      return converted.ok ? { ok: true, path: output, pages: 0 } : converted;
     }
     const converted = runGhostscript(source, output, preset);
     return converted.ok ? { ok: true, path: output, pages: 0 } : converted;

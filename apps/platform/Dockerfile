@@ -83,6 +83,26 @@ RUN ./configure --with-pjproject-bundled --with-jansson-bundled \
 RUN rm -rf /staging/etc/asterisk /staging/usr/share/doc /staging/usr/lib/systemd \
  && mkdir -p /staging/etc/asterisk
 
+# --------------------------------------------------------- ghostscript -----
+# 10.08.1 from the pinned release, not bookworm's 10.00.0. The fax path is
+# tested against 10.08.1, and the distribution package is four minor releases
+# behind it. The build stage keeps the compiler and the headers out of the
+# shipped image; only the installed tree is copied over.
+FROM ${NODE_IMAGE} AS ghostscript
+ARG GS_URL=https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10081/ghostscript-10.08.1.tar.xz
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential pkg-config ca-certificates curl xz-utils \
+      libfontconfig1-dev libfreetype-dev libjpeg62-turbo-dev libpng-dev \
+      libtiff-dev zlib1g-dev liblcms2-dev libjbig2dec0-dev libopenjp2-7-dev \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN curl -fsSL "$GS_URL" | tar xJ --strip-components=1 \
+ && ./configure --prefix=/usr/local --disable-compile-inits --disable-cups --disable-gtk \
+ && make -j"$(nproc)" \
+ && make install DESTDIR=/gs \
+ && rm -rf /gs/usr/local/share/doc /gs/usr/local/share/man
+
 # -------------------------------------------------------------- runtime -----
 FROM ${NODE_IMAGE} AS runtime
 
@@ -94,15 +114,18 @@ RUN apt-get update \
       supervisor curl openssl ca-certificates tzdata \
       libssl3 libedit2 libxml2 libsqlite3-0 libjansson4 libsrtp2-1 \
       libcap2 libuuid1 zlib1g \
-      # res_fax_spandsp's runtime library, and ghostscript, which turns a PDF,
-      # a scan or a typed page into the TIFF the fax engine transmits. libtiff's
-      # tiff2pdf goes the other way for a received page: ghostscript cannot read
-      # a TIFF, so without it an inbound fax has no viewable form.
-      libspandsp2 ghostscript libtiff-tools \
+      # res_fax_spandsp's runtime library, and the libraries ghostscript 10.08.1
+      # links — the binary itself is built in the stage above. Ghostscript turns
+      # a PDF, a picture or a typed page into the TIFF the fax engine transmits.
+      # libtiff's tiff2pdf goes the other way for a received page: ghostscript
+      # cannot read a TIFF, so without it an inbound fax has no viewable form.
+      libspandsp2 \
       # Voicemail greetings are spoken, not recorded: espeak-ng is the offline
       # voice and sox normalises whatever a TTS endpoint returns to the 8 kHz
       # mono WAV Asterisk's voicemail plays.
       espeak-ng sox \
+      libfontconfig1 libfreetype6 libjpeg62-turbo libpng16-16 libtiff6 \
+      liblcms2-2 libjbig2dec0 libopenjp2-7 \
  && rm -rf /var/lib/apt/lists/* \
  # One unprivileged account owns the database, the switch configuration and the
  # spool. Nothing in this image needs root: every port it listens on is above
@@ -110,6 +133,10 @@ RUN apt-get update \
  && addgroup --system --gid 999 telno \
  && adduser --system --uid 999 --ingroup telno --home /data \
       --no-create-home --shell /usr/sbin/nologin telno
+
+# The pinned ghostscript, and the linker cache entry its shared libraries need.
+COPY --from=ghostscript /gs/usr/local /usr/local
+RUN ldconfig
 
 WORKDIR /app
 
