@@ -4,7 +4,7 @@ import { normalizeNumber, formatNumber } from './e164.js';
 import { chatJson, aiConfigured } from './ai.js';
 import { buildPdf, row } from './pdf.js';
 import { deliverNotice } from './channels.js';
-import { createWorkflowRun, dograhConnection, workflowRun } from './dograh.js';
+import { createWorkflowRun, dograhConnection, ensureWorkflowProvider, workflowRun } from './dograh.js';
 import { ami } from '../telephony/ami.js';
 
 /**
@@ -895,6 +895,94 @@ const safeName = (name) =>
     .replace(/[^A-Za-z0-9_.-]/g, '')
     .slice(0, 64) || 'x';
 
+/**
+ * Originates in flight, by the ActionID the switch was given.
+ *
+ * A call nobody answers is over in about half a minute, but Dograh keeps the
+ * run `initialized` and the run API does not report that state, so the contact
+ * stayed in `calling` until the long backstop. The switch itself does say: an
+ * asynchronous Originate answers with an `OriginateResponse` event that carries
+ * this ActionID, and a `Failure` there means the carrier never connected the
+ * call. That is the real signal, and it is what settles the contact now.
+ */
+const pendingDials = new Map();
+let dialWatchInstalled = false;
+
+/** How long an originate may stay unanswered before its entry is forgotten. */
+const DIAL_TRACK_MS = 5 * 60 * 1000;
+
+/** Asterisk cause codes: 17 is user busy, 18 and 19 mean no answer. */
+const originateOutcome = (msg) => (String(msg.Reason || msg.FailureReason || '') === '17' ? 'busy' : 'no-answer');
+
+/**
+ * Close a call the switch could not connect: another ring tomorrow while the
+ * retries last, then a failed contact, so the campaign moves on either way.
+ */
+function settleFailedDial(actionId, msg) {
+  const dial = pendingDials.get(actionId);
+  if (!dial) return;
+  pendingDials.delete(actionId);
+
+  const contact = db_.get('SELECT * FROM campaign_contacts WHERE id = ?', [dial.contactId]);
+  // A settled call has no run id any more, and a re-queued one has moved on:
+  // a late event must not touch either of them.
+  if (!contact || contact.status !== 'calling' || Number(contact.dograh_run_id) !== Number(dial.runId)) return;
+  const outcome = originateOutcome(msg);
+
+  if ((contact.attempts || 0) < RETRY_LIMIT) {
+    db_.run("UPDATE campaign_contacts SET status = 'queued', dograh_run_id = NULL WHERE id = ?", [contact.id]);
+    console.log(`[marketing] ${contact.e164} did not answer (${outcome}); queued for another attempt`);
+    return;
+  }
+
+  void finishContact(contact.id, { status: 'failed', outcome, transcript: '', durationSec: 0 })
+    .then(() => db_.run('UPDATE campaign_contacts SET dograh_run_id = NULL WHERE id = ?', [contact.id]))
+    .catch((err) => console.error(`[marketing] closing ${contact.id} failed: ${err.message}`));
+  console.log(`[marketing] ${contact.e164} did not answer (${outcome}); no attempts left`);
+}
+
+/** Follow the switch's answer for every call this campaign dials. */
+function watchDialResults() {
+  if (dialWatchInstalled) return;
+  dialWatchInstalled = true;
+  ami().on('event', (msg) => {
+    if (msg.Event !== 'OriginateResponse' || !pendingDials.has(msg.ActionID)) return;
+    if (String(msg.Response || '').toLowerCase() === 'success') {
+      pendingDials.delete(msg.ActionID);
+      return;
+    }
+    settleFailedDial(msg.ActionID, msg);
+  });
+}
+
+/**
+ * Agents synced before the provider stamp existed produce silent calls: Dograh
+ * refuses the run because the provider is missing, and the line connects to
+ * nothing. Stamp the workflow that already exists rather than rebuilding the
+ * agent, so a greeting edited in Dograh survives the repair.
+ */
+export async function stampAgentProviders() {
+  if (!dograhConnection().configured) return { checked: 0, stamped: 0 };
+  const agents = db_.all(
+    `SELECT DISTINCT a.id, a.name, a.dograh_workflow_id FROM voice_agents a
+       JOIN campaigns c ON c.agent_id = a.id
+      WHERE COALESCE(a.dograh_workflow_id, 0) <> 0`
+  );
+  let stamped = 0;
+  for (const agent of agents) {
+    try {
+      const result = await ensureWorkflowProvider(agent.dograh_workflow_id);
+      if (result.changed) {
+        stamped += 1;
+        console.log(`[marketing] stamped provider=ari on ${agent.name} (workflow ${agent.dograh_workflow_id})`);
+      }
+    } catch (err) {
+      console.error(`[marketing] could not stamp workflow ${agent.dograh_workflow_id}: ${err.message}`);
+    }
+  }
+  return { checked: agents.length, stamped };
+}
+
 /** The agent behind a campaign, when it has one that runs in Dograh. */
 export function campaignAgent(campaign) {
   if (!campaign?.agent_id) return null;
@@ -970,6 +1058,7 @@ export async function placeAiCall(contact, campaign) {
     return { ok: false, statusCode: 502, error: `Dograh did not create the run: ${err.message}` };
   }
 
+  const actionId = `campaign-${contact.id.slice(-8)}-${Date.now()}`;
   let response;
   try {
     response = await ami().send('Originate', {
@@ -978,7 +1067,7 @@ export async function placeAiCall(contact, campaign) {
       Data: `${connection.stasisApp},workflow_id=${agent.dograh_workflow_id},workflow_run_id=${run.id}`,
       CallerID: `"${String(campaign.name).replace(/["<>]/g, '').slice(0, 40)}" <${callerId}>`,
       Async: 'true',
-      ActionID: `campaign-${contact.id.slice(-8)}-${Date.now()}`,
+      ActionID: actionId,
     });
   } catch (err) {
     return { ok: false, statusCode: 502, error: `The switch refused the call: ${err.message}` };
@@ -989,6 +1078,10 @@ export async function placeAiCall(contact, campaign) {
   if (response.Response === 'Error') {
     return { ok: false, statusCode: 502, error: response.Message || 'The switch refused the call' };
   }
+
+  // The switch's own answer for this leg is what settles a call nobody picks
+  // up; the entry is registered only once the originate was accepted.
+  pendingDials.set(actionId, { contactId: contact.id, runId: run.id, at: Date.now() });
 
   const stamp = now();
   db_.run(
@@ -1142,6 +1235,12 @@ export async function runCampaignSweep() {
     return { settled: 0, dialed: 0, completed: 0 };
   }
 
+  // An originate the switch never answered leaves nothing to match, so its
+  // tracking entry is dropped after the ring window instead of growing forever.
+  for (const [actionId, dial] of pendingDials) {
+    if (Date.now() - dial.at > DIAL_TRACK_MS) pendingDials.delete(actionId);
+  }
+
   const result = { settled: 0, dialed: 0, completed: 0 };
   const inFlight = db_.all(
     "SELECT * FROM campaign_contacts WHERE status = 'calling' AND COALESCE(dograh_run_id, 0) <> 0"
@@ -1191,6 +1290,15 @@ let sweepTimer = null;
 /** Dial and grade on a schedule, so a running campaign needs no operator. */
 export function startCampaignSweep(intervalMs = Number(process.env.CAMPAIGN_SWEEP_MS) || 30_000) {
   if (sweepTimer) return () => {};
+  watchDialResults();
+  // Repair agents that were synced before the provider stamp without touching
+  // the workflow an operator may have edited since.
+  const repair = setTimeout(() => {
+    void stampAgentProviders().catch((error) =>
+      console.error('[marketing] provider stamp failed:', error?.message || error)
+    );
+  }, 8_000);
+  repair.unref?.();
   const tick = () => {
     void runCampaignSweep().catch((error) => {
       console.error('[marketing] campaign sweep failed:', error?.message || error);
@@ -1202,6 +1310,7 @@ export function startCampaignSweep(intervalMs = Number(process.env.CAMPAIGN_SWEE
   sweepTimer.unref?.();
   return () => {
     clearTimeout(boot);
+    clearTimeout(repair);
     clearInterval(sweepTimer);
     sweepTimer = null;
   };

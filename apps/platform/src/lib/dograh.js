@@ -626,6 +626,39 @@ export async function syncInterviewAgent(agent, number, connection = dograhConne
   };
 }
 
+/**
+ * Put the telephony provider on a workflow that was synced before the platform
+ * stamped it.
+ *
+ * Dograh fills a new run's initial context from this variable, and the call's
+ * pipeline is refused without it: the channel connects and no agent speaks. A
+ * missing variable is filled in on the workflow that exists, because rebuilding
+ * the agent would overwrite the greeting and prompt an operator may have edited
+ * in Dograh's own builder.
+ */
+export async function ensureWorkflowProvider(workflowId, connection = dograhConnection()) {
+  assertDograhConfigured(connection);
+  const id = Number(workflowId);
+  if (!id) return { changed: false, published: false };
+
+  const workflow = await request(connection, `/workflow/fetch/${id}`);
+  const current = workflow?.template_context_variables || {};
+  if (String(current.provider || '').toLowerCase() === 'ari') return { changed: false, published: false };
+
+  await request(connection, `/workflow/${id}`, {
+    method: 'PUT',
+    body: { template_context_variables: { ...current, provider: 'ari' } },
+  });
+
+  let published = true;
+  try {
+    await request(connection, `/workflow/${id}/publish`, { method: 'POST', body: {} });
+  } catch (err) {
+    if (!/no draft|already published|nothing to publish/i.test(err.message)) published = false;
+  }
+  return { changed: true, published };
+}
+
 /** The newest runs of one workflow, which is how a placed call is proved. */
 export async function workflowRuns(workflowId, { limit = 10 } = {}, connection = dograhConnection()) {
   assertDograhConfigured(connection);
