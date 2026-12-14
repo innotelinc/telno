@@ -896,20 +896,25 @@ const safeName = (name) =>
     .slice(0, 64) || 'x';
 
 /**
- * Originates in flight, by the ActionID the switch was given.
+ * Originates in flight, by the Dograh run id the switch echoes back.
  *
  * A call nobody answers is over in about half a minute, but Dograh keeps the
  * run `initialized` and the run API does not report that state, so the contact
  * stayed in `calling` until the long backstop. The switch itself does say: an
- * asynchronous Originate answers with an `OriginateResponse` event that carries
- * this ActionID, and a `Failure` there means the carrier never connected the
- * call. That is the real signal, and it is what settles the contact now.
+ * asynchronous Originate answers with an `OriginateResponse` event, and a
+ * `Failure` there means the call never connected. That is the real signal.
+ *
+ * The event's ActionID is the AMI client's own counter, not the one passed to
+ * Originate, so the run id in the event's `Data` is what names the call.
  */
 const pendingDials = new Map();
 let dialWatchInstalled = false;
 
 /** How long an originate may stay unanswered before its entry is forgotten. */
 const DIAL_TRACK_MS = 5 * 60 * 1000;
+
+/** The run a failed originate was placed for, as the switch echoes it. */
+const runIdFromEvent = (msg) => /workflow_run_id=(\d+)/.exec(String(msg.Data || ''))?.[1] || '';
 
 /** Asterisk cause codes: 17 is user busy, 18 and 19 mean no answer. */
 const originateOutcome = (msg) => (String(msg.Reason || msg.FailureReason || '') === '17' ? 'busy' : 'no-answer');
@@ -918,15 +923,15 @@ const originateOutcome = (msg) => (String(msg.Reason || msg.FailureReason || '')
  * Close a call the switch could not connect: another ring tomorrow while the
  * retries last, then a failed contact, so the campaign moves on either way.
  */
-function settleFailedDial(actionId, msg) {
-  const dial = pendingDials.get(actionId);
+function settleFailedDial(runId, msg) {
+  const dial = pendingDials.get(runId);
   if (!dial) return;
-  pendingDials.delete(actionId);
+  pendingDials.delete(runId);
 
   const contact = db_.get('SELECT * FROM campaign_contacts WHERE id = ?', [dial.contactId]);
   // A settled call has no run id any more, and a re-queued one has moved on:
   // a late event must not touch either of them.
-  if (!contact || contact.status !== 'calling' || Number(contact.dograh_run_id) !== Number(dial.runId)) return;
+  if (!contact || contact.status !== 'calling' || Number(contact.dograh_run_id) !== Number(runId)) return;
   const outcome = originateOutcome(msg);
 
   if ((contact.attempts || 0) < RETRY_LIMIT) {
@@ -946,12 +951,11 @@ function watchDialResults() {
   if (dialWatchInstalled) return;
   dialWatchInstalled = true;
   ami().on('event', (msg) => {
-    if (msg.Event !== 'OriginateResponse' || !pendingDials.has(msg.ActionID)) return;
-    if (String(msg.Response || '').toLowerCase() === 'success') {
-      pendingDials.delete(msg.ActionID);
-      return;
-    }
-    settleFailedDial(msg.ActionID, msg);
+    if (msg.Event !== 'OriginateResponse') return;
+    if (String(msg.Response || '').toLowerCase() === 'success') return;
+    const runId = runIdFromEvent(msg);
+    if (!runId) return;
+    settleFailedDial(runId, msg);
   });
 }
 
@@ -1061,7 +1065,7 @@ export async function placeAiCall(contact, campaign) {
   const actionId = `campaign-${contact.id.slice(-8)}-${Date.now()}`;
   // Registered before the action goes out: a refusal can come back faster than
   // the reply to the action, and an event with no entry would be dropped.
-  pendingDials.set(actionId, { contactId: contact.id, runId: run.id, at: Date.now() });
+  pendingDials.set(String(run.id), { contactId: contact.id, at: Date.now() });
   let response;
   try {
     response = await ami().send('Originate', {
@@ -1073,15 +1077,15 @@ export async function placeAiCall(contact, campaign) {
       ActionID: actionId,
     });
   } catch (err) {
-    pendingDials.delete(actionId);
+    pendingDials.delete(String(run.id));
     return { ok: false, statusCode: 502, error: `The switch refused the call: ${err.message}` };
   }
   if (!response) {
-    pendingDials.delete(actionId);
+    pendingDials.delete(String(run.id));
     return { ok: false, statusCode: 503, error: 'The switch did not answer the originate request' };
   }
   if (response.Response === 'Error') {
-    pendingDials.delete(actionId);
+    pendingDials.delete(String(run.id));
     return { ok: false, statusCode: 502, error: response.Message || 'The switch refused the call' };
   }
 
@@ -1239,8 +1243,8 @@ export async function runCampaignSweep() {
 
   // An originate the switch never answered leaves nothing to match, so its
   // tracking entry is dropped after the ring window instead of growing forever.
-  for (const [actionId, dial] of pendingDials) {
-    if (Date.now() - dial.at > DIAL_TRACK_MS) pendingDials.delete(actionId);
+  for (const [runId, dial] of pendingDials) {
+    if (Date.now() - dial.at > DIAL_TRACK_MS) pendingDials.delete(runId);
   }
 
   const result = { settled: 0, dialed: 0, completed: 0 };
