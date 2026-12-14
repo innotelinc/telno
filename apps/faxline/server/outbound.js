@@ -233,8 +233,14 @@ export async function syncOutbound() {
       const present = new Set(rows.map((row) => row.id));
       const local = store.faxes.list({ direction: 'out', limit: LIST_LIMIT }).items;
       for (const fax of local) {
-        if (fax.provider !== 'telno-console' || !fax.provider_ref) continue;
-        if (!present.has(fax.provider_ref)) dropFax(fax);
+        if (!fax.provider_ref) continue;
+        if (present.has(fax.provider_ref)) continue;
+        // A fax the switch is still handling is not a deleted one: the list can
+        // be read between the hand-off and the row appearing there.
+        if (fax.status === 'queued' || fax.status === 'sending') continue;
+        // The console owns the outbound list, its own rows and this workspace's
+        // alike, so filing a fax away there files it away here too.
+        dropFax(fax);
       }
     }
 
