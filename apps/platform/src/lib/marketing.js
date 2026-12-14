@@ -999,11 +999,28 @@ export async function placeAiCall(contact, campaign) {
   return { ok: true, runId: run.id, callerId };
 }
 
+/**
+ * A turn that is only a JSON object is the agent's own bookkeeping — the run's
+ * tool result (`{"status": "done"}`) arrives in the conversation stream and is
+ * not something the caller said. Left in, it reads as a contact turn and the
+ * grader scores it.
+ */
+const isToolArtifact = (text) => {
+  const trimmed = String(text || '').trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    return typeof JSON.parse(trimmed) === 'object';
+  } catch {
+    return false;
+  }
+};
+
 /** The conversation Dograh keeps on the run, one line per turn. */
 export function transcriptFromRun(detail) {
   const conversation = Array.isArray(detail?.logs?.conversation) ? detail.logs.conversation : [];
   return conversation
     .filter((turn) => turn && typeof turn.content === 'string' && turn.content.trim())
+    .filter((turn) => !isToolArtifact(turn.content))
     .map((turn) => `${turn.role === 'assistant' ? 'Agent' : 'Contact'}: ${turn.content.trim()}`)
     .join('\n')
     .slice(0, 20000);
