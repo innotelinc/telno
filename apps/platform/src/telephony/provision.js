@@ -1315,6 +1315,9 @@ function dialplan(
         // The contact sees the line's own DID, never the operator's extension,
         // and it has to travel on the channel that dials the contact.
         ` same => n,Set(__TELNO_CID=${cid})`,
+        // The console can name the account's own number; the line's number is
+        // only the fallback. A carrier refuses a caller ID it cannot verify.
+        ` same => n,ExecIf($["\${TELNO_CID_OVERRIDE}" != ""]?Set(__TELNO_CID=\${TELNO_CID_OVERRIDE}))`,
         // `Dial` bridges the instant the handset answers, so nothing written
         // after it runs on the answered leg: the old `GotoIf` on DIALSTATUS
         // could never fire, and the contact was never dialled at all. `G`

@@ -434,6 +434,21 @@ export default async function marketingRoutes(app) {
     if (line.fax_mode !== 'voice') {
       throw badRequest(`${dialer}'s number is set to ${line.fax_mode}, so a machine may answer it. Give it a voice line as its dialer, or set that number to voice.`);
     }
+    // The called party sees the number on the customer's account, not the
+    // extension: an extension is an internal short number, and a caller ID a
+    // carrier cannot verify is refused. The line is only the fallback for an
+    // account with no number of its own.
+    const accountNumber =
+      db_.get(
+        `SELECT n.e164 FROM numbers n
+          WHERE n.account_id = (SELECT account_id FROM extensions WHERE extension = ?)
+            AND n.account_id IS NOT NULL AND n.account_id <> ''
+            AND n.status = 'active'
+          ORDER BY CASE n.fax_mode WHEN 'voice' THEN 0 ELSE 1 END, n.e164
+          LIMIT 1`,
+        [dialer]
+      )?.e164 || '';
+    const shownId = String(accountNumber || line.e164).replace(/\D/g, '');
     // A line with nothing registered still accepts the originate: the Local
     // channel is created, the dialplan runs and the ring finds no device, so the
     // console said "Calling…" while nothing rang anywhere and the call died 25
@@ -454,8 +469,8 @@ export default async function marketingRoutes(app) {
     try {
       response = await ami().send('Originate', {
         Channel: `Local/s@marketing-${dialer}`,
-        Variable: `TELNO_CONTACT=${digits}`,
-        CallerID: `"${String(campaign.name).replace(/["<>]/g, '').slice(0, 40)}" <${dialer}>`,
+        Variable: `TELNO_CONTACT=${digits},TELNO_CID_OVERRIDE=${shownId}`,
+        CallerID: `"${String(campaign.name).replace(/["<>]/g, '').slice(0, 40)}" <${shownId}>`,
         Async: 'true',
         ActionID: `campaign-${contact.id.slice(-8)}-${Date.now()}`,
       });
