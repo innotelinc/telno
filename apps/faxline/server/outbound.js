@@ -191,9 +191,20 @@ function dropFax(fax) {
   broadcast('fax.deleted', { id: fax.id });
 }
 
+/** The local row a console `client_ref` belongs to, when it is one of ours. */
+function localFaxForClientRef(ref) {
+  const id = String(ref || '').split('.')[0];
+  return id.startsWith('fax_') ? store.faxes.get(id) : null;
+}
+
 /**
  * Copy every console-sent fax this workspace does not have yet, keep the ones
  * it has in step with the switch, and forget the ones the console deleted.
+ *
+ * The console lists this workspace's own transmissions too, tagged with the
+ * `client_ref` they were sent under, so a resend or a late result there also
+ * lands here. Matching that ref to the local row updates it; without the match
+ * the fax would be imported twice.
  */
 export async function syncOutbound() {
   if (!TOKEN() || running) return 0;
@@ -204,7 +215,7 @@ export async function syncOutbound() {
     let imported = 0;
     for (const row of rows) {
       if (!row?.id) continue;
-      const existing = store.faxes.byProviderRef(row.id);
+      const existing = store.faxes.byProviderRef(row.id) || localFaxForClientRef(row.clientRef);
       if (existing) {
         refreshFax(existing, row);
         continue;

@@ -215,19 +215,22 @@ export async function registerFaxlineProxy(app, { transmit = sendFax, toPdf = ti
   });
 
   /**
-   * Outbound faxes the console sent itself, so the workspace history is the
-   * same history rather than only the faxes the workspace started.
+   * Every outbound fax, so the workspace history is the same history rather
+   * than only the faxes the workspace started.
    *
-   * Rows the workspace handed over carry its `client_ref` and are already in
-   * its own database; including them would show each of those twice.
+   * A row the workspace handed over carries its `client_ref` (`fax_…` or
+   * `fax_….2`), which is how it recognises its own row and follows it instead
+   * of importing it a second time. Leaving these rows out meant a resend in
+   * the console — Send now on a fax that had failed here — never reached the
+   * screen that started it.
    */
   app.get('/api/faxline/outbound', async (request) => {
     requireToken(request, 'read outbound faxes');
     const limit = Math.min(200, Math.max(1, Number(request.query?.limit) || 100));
     const rows = db_.all(
-      `SELECT id, from_e164, to_e164, pages, status, subject, body, error, at, attachment, attachment_name, archived_at
+      `SELECT id, from_e164, to_e164, pages, status, subject, body, error, at, attachment, attachment_name, archived_at, client_ref
          FROM faxes
-        WHERE direction = 'outbound' AND client_ref = ''
+        WHERE direction = 'outbound'
         ORDER BY at DESC
         LIMIT ?`,
       [limit],
@@ -246,6 +249,7 @@ export async function registerFaxlineProxy(app, { transmit = sendFax, toPdf = ti
         archived: Boolean(row.archived_at),
         hasDocument: Boolean(row.attachment),
         documentName: row.attachment_name || '',
+        clientRef: row.client_ref || '',
       })),
       // A truncated page cannot prove a fax was deleted.
       complete: rows.length < limit,
