@@ -172,8 +172,10 @@ const telno = {
       },
       body: JSON.stringify({
         // The workspace's own id, stable across a restart: the console treats a
-        // second POST carrying it as the same fax and does not dial again.
-        ref: fax.id,
+        // second POST carrying it as the same fax and does not dial again. A
+        // retry is a different transmission, so it carries its own ref; reusing
+        // the first one would be answered with the old row and never dial.
+        ref: fax.attempts > 1 ? `${fax.id}.${fax.attempts}` : fax.id,
         from: digits(fax.from_number),
         to: digits(fax.to_number),
         subject: fax.subject,
@@ -199,6 +201,12 @@ const telno = {
       `${telnoBase()}/api/faxline/outbound/${encodeURIComponent(fax.provider_ref)}`,
       { headers: { 'x-faxline-token': env('FAXLINE_TOKEN') } },
     );
+    // A 404 is not "not yet": the console has no such row, so no result can
+    // ever arrive. Saying so settles the row now instead of leaving it sending
+    // until the poll window runs out.
+    if (response.status === 404) {
+      return { status: 'failed', error: 'The switch no longer has this transmission — send it again.' };
+    }
     if (!response.ok) return { status: 'pending' };
     const payload = await response.json().catch(() => ({}));
     const state = payload?.fax || {};

@@ -312,6 +312,10 @@ export async function retryFax(faxId) {
   }
   const reset = store.faxes.update(faxId, {
     status: 'queued',
+    // A retry is a new transmission. The switch's earlier row belongs to the
+    // attempt that already ended, so following it would wait for a result that
+    // is known or gone instead of dialling the number again.
+    provider_ref: null,
     error_code: null,
     error_message: null,
     completed_at: null,
