@@ -1051,7 +1051,13 @@ export async function settleAiCall(contact, campaign) {
   const started = Date.parse(contact.called_at || '') || 0;
   const aged = started ? Date.now() - started > RUN_TIMEOUT_MS : true;
   const finished = !!detail?.is_completed;
-  if (!finished && !aged) return null;
+  // A run still `initialized` after two minutes never reached Stasis: the
+  // carrier refused the call or the number did not ring, so the agent never
+  // spoke. Waiting out the long timeout would stall the campaign for a call
+  // that is already over.
+  const state = String(detail?.state || '').toLowerCase();
+  const neverStarted = state === 'initialized' && started > 0 && Date.now() - started > 2 * 60 * 1000;
+  if (!finished && !aged && !neverStarted) return null;
 
   const transcript = transcriptFromRun(detail);
   const context = detail?.gathered_context || {};

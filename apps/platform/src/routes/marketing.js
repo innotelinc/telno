@@ -163,18 +163,23 @@ export default async function marketingRoutes(app) {
         agentName = `${baseName.slice(0, 76)} ${n}`;
       }
       const draft = voiceDraft({ type: 'sales', business: name });
+      // The draft persona greets a caller, which is the wrong way round for a
+      // campaign: the first thing this customer hears has to say who called and
+      // why. An inbound "thanks for calling" on an outbound call is the one
+      // line that makes people hang up.
+      const greeting = `Hi, this is Alex from Innotel Labs. Is now a good time for a quick question about your phones?`;
       const agentId = newId('vag_');
       const prompt = [
-        `You are the outbound voice agent for the "${name}" campaign.`,
+        `You are the outbound voice agent for the "${name}" campaign. You called this person; they did not call you.`,
         goal ? `Goal: ${goal}` : 'Goal: qualify the contact and agree a clear next step.',
-        `Open with: ${draft.greeting}`,
+        `Open with: ${greeting}`,
         script ? `Script to follow:\n${script}` : 'Introduce the reason for the call, ask permission to continue, qualify the contact and offer a clear next step.',
         'If the person asks not to be called, acknowledge it, end the call politely and record the refusal.',
       ].join('\n\n').slice(0, 2000);
       db_.run(
         `INSERT INTO voice_agents (id, name, voice, language, model, greeting, prompt, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')`,
-        [agentId, agentName, draft.voice, draft.language, draft.model, draft.greeting, prompt]
+        [agentId, agentName, draft.voice, draft.language, draft.model, greeting, prompt]
       );
       agent = db_.get('SELECT * FROM voice_agents WHERE id = ?', [agentId]);
     }
