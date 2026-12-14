@@ -72,3 +72,23 @@ test('the contact is dialled with the line DID and never the operator extension'
   const headings = text.split('\n').filter((line) => line.trim() === '[marketing-contact]');
   assert.equal(headings.length, 1);
 });
+
+const { outcomeFromTranscript } = await import('../src/lib/marketing.js');
+
+test('a decline is not a callback just because the agent named a day', () => {
+  const transcript = [
+    'Contact: You called me.',
+    'Agent: Would you be open to that sometime this week—maybe Wednesday or Thursday?',
+    'Contact: No.',
+    'Agent: I completely understand. Thank you for your time today, Dale.',
+  ].join('\n');
+  assert.equal(outcomeFromTranscript(transcript), 'not-interested');
+});
+
+test('a callback the customer asked for is still a callback', () => {
+  const transcript = [
+    'Agent: Would a 20-minute review this week be useful?',
+    'Contact: Not now, call me back next Tuesday.',
+  ].join('\n');
+  assert.equal(outcomeFromTranscript(transcript), 'callback');
+});

@@ -1135,14 +1135,28 @@ export function transcriptFromRun(detail) {
 export function outcomeFromTranscript(transcript) {
   const text = String(transcript || '');
   if (!text) return 'no-answer';
-  if (/\b(stop calling|do not call|don'?t call|remove me|take me off)\b/i.test(text)) return 'do-not-call';
-  if (/\b(wrong number|no one by that name|nobody by that name)\b/i.test(text)) return 'wrong-number';
-  if (/\b(voicemail|voice mail|leave a message|after the (tone|beep))\b/i.test(text)) return 'voicemail';
-  if (/\b(not interested|no thanks|no thank you|don'?t need|already have)\b/i.test(text)) return 'not-interested';
-  if (/\b(call (me )?back|another time|later|next week|tomorrow|monday|tuesday|wednesday|thursday|friday)\b/i.test(text)) {
+  // Only the customer's turns decide the disposition. The agent names days and
+  // offers a review on every call, so its own words read as a callback always.
+  const turns = text
+    .split('\n')
+    .filter((line) => /^Contact:/i.test(line))
+    .map((line) => line.replace(/^Contact:\s*/i, '').trim())
+    .filter(Boolean);
+  const said = turns.length ? turns.join('\n') : text;
+  if (/\b(stop calling|do not call|don'?t call|remove me|take me off)\b/i.test(said)) return 'do-not-call';
+  if (/\b(wrong number|no one by that name|nobody by that name)\b/i.test(said)) return 'wrong-number';
+  if (/\b(voicemail|voice mail|leave a message|after the (tone|beep))\b/i.test(said)) return 'voicemail';
+  // A bare "No." as the customer's last word is a refusal of the offer, even
+  // when they said "go ahead" earlier to the greeting.
+  const bareNo = /^\s*(no|nope|nah)[.!]?\s*$/i.test(turns.at(-1) || '');
+  if (bareNo) return 'not-interested';
+  if (/\b(not interested|no thanks|no thank you|don'?t need|already have)\b/i.test(said)) {
+    return 'not-interested';
+  }
+  if (/\b(call (me )?back|another time|later|next week|tomorrow|monday|tuesday|wednesday|thursday|friday)\b/i.test(said)) {
     return 'callback';
   }
-  if (/\b(interested|sounds good|tell me more|go ahead|how much|what does it cost|send me)\b/i.test(text)) {
+  if (/\b(interested|sounds good|tell me more|go ahead|how much|what does it cost|send me)\b/i.test(said)) {
     return 'interested';
   }
   return 'not-interested';
