@@ -18,18 +18,28 @@ const KEYS = [
   'TELNYX_API_KEY',
   'TELNYX_CONNECTION_ID',
   'FAX_SEND_URL',
+  'FAXLINE_DEV_TOOLS',
 ];
 
 beforeEach(() => {
   for (const key of KEYS) delete process.env[key];
 });
 
-test('with nothing configured the workspace is a simulator, not a live provider', () => {
+test('with nothing configured the workspace refuses instead of simulating', () => {
   const status = providerStatus();
-  assert.equal(status.active, 'simulator');
-  assert.equal(status.mode, 'simulated');
-  assert.equal(status.configured, true);
-  assert.equal(status.fallback, false);
+  assert.equal(status.active, 'unavailable');
+  assert.equal(status.mode, 'unconfigured');
+  assert.equal(status.configured, false);
+  assert.equal(status.requested, 'telno');
+  assert.equal(status.fallback, true);
+  assert.ok(!status.available.some((adapter) => adapter.id === 'simulator'));
+});
+
+test('the simulator is registered only for the test suite', () => {
+  process.env.FAXLINE_DEV_TOOLS = '1';
+  process.env.FAX_PROVIDER = 'simulator';
+  assert.equal(getProvider().id, 'simulator');
+  assert.ok(providerStatus().available.some((adapter) => adapter.id === 'simulator'));
 });
 
 test('the internal switch is used whenever its console bridge is configured', () => {

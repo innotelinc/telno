@@ -43,7 +43,7 @@ export async function render(ctx) {
       <div class="page-head__text">
         <p class="eyebrow">Developer</p>
         <h1 class="page-title">Build on Telno Faxline</h1>
-        <p class="page-sub">A single REST surface with key authentication, signed provider callbacks and a simulator so you can integrate before you have a carrier.</p>
+        <p class="page-sub">A single REST surface with key authentication, signed provider callbacks, and the Telno switch behind every send.</p>
       </div>
       <div class="page-head__actions">
         <button class="btn btn--secondary" type="button" data-copy="${esc(`${base}/api/v1/faxes`)}">${icon('copy', 15)} Copy base URL</button>

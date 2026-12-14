@@ -29,8 +29,8 @@ pointed at a throwaway folder, so it exercises a fresh SQLite database without
 touching `data/`. It then drives the HTTP API end to end: bootstrap and stats,
 fax creation, validation, page rendering and PDF export, document upload and
 attachment, contacts, number provisioning, API keys and scopes, settings
-validation, signed provider webhooks, forced simulator failures, inbound
-simulation, and demo reset. No fixtures, credentials, or network access are
+validation, signed provider webhooks, and the development-only simulator
+(forced failures, inbound simulation, demo reset; enabled by FAXLINE_DEV_TOOLS). No fixtures, credentials, or network access are
 needed; CI runs it on every push and pull request alongside the syntax checks.
 
 ## Screenshots
@@ -48,7 +48,7 @@ needed; CI runs it on every push and pull request alongside the syntax checks.
 | Inbox | Received faxes with unread tracking, page previews, PDF download, forwarding notes |
 | Directory | Contacts with groups/favourites and fax autocomplete; DID management with capabilities, regions, inbound volume, default-number selection |
 | Analytics | Volume series, success rate, pages, spend, top destinations, busiest hours, 7/30/90-day windows |
-| Developer | API keys (hashed at rest), REST reference with copyable cURL, signed outgoing webhooks with a delivery log, inbound provider callback endpoint, simulator controls |
+| Developer | API keys (hashed at rest), REST reference with copyable cURL, signed outgoing webhooks with a delivery log, inbound provider callback endpoint, development-only simulator controls |
 | Settings | Workspace identity, cover-page designer with live preview, retention, notification preferences, theme and density |
 
 Cross-cutting: command palette (`⌘K` / `Ctrl K`), keyboard shortcuts (`g` then
@@ -63,7 +63,7 @@ server/api.js          Route table, validation, public API v1, provider callback
 server/engine.js       Fax state machine, scheduling, retries, inbound simulation
 server/store.js        SQLite schema, repositories, analytics, demo seed
 server/render.js       One page model → SVG preview + dependency-free PDF writer
-server/providers.js    Adapter registry (simulator / Telnyx / custom HTTP)
+server/providers.js    Adapter registry (Telno switch / Telnyx / custom HTTP; simulator only under FAXLINE_DEV_TOOLS)
 server/webhooks.js     HMAC-signed outgoing webhook delivery + delivery log
 server/hub.js          Server-sent-events broadcast hub
 web/                   Dependency-free ES-module SPA (tokens, views, components)
@@ -82,14 +82,14 @@ and `render`.
 
 ## Plug and play: providers
 
-The platform works with no account at all. `server/providers.js` exposes one
-interface — `send({ fax, files, callbackUrl })` — and picks an adapter from the
-environment:
+Telno is the provider. `server/providers.js` exposes one
+interface — `send({ fax, files, callbackUrl })` — and hands every fax to the console's
+switch; an external carrier can be named instead:
 
 | `FAX_PROVIDER` | Mode | Required env | Notes |
 | --- | --- | --- | --- |
-| `simulator` (fallback) | simulated | — | Renders locally, advances status on timers, ~6% synthetic failures, honours "fail next" |
-| `telno` (default when the console bridge is set) | live | `TELNO_URL`, `FAXLINE_TOKEN` | Hands the document to the Telno console, which transmits it with `res_fax` over the SIP trunk and reports the result; the workspace polls that row instead of simulating an outcome. No carrier, no per-page fee |
+| `simulator` | simulated | `FAXLINE_DEV_TOOLS=1` | Test transport only: renders locally and advances status on timers. Not registered in a deployment |
+| `telno` (default) | live | `TELNO_URL`, `FAXLINE_TOKEN` | Hands the document to the Telno console, which transmits it with `res_fax` over the SIP trunk and reports the result; the workspace polls that row. No carrier, no per-page fee |
 | `telnyx` | live | `TELNYX_API_KEY`, `TELNYX_CONNECTION_ID` | POSTs the rendered PDF to Telnyx Programmable Fax v2; status arrives by webhook |
 | `webhook` | live | `FAX_SEND_URL` (+ optional `FAX_SEND_TOKEN`, `FAX_CANCEL_URL`) | POSTs a JSON envelope with the base64 document to your own gateway |
 
@@ -109,10 +109,9 @@ rather than quietly sent from a different one.
 
 The internal switch is the platform's own wire, not an optional carrier. When
 `TELNO_URL` and `FAXLINE_TOKEN` are set, it is the provider unless an external
-adapter is named: `FAX_PROVIDER=simulator` (or leaving it unset) means "no
-carrier chosen", not "fake deliveries beside a live console". A requested
-adapter with no credentials is a refusal, not a simulation, and the Developer
-page and the sidebar say which of the three states the workspace is in.
+adapter is named. With no bridge configured there is no carrier at all, so a
+send says why instead of pretending to deliver. The Developer page and the sidebar
+say which state the workspace is in.
 
 Provider callbacks: `POST /api/webhooks/provider` with
 `X-Faxline-Signature: sha256=<hmac>` over the raw body. Accepted statuses map to
@@ -137,7 +136,8 @@ Live updates stream from `GET /api/stream` (`fax.created`, `fax.updated`,
 
 ## Honest limitations
 
-- The simulator does not touch the PSTN; nothing is transmitted anywhere.
+- The development-only simulator (`FAXLINE_DEV_TOOLS=1`) does not touch the PSTN;
+  it is never registered in a deployment.
 - The built-in PDF writer renders text and shape layers. Uploaded PDFs are stored
   byte-for-byte and sent to live providers, but the preview draws an attachment
   page rather than rasterising the original PDF (no PDF rasteriser is bundled).

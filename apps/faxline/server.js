@@ -7,6 +7,7 @@ import { store } from './server/store.js';
 import { resumePending } from './server/engine.js';
 import { startInboundSync } from './server/inbound.js';
 import { startOutboundSync } from './server/outbound.js';
+import { providerStatus } from './server/providers.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(ROOT, 'web');
@@ -228,11 +229,11 @@ startInboundSync();
 startOutboundSync();
 
 server.listen(PORT, HOST, () => {
-  const provider = process.env.FAX_PROVIDER || 'simulator';
+  const provider = providerStatus();
   console.log('');
   console.log('  Telno Faxline is running');
   console.log(`  → http://${HOST}:${PORT}`);
-  console.log(`  provider: ${provider}   database: data/faxline.db`);
+  console.log(`  provider: ${provider.active} (${provider.mode})   database: data/faxline.db`);
   console.log('');
 });
 
