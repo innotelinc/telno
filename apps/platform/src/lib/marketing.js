@@ -1059,6 +1059,9 @@ export async function placeAiCall(contact, campaign) {
   }
 
   const actionId = `campaign-${contact.id.slice(-8)}-${Date.now()}`;
+  // Registered before the action goes out: a refusal can come back faster than
+  // the reply to the action, and an event with no entry would be dropped.
+  pendingDials.set(actionId, { contactId: contact.id, runId: run.id, at: Date.now() });
   let response;
   try {
     response = await ami().send('Originate', {
@@ -1070,18 +1073,17 @@ export async function placeAiCall(contact, campaign) {
       ActionID: actionId,
     });
   } catch (err) {
+    pendingDials.delete(actionId);
     return { ok: false, statusCode: 502, error: `The switch refused the call: ${err.message}` };
   }
   if (!response) {
+    pendingDials.delete(actionId);
     return { ok: false, statusCode: 503, error: 'The switch did not answer the originate request' };
   }
   if (response.Response === 'Error') {
+    pendingDials.delete(actionId);
     return { ok: false, statusCode: 502, error: response.Message || 'The switch refused the call' };
   }
-
-  // The switch's own answer for this leg is what settles a call nobody picks
-  // up; the entry is registered only once the originate was accepted.
-  pendingDials.set(actionId, { contactId: contact.id, runId: run.id, at: Date.now() });
 
   const stamp = now();
   db_.run(
