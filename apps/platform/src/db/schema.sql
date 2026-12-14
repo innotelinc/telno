@@ -578,8 +578,8 @@ CREATE TABLE IF NOT EXISTS faxes (
   -- Set when the document is filed away: it leaves the default history without
   -- taking the page record or its file with it.
   archived_at TEXT NOT NULL DEFAULT '',
-  -- How the page is rasterised before transmission: letter (superfine text),
-  -- photo (halftoned) or mixed. Kept on the row so a resend is the same page.
+  -- How the page is rasterised before transmission: letter (fine text), photo
+  -- (halftoned), mixed or superfine. Kept on the row so a resend is the same page.
   preset      TEXT NOT NULL DEFAULT 'letter',
   at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

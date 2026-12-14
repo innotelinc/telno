@@ -21,13 +21,15 @@ const BLANK = { to: '', subject: '', pages: 1, body: '', preset: 'letter' };
 
 /**
  * How the page is rasterised. A fax cannot carry 600 dpi — T.30's finest mode is
- * superfine, 204x391 — so that is what the text preset sends, and it is the
- * sharpest a fax machine can receive.
+ * superfine, 204x391 — but superfine is optional and a machine that does not
+ * offer it refuses the page, so text goes out at fine (204x196) by default and
+ * superfine is a choice, not the default.
  */
 const PRESETS = [
-  { value: 'letter', label: 'Letter · text', note: 'Superfine 204x391 — the sharpest text a fax machine accepts.' },
-  { value: 'photo', label: 'Photo', note: 'Standard 204x196 with halftoning, for a picture.' },
-  { value: 'mixed', label: 'Mixed', note: 'Superfine plus halftoning — text stays legible next to images.' },
+  { value: 'letter', label: 'Letter · text', note: 'Fine 204x196 — the sharpest raster every fax machine accepts.' },
+  { value: 'photo', label: 'Photo', note: 'Fine 204x196 with halftoning, for a picture.' },
+  { value: 'mixed', label: 'Mixed', note: 'Fine plus halftoning — text stays legible next to images.' },
+  { value: 'superfine', label: 'Superfine · text', note: 'Superfine 204x391 — sharper, but a machine without it refuses the page.' },
 ];
 
 /**

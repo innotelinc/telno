@@ -119,30 +119,41 @@ export function mergePdfs(inputs, output) {
  *
  * A fax over T.30 cannot carry 600 dpi: the protocol's finest mode is superfine,
  * 204 x 391 dpi, and a page rasterised at 600 would be rejected or silently
- * crammed into the same 1728-pixel row. Superfine is therefore the sharpest a
- * text page can actually arrive at, and that is what `letter` renders at.
- * `photo` trades rows for dots — halftoned at standard resolution, which is what
- * a picture looks like on thermal paper — and `mixed` keeps superfine while
- * halftoning so a page that is part text and part picture does not turn to mud.
+ * crammed into the same 1728-pixel row.
+ *
+ * The default is fine, 204 x 196, and not superfine. Superfine is an optional
+ * T.30 mode, and a machine that does not offer it in its DIS refuses the page
+ * with "Far end cannot receive at the resolution of the image" — an ordinary
+ * office fax machine does exactly that. Fine is the sharpest raster every G3
+ * machine takes, so it is what a page is sent at unless `superfine` is asked
+ * for by name. `photo` halftones at that same raster, and `mixed` keeps fine
+ * while halftoning so a page that is part text and part picture does not turn
+ * to mud.
  */
 export const FAX_PRESETS = {
   letter: {
     label: 'Letter · text',
-    resolution: '204x391',
+    resolution: '204x196',
     dither: '',
-    note: 'Superfine G3 (204x391) — the sharpest text a fax machine accepts.',
+    note: 'Fine G3 (204x196) — the sharpest raster every fax machine accepts.',
   },
   photo: {
     label: 'Photo',
     resolution: '204x196',
     dither: '-dDITHERPPI=80',
-    note: 'Standard G3 with halftoning — a photograph on thermal paper.',
+    note: 'Halftoned fine G3 — a photograph on thermal paper.',
   },
   mixed: {
     label: 'Mixed',
-    resolution: '204x391',
+    resolution: '204x196',
     dither: '-dDITHERPPI=120',
-    note: 'Superfine with halftoning — text stays readable on a page with pictures.',
+    note: 'Fine with halftoning — text stays readable on a page with pictures.',
+  },
+  superfine: {
+    label: 'Superfine · text',
+    resolution: '204x391',
+    dither: '',
+    note: 'Superfine G3 (204x391) — sharper, but a machine without it refuses the page.',
   },
 };
 

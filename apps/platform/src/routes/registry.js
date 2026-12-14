@@ -306,8 +306,10 @@ export default async function registryRoutes(app) {
     // 'fax' answers as a machine, 'auto' answers voice and takes a T.38 call
     // over when the far end turns out to be one.
     if (body.faxMode !== undefined) patch.fax_mode = v.oneOf(body.faxMode, ['voice', 'fax', 'auto'], 'faxMode');
-    // Text, photo or mixed: what this line sends when nobody chooses.
-    if (body.faxPreset !== undefined) patch.fax_preset = v.oneOf(body.faxPreset, ['letter', 'photo', 'mixed'], 'faxPreset');
+    // Text, photo, mixed or superfine: what this line sends when nobody chooses.
+    if (body.faxPreset !== undefined) {
+      patch.fax_preset = v.oneOf(body.faxPreset, ['letter', 'photo', 'mixed', 'superfine'], 'faxPreset');
+    }
     if (body.trust !== undefined) patch.trust_score = v.integer(body.trust, { name: 'trust', min: 0, max: 100 });
     // What the carrier charges for this line each month. 0 is allowed and means
     // "not priced": the screen then shows no rent rather than an invented one.

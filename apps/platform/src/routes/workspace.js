@@ -208,7 +208,7 @@ const faxView = (row) => ({
   // Why a transmission failed, in the switch's own words.
   error: row.error || '',
   stationId: row.station_id || '',
-  // How the page was rendered: letter (superfine text), photo or mixed.
+  // How the page was rendered: letter (fine text), photo, mixed or superfine.
   preset: normalizePreset(row.preset),
   archived: !!row.archived_at,
   at: row.at,
