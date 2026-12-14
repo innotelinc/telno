@@ -417,11 +417,13 @@ export default function Numbers() {
                       <td className="tiny muted nowrap">{row.kind || '—'}</td>
                       <td className="tiny muted">{row.country || '—'}</td>
                       <td>
-                        <Badge tone={statusTone(row.status)}>{row.status}</Badge>
-                        {row.inUse ? <Badge tone="success">in use</Badge> : null}
-                        {row.faxMode && row.faxMode !== 'voice' ? (
-                          <Badge tone="info">{row.faxMode === 'auto' ? 'voice + fax' : 'fax'}</Badge>
-                        ) : null}
+                        <div className="row wrap" style={{ gap: 4 }}>
+                          <Badge tone={statusTone(row.status)}>{row.status}</Badge>
+                          {row.inUse ? <Badge tone="success">in use</Badge> : null}
+                          {row.faxMode && row.faxMode !== 'voice' ? (
+                            <Badge tone="info">{row.faxMode === 'auto' ? 'voice + fax' : 'fax'}</Badge>
+                            ) : null}
+                        </div>
                       </td>
                       <td className="align-right tiny mono nowrap">
                         {row.monthlyCostCents ? money(row.monthlyCostCents, row.currency) : <span className="dim">—</span>}

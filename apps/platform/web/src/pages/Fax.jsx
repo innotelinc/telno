@@ -351,7 +351,7 @@ export default function Fax({ embedded = false }) {
         >
           {numbers.length ? (
             <div className="stack" style={{ gap: 8 }}>
-              {numbers.slice(0, 8).map((number) => (
+              {numbers.map((number) => (
                 <div key={number.id} className="row" style={{ gap: 8, alignItems: 'flex-end' }}>
                   <div style={{ flex: 1 }}>
                     <span className="tiny num">{number.display || number.e164}</span>
