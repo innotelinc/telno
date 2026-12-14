@@ -131,17 +131,17 @@ CREATE INDEX IF NOT EXISTS idx_events_created ON events (created_at DESC);
 `);
 
 export const DEFAULT_SETTINGS = {
-  workspaceName: 'Meridian Group',
-  userName: 'Avery Chen',
-  userRole: 'Fax operations',
-  userEmail: 'ops@meridiangroup.com',
-  timezone: 'America/Los_Angeles',
-  senderName: 'Meridian Group',
+  workspaceName: 'Telno Faxline',
+  userName: 'Fax desk',
+  userRole: '',
+  userEmail: '',
+  timezone: 'America/New_York',
+  senderName: 'Telno Faxline',
   defaultNumberId: '',
   retentionDays: 90,
   coverTemplate: 'branded',
   accent: '#757cf2',
-  coverHeader: 'Meridian Group',
+  coverHeader: 'Telno Faxline',
   coverFooter:
     'This transmission is confidential and intended only for the recipient named above. If received in error, please notify the sender and destroy all copies.',
   showPageNumbers: true,
@@ -1148,11 +1148,15 @@ export function seedDemo() {
     });
   }
 
+  // The demo history keeps its own identity; a real workspace is Telno's.
   settings.update({
     defaultNumberId: insertedNumbers[0].id,
-    workspaceName: DEFAULT_SETTINGS.workspaceName,
-    coverHeader: DEFAULT_SETTINGS.coverHeader,
-    senderName: DEFAULT_SETTINGS.senderName,
+    workspaceName: 'Meridian Group',
+    userName: 'Avery Chen',
+    userRole: 'Fax operations',
+    userEmail: 'ops@meridiangroup.com',
+    coverHeader: 'Meridian Group',
+    senderName: 'Meridian Group',
   });
 
   seedFaxes();
