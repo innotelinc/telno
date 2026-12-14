@@ -13,7 +13,9 @@ import {
   finishContact,
   generateReport,
   importContacts,
+  placeAiCall,
   rebuildPdf,
+  runCampaignSweep,
   reportRow,
   reportView,
   pickDialer,
@@ -177,12 +179,15 @@ export default async function marketingRoutes(app) {
       agent = db_.get('SELECT * FROM voice_agents WHERE id = ?', [agentId]);
     }
     const dialer = v.str(body.dialerExtension, { name: 'dialerExtension', max: 12, required: false });
+    // Where the finished report goes on its own. A campaign that has to be
+    // asked for its report is a campaign whose report is written late.
+    const reportEmail = body.reportEmail ? v.email(body.reportEmail) : '';
 
     const id = newId('cmp_');
     db_.run(
       `INSERT INTO campaigns (id, name, goal, template, agent_id, script, status, daily_limit,
-                              grade_threshold, dialer_extension, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)`,
+                              grade_threshold, dialer_extension, report_email, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?)`,
       [
         id,
         name,
@@ -193,6 +198,7 @@ export default async function marketingRoutes(app) {
         v.integer(body.dailyLimit ?? 50, { name: 'dailyLimit', min: 1, max: 1000 }),
         v.integer(body.gradeThreshold ?? 60, { name: 'gradeThreshold', min: 0, max: 100 }),
         dialer,
+        reportEmail,
         request.account.email,
       ]
     );
@@ -255,6 +261,7 @@ export default async function marketingRoutes(app) {
         if (!agent) throw badRequest('Choose a voice agent that exists');
         return agent.id;
       },
+      reportEmail: (value) => (value ? v.email(value) : ''),
       dialerExtension: (value) => {
         const extension = v.str(value, { name: 'dialerExtension', max: 12, required: false });
         if (!extension) return '';
@@ -282,6 +289,7 @@ export default async function marketingRoutes(app) {
       template: 'template',
       agentId: 'agent_id',
       dialerExtension: 'dialer_extension',
+      reportEmail: 'report_email',
     };
 
     const sets = [];
@@ -404,6 +412,32 @@ export default async function marketingRoutes(app) {
     }
     const digits = String(contact.e164 || '').replace(/\D/g, '');
     if (digits.length < 10) throw badRequest('This contact has no dialable number');
+
+    // An AI campaign has nobody to ring first: the agent is the one who
+    // answers, so the call goes straight to the contact and Dograh takes the
+    // channel. Everything below — the dialer handset, its number — is the
+    // human path, which still applies to a campaign with no agent.
+    const ai = await placeAiCall(contact, campaign);
+    if (ai) {
+      if (!ai.ok) {
+        reply.status(ai.statusCode || 502);
+        return { ok: false, error: ai.error };
+      }
+      logEvent({
+        actor: request.account.email,
+        action: 'marketing.contact_called',
+        subject: contact.e164,
+        detail: `AI agent, caller ID ${ai.callerId}, run ${ai.runId}`,
+        ip: request.ip,
+      });
+      return {
+        ok: true,
+        ai: true,
+        contact: contactView(db_.get('SELECT * FROM campaign_contacts WHERE id = ?', [contact.id])),
+        campaign: campaignFor(campaign.id),
+        dialing: { dialer: 'ai', number: contact.e164, callerId: ai.callerId, runId: ai.runId },
+      };
+    }
 
     // The lowest extension is only a good default if nobody says otherwise: a
     // campaign without a dialer line should ring a handset that is actually up,
@@ -581,6 +615,15 @@ export default async function marketingRoutes(app) {
     });
     return { graded, campaign: campaignFor(campaign.id) };
   });
+
+  /**
+   * Work the queue now. The sweep runs on its own every half minute; this is
+   * what an operator presses when they do not want to wait for it.
+   */
+  app.post('/marketing/sweep', { preHandler: requireWrite }, async () => ({
+    ok: true,
+    ...(await runCampaignSweep()),
+  }));
 
   /* ---------------------------------------------------------------- report -- */
 

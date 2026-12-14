@@ -308,6 +308,14 @@ function migrate(db) {
     // plan so the bundle can change without a deploy, and so every surface that
     // reads a plan reads the allowance from the same row as its price.
     ['plans', 'included_messages', 'INTEGER NOT NULL DEFAULT 0'],
+    // The Dograh run behind one campaign call. The run is created before the
+    // switch dials, so the call has somewhere to land; the sweep that settles it
+    // reads the transcript from this id.
+    ['campaign_contacts', 'dograh_run_id', 'INTEGER'],
+    // Where a finished campaign's report goes, and when it was sent. A stamp is
+    // what stops a completed campaign emailing its report on every sweep.
+    ['campaigns', 'report_email', "TEXT NOT NULL DEFAULT ''"],
+    ['campaigns', 'report_sent_at', 'TEXT'],
   ];
   for (const [table, column, type] of additions) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((existing) => existing.name === column)) {

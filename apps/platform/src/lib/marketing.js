@@ -4,6 +4,8 @@ import { normalizeNumber, formatNumber } from './e164.js';
 import { chatJson, aiConfigured } from './ai.js';
 import { buildPdf, row } from './pdf.js';
 import { deliverNotice } from './channels.js';
+import { createWorkflowRun, dograhConnection, workflowRun } from './dograh.js';
+import { ami } from '../telephony/ami.js';
 
 /**
  * Outbound marketing over the voice agents.
@@ -133,6 +135,7 @@ export const campaignView = (row) => ({
   dailyLimit: row.daily_limit,
   gradeThreshold: row.grade_threshold,
   dialerExtension: row.dialer_extension || '',
+  reportEmail: row.report_email || '',
   createdBy: row.created_by,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -862,6 +865,322 @@ export function rebuildPdf(storedTotals, campaignName = 'Campaign', by = 'telno'
 /** The report a download route serves: bytes are rebuilt, never stored twice. */
 export function reportRow(id) {
   return db_.get('SELECT * FROM campaign_reports WHERE id = ?', [id]) || null;
+}
+
+/* ------------------------------------------------------------- AI dialer -- */
+
+/**
+ * An AI campaign dials itself.
+ *
+ * The switch still places the call, because that is where the trunk and the
+ * caller ID live; the agent then does the talking. For that, Dograh needs a run
+ * before the channel exists, and the channel has to enter Stasis naming that
+ * run — which is why the two steps below are one function and not two routes.
+ *
+ * The caller ID is the number on the customer's account, never the extension:
+ * an extension is an internal short number and a carrier refuses it.
+ */
+
+// A contact is dialled at most this many times. A person who did not answer is
+// worth another ring tomorrow; a number that refuses five times is not.
+const RETRY_LIMIT = 3;
+// Dograh caps a run at 20 minutes. A run still open past this is a call that
+// ended without the run noticing, and holding the contact in `calling` would
+// stop the campaign for good.
+const RUN_TIMEOUT_MS = 25 * 60 * 1000;
+
+const safeName = (name) =>
+  String(name || 'x')
+    .replace(/[^A-Za-z0-9_.-]/g, '')
+    .slice(0, 64) || 'x';
+
+/** The agent behind a campaign, when it has one that runs in Dograh. */
+export function campaignAgent(campaign) {
+  if (!campaign?.agent_id) return null;
+  return db_.get('SELECT * FROM voice_agents WHERE id = ?', [campaign.agent_id]) || null;
+}
+
+/**
+ * The number the called party sees: one on the account, not the extension.
+ *
+ * The line's own number is a fallback for an account that owns none, and the
+ * trunk's verified number is the last resort, because a carrier answers 503 to
+ * a caller ID it cannot match.
+ */
+export function campaignCallerId(campaign) {
+  const numberFor = (accountId) =>
+    accountId
+      ? db_.get(
+          `SELECT e164 FROM numbers
+            WHERE account_id = ? AND status = 'active'
+            ORDER BY CASE fax_mode WHEN 'voice' THEN 0 ELSE 1 END, e164 LIMIT 1`,
+          [accountId]
+        )?.e164 || ''
+      : '';
+  const owner = db_.get('SELECT id FROM accounts WHERE email = ?', [campaign.created_by])?.id || '';
+  const dialerOwner = campaign.dialer_extension
+    ? db_.get('SELECT account_id FROM extensions WHERE extension = ?', [campaign.dialer_extension])?.account_id || ''
+    : '';
+  const trunk = db_.get('SELECT from_user FROM trunks WHERE enabled = 1 ORDER BY name LIMIT 1');
+  return String(numberFor(owner) || numberFor(dialerOwner) || trunk?.from_user || '').replace(/\D/g, '');
+}
+
+/**
+ * Place one AI call. Returns null when the campaign has no agent in Dograh, so
+ * the caller keeps its handset-first path unchanged.
+ */
+export async function placeAiCall(contact, campaign) {
+  const agent = campaignAgent(campaign);
+  if (!agent?.dograh_workflow_id) return null;
+  if (config.telephony.simulate) {
+    return { ok: false, statusCode: 503, error: 'The switch is simulated, so an AI call cannot be placed' };
+  }
+  const connection = dograhConnection();
+  if (!connection.configured) {
+    return { ok: false, statusCode: 409, error: 'Dograh is not connected, so the agent cannot take the call' };
+  }
+  if (!connection.stasisApp) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'The Stasis application name is not set, so the switch has nowhere to hand the call',
+    };
+  }
+
+  const digits = String(contact.e164 || '').replace(/\D/g, '');
+  if (digits.length < 10) return { ok: false, statusCode: 400, error: 'This contact has no dialable number' };
+  const callerId = campaignCallerId(campaign);
+  if (!callerId) {
+    return { ok: false, statusCode: 400, error: 'No number on the account can be shown as this campaign\'s caller ID' };
+  }
+  const trunk = db_.get('SELECT name FROM trunks WHERE enabled = 1 ORDER BY name LIMIT 1');
+  if (!trunk) return { ok: false, statusCode: 400, error: 'No trunk is enabled, so there is no route to the carrier' };
+  if (!ami().connected) {
+    return { ok: false, statusCode: 503, error: 'The switch is not connected over AMI, so the call was not placed' };
+  }
+
+  let run;
+  try {
+    run = await createWorkflowRun(agent.dograh_workflow_id, {
+      name: `Campaign ${campaign.name} — ${contact.e164}`.slice(0, 120),
+      mode: 'ari',
+    });
+  } catch (err) {
+    return { ok: false, statusCode: 502, error: `Dograh did not create the run: ${err.message}` };
+  }
+
+  let response;
+  try {
+    response = await ami().send('Originate', {
+      Channel: `PJSIP/${digits}@trunk-${safeName(trunk.name)}-endpoint`,
+      Application: 'Stasis',
+      Data: `${connection.stasisApp},workflow_id=${agent.dograh_workflow_id},workflow_run_id=${run.id}`,
+      CallerID: `"${String(campaign.name).replace(/["<>]/g, '').slice(0, 40)}" <${callerId}>`,
+      Async: 'true',
+      ActionID: `campaign-${contact.id.slice(-8)}-${Date.now()}`,
+    });
+  } catch (err) {
+    return { ok: false, statusCode: 502, error: `The switch refused the call: ${err.message}` };
+  }
+  if (!response) {
+    return { ok: false, statusCode: 503, error: 'The switch did not answer the originate request' };
+  }
+  if (response.Response === 'Error') {
+    return { ok: false, statusCode: 502, error: response.Message || 'The switch refused the call' };
+  }
+
+  const stamp = now();
+  db_.run(
+    "UPDATE campaign_contacts SET status = 'calling', attempts = attempts + 1, called_at = ?, dograh_run_id = ? WHERE id = ?",
+    [stamp, run.id, contact.id]
+  );
+  db_.run('UPDATE campaigns SET last_run_at = ?, updated_at = ? WHERE id = ?', [stamp, stamp, campaign.id]);
+  return { ok: true, runId: run.id, callerId };
+}
+
+/** The conversation Dograh keeps on the run, one line per turn. */
+export function transcriptFromRun(detail) {
+  const conversation = Array.isArray(detail?.logs?.conversation) ? detail.logs.conversation : [];
+  return conversation
+    .filter((turn) => turn && typeof turn.content === 'string' && turn.content.trim())
+    .map((turn) => `${turn.role === 'assistant' ? 'Agent' : 'Contact'}: ${turn.content.trim()}`)
+    .join('\n')
+    .slice(0, 20000);
+}
+
+/**
+ * What the call sounded like, as the disposition the grader reads.
+ *
+ * This is a first reading, not a verdict: the model grades the transcript and
+ * can score a lukewarm "interested" low. It exists so a call that never needed
+ * a model still lands in a bucket the report can count.
+ */
+export function outcomeFromTranscript(transcript) {
+  const text = String(transcript || '');
+  if (!text) return 'no-answer';
+  if (/\b(stop calling|do not call|don'?t call|remove me|take me off)\b/i.test(text)) return 'do-not-call';
+  if (/\b(wrong number|no one by that name|nobody by that name)\b/i.test(text)) return 'wrong-number';
+  if (/\b(voicemail|voice mail|leave a message|after the (tone|beep))\b/i.test(text)) return 'voicemail';
+  if (/\b(not interested|no thanks|no thank you|don'?t need|already have)\b/i.test(text)) return 'not-interested';
+  if (/\b(call (me )?back|another time|later|next week|tomorrow|monday|tuesday|wednesday|thursday|friday)\b/i.test(text)) {
+    return 'callback';
+  }
+  if (/\b(interested|sounds good|tell me more|go ahead|how much|what does it cost|send me)\b/i.test(text)) {
+    return 'interested';
+  }
+  return 'not-interested';
+}
+
+/**
+ * Settle one placed call: read the run, keep the transcript, grade it, or queue
+ * another attempt when nobody answered.
+ */
+export async function settleAiCall(contact, campaign) {
+  const agent = campaignAgent(campaign);
+  if (!agent?.dograh_workflow_id || !contact.dograh_run_id) return null;
+
+  let detail;
+  try {
+    detail = await workflowRun(agent.dograh_workflow_id, contact.dograh_run_id);
+  } catch (err) {
+    // A run Dograh no longer holds is a call whose outcome is lost, not a
+    // reason to strand the contact. Age decides below.
+    detail = null;
+  }
+
+  const started = Date.parse(contact.called_at || '') || 0;
+  const aged = started ? Date.now() - started > RUN_TIMEOUT_MS : true;
+  const finished = !!detail?.is_completed;
+  if (!finished && !aged) return null;
+
+  const transcript = transcriptFromRun(detail);
+  const context = detail?.gathered_context || {};
+  const status = String(context.call_status || context.call_disposition || '').toLowerCase();
+  const answered = /^Contact: /m.test(transcript) || ['completed', 'answered'].includes(status);
+
+  // Nobody spoke: another ring tomorrow, or a closed attempt once the retries
+  // are used up.
+  if (!answered) {
+    if ((contact.attempts || 0) < RETRY_LIMIT) {
+      db_.run("UPDATE campaign_contacts SET status = 'queued', dograh_run_id = NULL WHERE id = ?", [contact.id]);
+      return { retry: true, contactId: contact.id, attempts: contact.attempts || 0 };
+    }
+    const outcome = /busy/.test(status) ? 'busy' : 'no-answer';
+    await finishContact(contact.id, { status: 'failed', outcome, transcript, durationSec: 0 });
+    db_.run('UPDATE campaign_contacts SET dograh_run_id = NULL WHERE id = ?', [contact.id]);
+    return { failed: true, contactId: contact.id, outcome };
+  }
+
+  const seconds = Number(context.call_duration_seconds || context.duration_seconds || 0) || 0;
+  const durationSec = Math.max(0, Math.min(86_400, Math.round(seconds) || (started ? Math.round((Date.now() - started) / 1000) : 0)));
+  const outcome = outcomeFromTranscript(transcript);
+  const graded = await finishContact(contact.id, { status: 'completed', outcome, transcript, durationSec });
+  db_.run('UPDATE campaign_contacts SET dograh_run_id = NULL WHERE id = ?', [contact.id]);
+  return { settled: true, contactId: contact.id, outcome, grade: graded?.grade ?? null };
+}
+
+/** Midnight in the switch's own zone: the daily cap follows the working day. */
+const startOfToday = () => {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  return start.toISOString();
+};
+
+/** Close a campaign whose list is worked out, and email its report once. */
+async function finishCampaign(campaign) {
+  const open = db_.get(
+    "SELECT COUNT(*) AS n FROM campaign_contacts WHERE campaign_id = ? AND status IN ('queued', 'calling')",
+    [campaign.id]
+  ).n;
+  const total = db_.get('SELECT COUNT(*) AS n FROM campaign_contacts WHERE campaign_id = ?', [campaign.id]).n;
+  if (open || !total) return false;
+
+  db_.run("UPDATE campaigns SET status = 'completed', updated_at = ? WHERE id = ?", [now(), campaign.id]);
+  if (campaign.report_email && !campaign.report_sent_at) {
+    try {
+      const report = await generateReport(campaign.id, { email: campaign.report_email, actor: 'campaign sweep' });
+      if (report) db_.run('UPDATE campaigns SET report_sent_at = ? WHERE id = ?', [now(), campaign.id]);
+    } catch (err) {
+      console.error(`[marketing] report for ${campaign.name} failed: ${err.message}`);
+    }
+  }
+  return true;
+}
+
+/**
+ * One sweep: settle the calls already placed, then dial the next contact of
+ * every running campaign. One call per campaign at a time is the concurrency
+ * limit — a campaign that dials over itself is how two agents talk to the same
+ * person.
+ */
+export async function runCampaignSweep() {
+  if (config.telephony.simulate || !dograhConnection().configured) {
+    return { settled: 0, dialed: 0, completed: 0 };
+  }
+
+  const result = { settled: 0, dialed: 0, completed: 0 };
+  const inFlight = db_.all(
+    "SELECT * FROM campaign_contacts WHERE status = 'calling' AND COALESCE(dograh_run_id, 0) <> 0"
+  );
+  for (const contact of inFlight) {
+    const campaign = db_.get('SELECT * FROM campaigns WHERE id = ?', [contact.campaign_id]);
+    if (!campaign) continue;
+    try {
+      const settled = await settleAiCall(contact, campaign);
+      if (settled) result.settled += 1;
+    } catch (err) {
+      console.error(`[marketing] settling ${contact.id} failed: ${err.message}`);
+    }
+  }
+
+  const campaigns = db_.all("SELECT * FROM campaigns WHERE status = 'running' AND COALESCE(agent_id, '') <> ''");
+  for (const campaign of campaigns) {
+    const busy = db_.get(
+      "SELECT COUNT(*) AS n FROM campaign_contacts WHERE campaign_id = ? AND status = 'calling'",
+      [campaign.id]
+    ).n;
+    if (busy) continue;
+
+    const calledToday = db_.get(
+      'SELECT COUNT(*) AS n FROM campaign_contacts WHERE campaign_id = ? AND attempts > 0 AND called_at >= ?',
+      [campaign.id, startOfToday()]
+    ).n;
+    const next = db_.get(
+      "SELECT * FROM campaign_contacts WHERE campaign_id = ? AND status = 'queued' ORDER BY created_at LIMIT 1",
+      [campaign.id]
+    );
+    if (!next) {
+      if (await finishCampaign(campaign)) result.completed += 1;
+      continue;
+    }
+    if (calledToday >= Number(campaign.daily_limit || 0)) continue;
+
+    const placed = await placeAiCall(next, campaign);
+    if (placed?.ok) result.dialed += 1;
+  }
+
+  return result;
+}
+
+let sweepTimer = null;
+
+/** Dial and grade on a schedule, so a running campaign needs no operator. */
+export function startCampaignSweep(intervalMs = Number(process.env.CAMPAIGN_SWEEP_MS) || 30_000) {
+  if (sweepTimer) return () => {};
+  const tick = () => {
+    void runCampaignSweep().catch((error) => {
+      console.error('[marketing] campaign sweep failed:', error?.message || error);
+    });
+  };
+  const boot = setTimeout(tick, 20_000);
+  boot.unref?.();
+  sweepTimer = setInterval(tick, Math.max(15_000, intervalMs));
+  sweepTimer.unref?.();
+  return () => {
+    clearTimeout(boot);
+    clearInterval(sweepTimer);
+    sweepTimer = null;
+  };
 }
 
 export const reportView = (row) => {

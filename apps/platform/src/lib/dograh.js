@@ -636,6 +636,24 @@ export async function workflowRuns(workflowId, { limit = 10 } = {}, connection =
   return Array.isArray(payload?.runs) ? payload.runs : [];
 }
 
+/**
+ * Create an outbound run before the call is dialled.
+ *
+ * Dograh only starts a pipeline for a channel that enters Stasis naming a run,
+ * so the row has to exist first: the switch's originate carries this id, and a
+ * run created afterwards would be a second call that never happened.
+ */
+export async function createWorkflowRun(workflowId, { name, mode = 'ari' } = {}, connection = dograhConnection()) {
+  assertDograhConfigured(connection);
+  const payload = await request(connection, `/workflow/${Number(workflowId)}/runs`, {
+    method: 'POST',
+    body: { name: String(name || 'Outbound campaign call').slice(0, 120), mode },
+  });
+  const id = Number(payload?.id) || 0;
+  if (!id) throw new HttpError(502, 'dograh_error', 'Dograh created the run without returning an id');
+  return { id, name: payload?.name || '', mode: payload?.mode || mode };
+}
+
 /** One run, including what the switch stored for it (transcript, recording). */
 export async function workflowRun(workflowId, runId, connection = dograhConnection()) {
   assertDograhConfigured(connection);
