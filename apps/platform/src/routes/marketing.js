@@ -24,7 +24,7 @@ import {
 } from '../lib/marketing.js';
 import * as v from '../lib/validate.js';
 import { voiceDraft } from '../lib/generators.js';
-import { dograhConnection, listWorkflows } from '../lib/dograh.js';
+import { archiveWorkflow, dograhConnection, listWorkflows } from '../lib/dograh.js';
 import { ami } from '../telephony/ami.js';
 import { lineIsUp, registeredAors } from './telephony.js';
 
@@ -338,14 +338,29 @@ export default async function marketingRoutes(app) {
   app.delete('/marketing/campaigns/:id', { preHandler: requireWrite }, async (request) => {
     const row = db_.get('SELECT * FROM campaigns WHERE id = ?', [request.params.id]);
     if (!row) throw notFound('Campaign not found');
+    // A campaign dials through its voice agent, so the workflow it uses belongs
+    // to that agent, not to the campaign. It is retired with the campaign only
+    // when nothing else needs it: no other campaign dials through the agent, and
+    // no number is attached to it — an attached DID means the workflow answers
+    // calls, and archiving it would take a line off the air.
+    const agent = row.agent_id
+      ? db_.get('SELECT * FROM voice_agents WHERE id = ?', [row.agent_id])
+      : null;
+    let archive = { archived: false, error: '' };
+    if (agent?.dograh_workflow_id) {
+      const others =
+        db_.get('SELECT COUNT(*) AS n FROM campaigns WHERE agent_id = ? AND id <> ?', [agent.id, row.id])?.n || 0;
+      if (!others && !agent.number_id) archive = await archiveWorkflow(agent.dograh_workflow_id);
+    }
     db_.run('DELETE FROM campaigns WHERE id = ?', [row.id]);
     logEvent({
       actor: request.account.email,
       action: 'marketing.campaign_deleted',
       subject: row.name.slice(0, 80),
+      detail: archive.archived ? `workflow ${agent.dograh_workflow_id} archived` : archive.error || '',
       ip: request.ip,
     });
-    return { ok: true };
+    return { ok: true, workflowArchived: archive.archived, workflowError: archive.error || '' };
   });
 
   /* -------------------------------------------------------------- contacts -- */

@@ -205,17 +205,68 @@ export default function Voice() {
   };
 
   const remove = async (agent) => {
-    if (!window.confirm(`Delete ${agent.name}? Calls already handled by it are not affected.`)) return;
+    if (
+      !window.confirm(
+        `Delete ${agent.name}? Calls already handled by it are not affected. ` +
+          'Its workflow is archived in the Voice Agent GUI, so it stops running there too.'
+      )
+    ) {
+      return;
+    }
     setBusy(agent.id);
     try {
-      await api.del(`/voice/agents/${agent.id}`);
+      const result = await api.del(`/voice/agents/${agent.id}`);
       setItems((list) => list.filter((item) => item.id !== agent.id));
-      load();
-      toast.success('Agent deleted');
+      await loadGui();
+      if (result.workflowArchived) toast.success('Agent deleted', 'Its workflow was archived in the GUI.');
+      else if (result.workflowError) toast.error('Agent deleted, workflow not archived', result.workflowError);
+      else toast.success('Agent deleted');
     } catch (err) {
       toast.error('Could not delete the agent', err.message);
     } finally {
       setBusy('');
+    }
+  };
+
+  /** Send every persona that has no workflow yet, so the GUI lists them all. */
+  const syncAll = async () => {
+    setGuiBusy(true);
+    try {
+      const result = await api.post('/voice/agents/sync-all', {});
+      await load();
+      await loadGui();
+      toast.success(
+        result.pushed.length
+          ? `${result.pushed.length} agent${result.pushed.length === 1 ? '' : 's'} sent to the GUI`
+          : 'Every agent is already in the GUI',
+        result.errors.length ? `Not sent: ${result.errors.slice(0, 2).join(' · ')}` : ''
+      );
+    } catch (err) {
+      toast.error('Could not sync the agents', err.message);
+    } finally {
+      setGuiBusy(false);
+    }
+  };
+
+  /** Retire a workflow that no page owns: archived in the GUI, gone from here. */
+  const retireWorkflow = async (workflow) => {
+    if (
+      !window.confirm(
+        `Delete ${workflow.name || `workflow ${workflow.id}`}? It is archived in the Voice Agent GUI, so it stops ` +
+          'running and leaves this list. No agent or campaign uses it.'
+      )
+    ) {
+      return;
+    }
+    setGuiBusy(true);
+    try {
+      await api.del(`/voice/workflows/${workflow.id}`);
+      await loadGui();
+      toast.success('Workflow archived', 'It is gone from the GUI list too.');
+    } catch (err) {
+      toast.error('Could not archive the workflow', err.message);
+    } finally {
+      setGuiBusy(false);
     }
   };
 
@@ -268,6 +319,9 @@ export default function Voice() {
           <div className="row wrap" style={{ gap: 8 }}>
             <Button variant="ghost" icon="external" onClick={() => window.open(VOICE_GUI, '_blank', 'noopener')}>
               Voice Agent GUI
+            </Button>
+            <Button variant="ghost" icon="refresh" loading={guiBusy} onClick={syncAll}>
+              Sync agents
             </Button>
             <Button variant="ghost" icon="sparkle" onClick={() => setGenOpen(true)}>Generate</Button>
             <Button variant="primary" icon="plus" onClick={() => openEditor(null)}>New agent</Button>
@@ -360,6 +414,16 @@ export default function Voice() {
                   <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
                     <Badge tone="neutral">Built in the GUI</Badge>
                     {workflow.runs ? <Badge tone="neutral">{workflow.runs.toLocaleString()} runs</Badge> : null}
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      icon="trash"
+                      loading={guiBusy}
+                      onClick={() => retireWorkflow(workflow)}
+                      aria-label={`Delete ${workflow.name || `workflow ${workflow.id}`}`}
+                    >
+                      Delete
+                    </Button>
                   </div>
                   <p className="tiny dim" style={{ margin: '8px 0 0' }}>
                     {workflow.createdAt ? `Created ${relativeTime(workflow.createdAt)}` : 'No creation date'}
@@ -418,6 +482,26 @@ export default function Voice() {
                   <span className="tiny dim">{agent.avgHandlingSec ? `${agent.avgHandlingSec}s avg` : 'no data'}</span>
                   <span className="tiny dim">·</span>
                   <span className="tiny dim">{agent.number || 'no number'}</span>
+                </div>
+                <div className="tiny dim">
+                  {agent.dograhWorkflowId ? (
+                    agent.workflowMissing ? (
+                      <Badge tone="warning">Workflow removed in the GUI — press Send to GUI</Badge>
+                    ) : (
+                      <>
+                        Workflow{' '}
+                        <a
+                          href={`${VOICE_GUI}/${agent.dograhWorkflowId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {agent.workflowName || agent.dograhWorkflowId}
+                        </a>
+                      </>
+                    )
+                  ) : (
+                    'Not in the GUI yet'
+                  )}
                 </div>
                 <div className="row wrap" style={{ gap: 10 }}>
                   {agent.number ? (

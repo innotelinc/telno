@@ -226,11 +226,13 @@ export default function Marketing() {
     if (!window.confirm(`Delete "${campaign.name}"? Its contacts and reports go with it.`)) return;
     setBusy('delete');
     try {
-      await api.del(`/marketing/campaigns/${campaign.id}`);
+      const result = await api.del(`/marketing/campaigns/${campaign.id}`);
       setSelected(null);
       setDetail(null);
       await loadOverview();
-      toast.success('Campaign deleted');
+      if (result.workflowArchived) toast.success('Campaign deleted', 'Its workflow was archived in the GUI.');
+      else if (result.workflowError) toast.error('Campaign deleted, workflow not archived', result.workflowError);
+      else toast.success('Campaign deleted');
     } catch (err) {
       toast.error('Could not delete the campaign', err.message);
     } finally {

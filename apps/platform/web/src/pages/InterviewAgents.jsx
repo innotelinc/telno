@@ -611,6 +611,12 @@ export default function InterviewAgents() {
                   )}
                   {agent.dograh.syncedAt ? ` · synced ${relativeTime(agent.dograh.syncedAt)}` : ''}
                   {agent.extension ? ` · DID also rings ${agent.extension}` : ''}
+                  {agent.workflowMissing ? (
+                    <>
+                      {' · '}
+                      <Badge tone="warning">Removed in the GUI — press Sync to Dograh</Badge>
+                    </>
+                  ) : null}
                 </div>
                 <div className="row wrap" style={{ gap: 6 }}>
                   {agent.status !== 'active' ? (

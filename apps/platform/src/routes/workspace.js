@@ -43,7 +43,7 @@ import { transcribe } from '../lib/ai.js';
 import { speechStatus } from '../lib/tts.js';
 import { FAX_PRESETS, faxStatus, normalizePreset, sendFax, tiffToPdf } from '../lib/fax.js';
 import { presets } from '../lib/presets.js';
-import { dograhConnection, listTools, listWorkflows, syncVoiceAgent } from '../lib/dograh.js';
+import { archiveWorkflow, dograhConnection, listTools, listWorkflows, syncVoiceAgent } from '../lib/dograh.js';
 import { voiceDraft, workflowDraft } from '../lib/generators.js';
 import {
   addItem,
@@ -415,22 +415,44 @@ export default async function workspaceRoutes(app) {
   const requireWrite = app.requireRole('owner', 'operator');
 
   /* --------------------------------------------------------------- voice -- */
-  app.get('/voice/agents', async () => ({
-    items: db_
+  app.get('/voice/agents', async () => {
+    const items = db_
       .all(
         `SELECT a.*, n.e164 FROM voice_agents a
            LEFT JOIN numbers n ON n.id = a.number_id
           ORDER BY a.status = 'active' DESC, a.name`
       )
-      .map(voiceView),
-    summary: {
-      active: count("SELECT COUNT(*) AS n FROM voice_agents WHERE status = 'active'"),
-      total: count('SELECT COUNT(*) AS n FROM voice_agents'),
-      callsHandled: count('SELECT COALESCE(SUM(calls_handled), 0) AS n FROM voice_agents'),
-      avgHandlingSec: Math.round(db_.get("SELECT COALESCE(AVG(avg_handling_sec), 0) AS n FROM voice_agents WHERE avg_handling_sec > 0")?.n || 0),
-      channels: channelStatus(),
-    },
-  }));
+      .map(voiceView);
+    // Which of those workflows the GUI still holds. A workflow deleted or
+    // archived there leaves the agent pointing at nothing, and the card has to
+    // say so rather than claim a sync that no longer exists. A GUI that cannot
+    // be read is not evidence of a missing workflow, so the flag stays off.
+    let workflows = [];
+    if (dograhConnection().configured) {
+      try {
+        workflows = await listWorkflows();
+      } catch {
+        workflows = [];
+      }
+    }
+    const live = new Set(workflows.map((workflow) => Number(workflow.id)));
+    return {
+      items: items.map((item) => ({
+        ...item,
+        workflowName:
+          workflows.find((workflow) => Number(workflow.id) === Number(item.dograhWorkflowId))?.name || '',
+        workflowMissing: !!item.dograhWorkflowId && live.size > 0 && !live.has(Number(item.dograhWorkflowId)),
+      })),
+      workflows,
+      summary: {
+        active: count("SELECT COUNT(*) AS n FROM voice_agents WHERE status = 'active'"),
+        total: count('SELECT COUNT(*) AS n FROM voice_agents'),
+        callsHandled: count('SELECT COALESCE(SUM(calls_handled), 0) AS n FROM voice_agents'),
+        avgHandlingSec: Math.round(db_.get("SELECT COALESCE(AVG(avg_handling_sec), 0) AS n FROM voice_agents WHERE avg_handling_sec > 0")?.n || 0),
+        channels: channelStatus(),
+      },
+    };
+  });
 
   /**
    * The workflows the Voice Agent GUI holds, for the other half of the page.
@@ -877,9 +899,100 @@ export default async function workspaceRoutes(app) {
   app.delete('/voice/agents/:id', { preHandler: requireWrite }, async (request) => {
     const row = db_.get('SELECT * FROM voice_agents WHERE id = ?', [request.params.id]);
     if (!row) throw notFound('Voice agent not found');
+    // A campaign dials through this agent. Deleting it would leave the campaign
+    // with no script and no workflow, so the campaign goes first and says why.
+    const campaigns = db_.all('SELECT name FROM campaigns WHERE agent_id = ? ORDER BY name', [row.id]);
+    if (campaigns.length) {
+      throw conflict(
+        `${row.name} is the agent for ${campaigns.map((campaign) => campaign.name).join(', ')}. Delete or repoint that campaign first.`
+      );
+    }
+    // The workflow this agent became is retired with it: Dograh has no delete,
+    // so its archive is the close match, and an orphan that nothing here
+    // describes is exactly what this page must not leave behind.
+    const archive = row.dograh_workflow_id
+      ? await archiveWorkflow(row.dograh_workflow_id)
+      : { archived: false, error: '' };
     db_.run('DELETE FROM voice_agents WHERE id = ?', [row.id]);
-    logEvent({ actor: request.account.email, action: 'voice.agent_deleted', subject: row.name, ip: request.ip });
-    return { ok: true };
+    logEvent({
+      actor: request.account.email,
+      action: 'voice.agent_deleted',
+      subject: row.name,
+      detail: archive.archived ? `workflow ${row.dograh_workflow_id} archived` : archive.error || '',
+      ip: request.ip,
+    });
+    return { ok: true, workflowArchived: archive.archived, workflowError: archive.error || '' };
+  });
+
+  /**
+   * Send every persona that has no workflow yet.
+   *
+   * A voice agent is a row here and a workflow in the GUI; the two are only in
+   * step once the push has run. Doing them one at a time leaves the GUI with a
+   * partial list, which is what makes a workflow look like it belongs to no
+   * page. One failure does not stop the rest: the reply names what was sent and
+   * what was not.
+   */
+  app.post('/voice/agents/sync-all', { preHandler: requireWrite }, async (request) => {
+    if (!dograhConnection().configured) {
+      throw conflict('Dograh is not connected. Add its URL and API key in Interview agents → Dograh setup.');
+    }
+    const rows = db_.all(
+      "SELECT * FROM voice_agents WHERE COALESCE(dograh_workflow_id, 0) = 0 ORDER BY name"
+    );
+    const pushed = [];
+    const errors = [];
+    for (const row of rows) {
+      try {
+        const number = row.number_id ? db_.get('SELECT * FROM numbers WHERE id = ?', [row.number_id]) : null;
+        const workflow = await syncVoiceAgent(row, number);
+        db_.run('UPDATE voice_agents SET dograh_workflow_id = ?, updated_at = ? WHERE id = ?', [
+          workflow.workflowId,
+          now(),
+          row.id,
+        ]);
+        pushed.push({ id: row.id, name: row.name, workflowId: workflow.workflowId });
+      } catch (err) {
+        errors.push(`${row.name}: ${err.message}`);
+      }
+    }
+    logEvent({
+      actor: request.account.email,
+      action: 'voice.agents_synced',
+      subject: `${pushed.length} agent(s)`,
+      detail: errors.length ? errors.slice(0, 3).join(' · ') : '',
+      ip: request.ip,
+    });
+    return { ok: true, pushed, errors };
+  });
+
+  /**
+   * Retire a workflow that no page owns.
+   *
+   * The GUI's builder can draw a workflow by hand, and one drawn there has no
+   * agent behind it. It is listed on the Voice page so it is not invisible, and
+   * this is the button that retires it: archived in Dograh, gone from the list.
+   * A workflow an agent owns is refused here — that agent's own delete is the
+   * one action that retires it, so the two screens cannot disagree.
+   */
+  app.delete('/voice/workflows/:id', { preHandler: requireWrite }, async (request) => {
+    const id = Number(request.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw badRequest('A workflow id is a number');
+    const owner =
+      db_.get('SELECT name FROM interview_agents WHERE dograh_workflow_id = ?', [id]) ||
+      db_.get('SELECT name FROM voice_agents WHERE dograh_workflow_id = ?', [id]);
+    if (owner) throw conflict(`${owner.name} owns this workflow. Delete that agent to retire it.`);
+    const result = await archiveWorkflow(id);
+    if (!result.archived) {
+      throw new HttpError(502, 'archive_failed', result.error || 'The GUI did not archive the workflow');
+    }
+    logEvent({
+      actor: request.account.email,
+      action: 'voice.workflow_retired',
+      subject: String(id),
+      ip: request.ip,
+    });
+    return { ok: true, archived: true };
   });
 
   /* ----------------------------------------------------------- workflows -- */

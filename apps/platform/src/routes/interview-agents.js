@@ -342,8 +342,18 @@ export default async function interviewAgentRoutes(app) {
       }
     }
 
+    // A workflow deleted or archived in the GUI leaves the agent pointing at
+    // nothing. The card says so, and Sync is the way back. A GUI that cannot be
+    // read is not evidence of a missing workflow, so the flag stays off.
+    const live = new Set(workflows.map((workflow) => Number(workflow.id)));
+    const withState = items.map((item) => ({
+      ...item,
+      workflowMissing:
+        !!item.dograh.workflowId && live.size > 0 && !live.has(Number(item.dograh.workflowId)),
+    }));
+
     return {
-      items,
+      items: withState,
       numbers,
       workflows,
       // The state list lives on the server with the law it encodes; the page
