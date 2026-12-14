@@ -870,9 +870,15 @@ export async function syncVoiceAgent(agent, number, connection = dograhConnectio
   const tools = await listTools(connection).catch(() => []);
   const definition = buildVoiceDefinition(agent, tools.map((tool) => tool.uuid));
   const recording = !!(agent.record_inbound || agent.record_outbound);
+  // Dograh starts a pipeline for a run only when the run's own initial context
+  // names a telephony provider, and it fills that context from this template
+  // variable. Without it the channel enters Stasis, the bridge is built, and
+  // the pipeline is refused with "No provider type found": the call connects
+  // to silence while every other piece looks healthy.
   const body = {
     name: agent.name,
     workflow_definition: definition,
+    template_context_variables: { provider: 'ari' },
     workflow_configurations: { call_recording: recording, max_call_duration: 1200 },
   };
 

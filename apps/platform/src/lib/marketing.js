@@ -136,6 +136,7 @@ export const campaignView = (row) => ({
   gradeThreshold: row.grade_threshold,
   dialerExtension: row.dialer_extension || '',
   reportEmail: row.report_email || '',
+  reportSentAt: row.report_sent_at || null,
   createdBy: row.created_by,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
