@@ -10,6 +10,7 @@ import {
   DOGRAH_STASIS_KEY,
   DOGRAH_URL_KEY,
   dograhSettingsView,
+  listWorkflows,
   normalizeDograhUrl,
   probeDograh,
   syncInterviewAgent,
@@ -329,9 +330,22 @@ export default async function interviewAgentRoutes(app) {
         assignedTo: taken.get(row.id) || '',
       }));
 
+    // The workflows in the GUI, so a card can name the one its agent became
+    // instead of showing a bare id. A GUI that is down is not a failure of this
+    // page: the agents still load, and the card falls back to the id.
+    let workflows = [];
+    if (dograhSettingsView().configured) {
+      try {
+        workflows = await listWorkflows();
+      } catch {
+        workflows = [];
+      }
+    }
+
     return {
       items,
       numbers,
+      workflows,
       // The state list lives on the server with the law it encodes; the page
       // renders it instead of keeping a second, drifting copy.
       recording: {

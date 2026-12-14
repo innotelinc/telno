@@ -393,6 +393,11 @@ export default function InterviewAgents() {
 
   const items = data?.items || [];
   const numbers = data?.numbers || [];
+  // A card names the workflow its agent became, and links to the builder; the
+  // id alone says nothing about what the workflow does.
+  const workflowName = (id) =>
+    (data?.workflows || []).find((workflow) => String(workflow.id) === String(id))?.name || '';
+  const WORKFLOW_GUI = 'https://agent.telno.services/workflow';
   const setupReady = !!data?.setup?.configured;
   const canOverride = !!data?.recording?.canOverride;
 
@@ -590,7 +595,20 @@ export default function InterviewAgents() {
                   </div>
                 ) : null}
                 <div className="tiny dim">
-                  {agent.dograh.workflowId ? `Dograh workflow ${agent.dograh.workflowId}` : 'Not in Dograh yet'}
+                  {agent.dograh.workflowId ? (
+                    <>
+                      Dograh workflow{' '}
+                      <a
+                        href={`${WORKFLOW_GUI}/${agent.dograh.workflowId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {workflowName(agent.dograh.workflowId) || agent.dograh.workflowId}
+                      </a>
+                    </>
+                  ) : (
+                    'Not in Dograh yet'
+                  )}
                   {agent.dograh.syncedAt ? ` · synced ${relativeTime(agent.dograh.syncedAt)}` : ''}
                   {agent.extension ? ` · DID also rings ${agent.extension}` : ''}
                 </div>
