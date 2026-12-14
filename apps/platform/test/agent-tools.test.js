@@ -411,6 +411,56 @@ test('a handoff with no reason is refused', async () => {
   assert.equal(response.statusCode, 400, response.payload);
 });
 
+test('staff can clear agent requests and handoffs, a customer cannot', async () => {
+  const anonymous = await app.inject({ method: 'DELETE', url: '/api/agent/requests' });
+  assert.equal(anonymous.statusCode, 401, anonymous.payload);
+
+  const customer = await app.inject({
+    method: 'DELETE',
+    url: '/api/agent/requests',
+    headers: { cookie: sessionCookie('acc_agent_customer', 'viewer') },
+  });
+  assert.equal(customer.statusCode, 403, customer.payload);
+
+  const bad = await app.inject({
+    method: 'DELETE',
+    url: '/api/agent/requests?kind=bogus',
+    headers: { cookie: sessionCookie('acc_agent_staff', 'owner') },
+  });
+  assert.equal(bad.statusCode, 400, bad.payload);
+
+  const one = await app.inject({
+    method: 'DELETE',
+    url: '/api/agent/requests?kind=message',
+    headers: { cookie: sessionCookie('acc_agent_staff', 'owner') },
+  });
+  assert.equal(one.statusCode, 200, one.payload);
+  assert.equal(JSON.parse(one.payload).deleted, 1);
+  assert.equal(db_.get("SELECT COUNT(*) AS n FROM agent_requests WHERE kind = 'message'").n, 0);
+  assert.ok(db_.get("SELECT COUNT(*) AS n FROM agent_requests WHERE kind = 'callback'").n > 0);
+
+  const all = await app.inject({
+    method: 'DELETE',
+    url: '/api/agent/requests',
+    headers: { cookie: sessionCookie('acc_agent_staff', 'owner') },
+  });
+  assert.equal(all.statusCode, 200, all.payload);
+  assert.ok(JSON.parse(all.payload).deleted > 0);
+  assert.equal(db_.get('SELECT COUNT(*) AS n FROM agent_requests').n, 0);
+  assert.equal(
+    db_.get("SELECT COUNT(*) AS n FROM events WHERE action = 'agent.transfer'").n,
+    0
+  );
+
+  const listing = await app.inject({
+    method: 'GET',
+    url: '/api/agent/requests',
+    headers: { cookie: sessionCookie('acc_agent_staff', 'owner') },
+  });
+  assert.equal(listing.statusCode, 200, listing.payload);
+  assert.equal(JSON.parse(listing.payload).items.length, 0);
+});
+
 test('sending a caller an email goes through Oasis and carries the text', async () => {
   const response = await send('POST', '/api/public/agent/email', {
     to: 'caller@example.test',

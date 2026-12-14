@@ -42,6 +42,7 @@ export default function AgentRequests() {
   const [tab, setTab] = useState('all');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [clearing, setClearing] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -81,6 +82,26 @@ export default function AgentRequests() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const clearAll = async () => {
+    if (
+      !window.confirm(
+        'Clear all agent requests? Messages, callbacks, appointments and handoffs are removed from this page for good.'
+      )
+    ) {
+      return;
+    }
+    setClearing(true);
+    try {
+      const result = await api.del('/agent/requests');
+      toast.success('Agent requests cleared', `${result.deleted || 0} removed.`);
+      await load();
+    } catch (err) {
+      toast.error('Could not clear agent requests', err.message);
+    } finally {
+      setClearing(false);
+    }
+  };
+
   const counts = data?.counts || {};
   const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
   const items = (data?.items || []).filter((item) => tab === 'all' || item.kind === tab);
@@ -91,9 +112,16 @@ export default function AgentRequests() {
         title="Agent requests"
         subtitle="Messages, callbacks, appointments and handoffs the voice agent left"
         actions={
-          <Button variant="ghost" icon="refresh" onClick={load}>
-            Refresh
-          </Button>
+          <>
+            {total > 0 ? (
+              <Button variant="ghost" icon="trash" loading={clearing} onClick={clearAll}>
+                Clear all
+              </Button>
+            ) : null}
+            <Button variant="ghost" icon="refresh" onClick={load}>
+              Refresh
+            </Button>
+          </>
         }
       />
 

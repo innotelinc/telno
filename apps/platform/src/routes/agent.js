@@ -356,6 +356,45 @@ export async function agentAdminRoutes(app) {
   );
 
   /**
+   * Clear the inbox: remove the requests the agent filed, and the handoffs the
+   * page shows with them when no kind narrows it. Nothing else references
+   * these rows, so they go rather than being hidden.
+   */
+  app.delete(
+    '/agent/requests',
+    { preHandler: app.requireRole('owner', 'operator') },
+    async (request) => {
+      const kind = v.str(request.query?.kind, {
+        name: 'kind',
+        max: 20,
+        required: false,
+      });
+      if (kind && kind !== 'transfer' && !['message', 'callback', 'appointment'].includes(kind)) {
+        throw badRequest('kind must be message, callback, appointment or transfer');
+      }
+      const deleted = db_.tx(() => {
+        if (kind === 'transfer') {
+          return db_.run("DELETE FROM events WHERE action = 'agent.transfer'").changes;
+        }
+        if (kind) {
+          return db_.run('DELETE FROM agent_requests WHERE kind = ?', [kind]).changes;
+        }
+        const requests = db_.run('DELETE FROM agent_requests').changes;
+        const transfers = db_.run("DELETE FROM events WHERE action = 'agent.transfer'").changes;
+        return requests + transfers;
+      });
+      logEvent({
+        actor: request.account?.email || 'staff',
+        action: 'agent.requests_cleared',
+        subject: kind || 'all',
+        detail: JSON.stringify({ kind: kind || 'all', deleted }),
+        ip: request.ip,
+      });
+      return { ok: true, deleted };
+    }
+  );
+
+  /**
    * Handoffs to a person, newest first.
    *
    * A transfer is not a request the team has to answer — someone is on the
