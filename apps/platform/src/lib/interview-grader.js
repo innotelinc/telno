@@ -28,6 +28,7 @@ import { aiConfigured, aiStatus, chatJson } from './ai.js';
 import { dograhConnection, workflowRun, workflowRuns, workflowTextChatSession } from './dograh.js';
 import { locationFromTranscript, noticeFromTranscript } from './recording-consent.js';
 import { overrideEvidenceSummary, recordOverrideEvidence } from './recording-evidence.js';
+import { isRunDismissed } from './interview-dismissals.js';
 
 const RUN_PREFIX = 'dograh-run-';
 const TRANSCRIPT_LIMIT = 48000;
@@ -275,7 +276,7 @@ function storeReport({ agent, run, grade, transcript, phone, recordingUrl }) {
               recording_url = ?, consent_state = ?, disclaimer = ?,
               caller_location = ?, confirmed_state = ?,
               override_applied = ?, override_scope = ?, override_actor = ?, override_at = ?,
-              graded_at = ?, updated_at = ?, deleted = 0
+              graded_at = ?, updated_at = ?
         WHERE id = ?`,
       [...written, stamp, stamp, id],
     );
@@ -363,6 +364,10 @@ export async function gradeInterviewRuns({ limit = MAX_GRADES_PER_SWEEP } = {}) 
     for (const run of runs) {
       if (graded >= limit) break;
       const runId = `${RUN_PREFIX}${run.id}`;
+      // A report somebody deleted on purpose must stay gone. Without this the
+      // sweep read the same run, found no row for it and wrote the report again
+      // on the next pass — the interviews that kept coming back.
+      if (isRunDismissed(runId)) continue;
       if (db_.get('SELECT id FROM interviews WHERE run_id = ?', [runId])) continue;
 
       let detail;

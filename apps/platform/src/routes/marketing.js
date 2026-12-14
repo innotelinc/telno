@@ -24,6 +24,7 @@ import {
 } from '../lib/marketing.js';
 import * as v from '../lib/validate.js';
 import { voiceDraft } from '../lib/generators.js';
+import { dograhConnection, listWorkflows } from '../lib/dograh.js';
 import { ami } from '../telephony/ami.js';
 import { lineIsUp, registeredAors } from './telephony.js';
 
@@ -59,6 +60,7 @@ const OUTCOMES = [
 const campaignQuery = `
   SELECT c.*,
          a.name AS agent_name,
+         a.dograh_workflow_id AS agent_workflow_id,
          (SELECT COUNT(*) FROM campaign_contacts cc WHERE cc.campaign_id = c.id) AS total,
          (SELECT COUNT(*) FROM campaign_contacts cc WHERE cc.campaign_id = c.id AND cc.status = 'queued') AS queued,
          (SELECT COUNT(*) FROM campaign_contacts cc WHERE cc.campaign_id = c.id AND cc.status = 'calling') AS calling,
@@ -119,11 +121,25 @@ export default async function marketingRoutes(app) {
       { campaigns: 0, dialed: 0, completed: 0, leads: 0 }
     );
 
+    // The workflows this section runs. A campaign dials through its voice
+    // agent, and that agent's workflow is read here so the Marketing page can
+    // name it instead of leaving it in a list on the Voice agents page. A GUI
+    // that is down is not a failure of this screen: the campaigns still load.
+    let workflows = [];
+    if (dograhConnection().configured) {
+      try {
+        workflows = await listWorkflows();
+      } catch {
+        workflows = [];
+      }
+    }
+
     return {
       campaigns,
       templates: TEMPLATES,
       agents,
       dialers,
+      workflows,
       // A campaign is graded with the model; the console says which one, and
       // whether the pipeline is running on rules instead.
       ai: aiStatus(),

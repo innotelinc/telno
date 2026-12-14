@@ -25,13 +25,18 @@ const GROUPS = [
     ],
   },
   {
+    // The voice products are one section. An interview is a voice agent at
+    // work and a campaign is one dialling out, so the reports and the agents
+    // that produce them sit here rather than under Operations.
     label: 'Voice & automation',
     items: [
       { path: '/voice', label: 'Voice agents', icon: 'wave' },
+      { path: '/interviews/agents', label: 'Interview agents', icon: 'mic' },
+      { path: '/interviews', label: 'Interviews', icon: 'check' },
       { path: '/ai-numbers', label: 'AI Numbers', icon: 'numbers' },
+      { path: '/marketing', label: 'Marketing', icon: 'megaphone' },
       { path: '/workflows', label: 'Workflows', icon: 'flow' },
       { path: '/agent-requests', label: 'Agent requests', icon: 'inbox' },
-      { path: '/marketing', label: 'Marketing', icon: 'megaphone' },
     ],
   },
   {
@@ -65,8 +70,6 @@ const GROUPS = [
       // question after "is it up": what does it think is happening.
       { path: '/system', label: 'System console', icon: 'terminal' },
       { path: '/operations', label: 'Operations', icon: 'terminal' },
-      { path: '/interviews', label: 'Interviews', icon: 'mic' },
-      { path: '/interviews/agents', label: 'Interview agents', icon: 'wave' },
       { path: '/systems', label: 'Connected systems', icon: 'globe' },
       // OnTrak is the family's operations console: the portal's own account
       // table and the evidence ledger, read and written from here.

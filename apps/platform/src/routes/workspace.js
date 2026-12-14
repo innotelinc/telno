@@ -442,7 +442,33 @@ export default async function workspaceRoutes(app) {
     const connection = dograhConnection();
     if (!connection.configured) return { configured: false, items: [], error: '' };
     try {
-      return { configured: true, items: await listWorkflows(connection), error: '' };
+      const items = await listWorkflows(connection);
+      // Some of these workflows are built by this platform, not by hand: a
+      // workflow synced from an interview agent is that agent's conversation.
+      // Naming the owner is what stops the list reading as a set of mysterious
+      // entries that belong to no page.
+      const owners = new Map();
+      for (const row of db_.all(
+        "SELECT id, name, dograh_workflow_id FROM interview_agents WHERE COALESCE(dograh_workflow_id, '') <> ''"
+      )) {
+        owners.set(Number(row.dograh_workflow_id), { kind: 'interview', id: row.id, name: row.name });
+      }
+      // A campaign dials through its voice agent, so the workflow a campaign
+      // owns is the one on that agent.
+      for (const row of db_.all(
+        `SELECT c.id, c.name, a.dograh_workflow_id
+           FROM campaigns c JOIN voice_agents a ON a.id = c.agent_id
+          WHERE COALESCE(a.dograh_workflow_id, 0) <> 0`
+      )) {
+        if (!owners.has(Number(row.dograh_workflow_id))) {
+          owners.set(Number(row.dograh_workflow_id), { kind: 'campaign', id: row.id, name: row.name });
+        }
+      }
+      return {
+        configured: true,
+        items: items.map((item) => ({ ...item, owner: owners.get(item.id) || null })),
+        error: '',
+      };
     } catch (err) {
       return { configured: true, items: [], error: err.message };
     }

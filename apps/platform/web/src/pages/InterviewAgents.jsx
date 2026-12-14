@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, relativeTime } from '../api.js';
+import { api, apiUrl, relativeTime } from '../api.js';
+import VoiceSection from '../VoiceSection.jsx';
 import {
   Badge,
   Button,
@@ -307,7 +308,7 @@ export default function InterviewAgents() {
     if (
       !window.confirm(
         `Permanently delete ${selected.length} interview agent${selected.length === 1 ? '' : 's'}? ` +
-          'This removes the platform row and releases its number. Dograh workflows are kept.'
+          'This removes the platform row, releases its number and archives its Dograh workflow.'
       )
     ) {
       return;
@@ -319,10 +320,13 @@ export default function InterviewAgents() {
       await load();
       toast.success(
         `${result.deleted} interview agent${result.deleted === 1 ? '' : 's'} deleted`,
-        result.workflowsKeptInDograh
-          ? `${result.workflowsKeptInDograh} Dograh workflow(s) were kept.`
+        result.workflowsArchived
+          ? `${result.workflowsArchived} Dograh workflow(s) archived.`
           : 'Their platform rows are gone.'
       );
+      if (result.workflowErrors?.length) {
+        toast.error('Some workflows could not be archived', result.workflowErrors.slice(0, 2).join(' · '));
+      }
     } catch (err) {
       toast.error('Could not delete the selected agents', err.message);
     } finally {
@@ -346,11 +350,19 @@ export default function InterviewAgents() {
   };
 
   const remove = async (agent) => {
-    if (!window.confirm(`Delete ${agent.name}? The workflow stays in Dograh; this removes the platform row and releases its number.`)) return;
+    if (
+      !window.confirm(
+        `Delete ${agent.name}? This removes the platform row, releases its number and archives its Dograh workflow.`
+      )
+    ) {
+      return;
+    }
     setBusy(`delete:${agent.id}`);
     try {
-      await api.del(`/interviews/agents/${agent.id}`);
-      toast.success('Interview agent deleted');
+      const result = await api.del(`/interviews/agents/${agent.id}`);
+      if (result.workflowArchived) toast.success('Interview agent deleted', 'Its Dograh workflow was archived.');
+      else if (result.workflowError) toast.error('Agent deleted, workflow not archived', result.workflowError);
+      else toast.success('Interview agent deleted');
       load();
     } catch (err) {
       toast.error('Could not delete the agent', err.message);
@@ -401,6 +413,8 @@ export default function InterviewAgents() {
           </div>
         }
       />
+
+      <VoiceSection active="/interviews/agents" />
 
       <div className="grid stats">
         <Stat label="Agents" value={data?.summary?.total ?? '—'} foot={`${data?.summary?.active ?? 0} active`} />
@@ -871,13 +885,21 @@ export default function InterviewAgents() {
                     <p className="tiny" style={{ margin: 0, color: 'var(--danger, #b91c1c)' }}>{call.error}</p>
                   ) : null}
                   {(call.transcriptUrl || call.recordingUrl) && (
-                    <div className="row wrap" style={{ gap: 12 }}>
-                      {call.transcriptUrl ? (
-                        <a className="small" href={call.transcriptUrl} target="_blank" rel="noreferrer">Transcript</a>
+                    <div className="stack" style={{ gap: 6 }}>
+                      {/* The stored link opens Dograh's sign-in page in a
+                          browser; this path plays the same file through the
+                          platform, with the session already held. */}
+                      {call.playbackUrl ? (
+                        <audio controls preload="none" src={apiUrl(call.playbackUrl)} style={{ width: '100%' }} />
                       ) : null}
-                      {call.recordingUrl ? (
-                        <a className="small" href={call.recordingUrl} target="_blank" rel="noreferrer">Recording</a>
-                      ) : null}
+                      <div className="row wrap" style={{ gap: 12 }}>
+                        {call.transcriptUrl ? (
+                          <a className="small" href={call.transcriptUrl} target="_blank" rel="noreferrer">Transcript</a>
+                        ) : null}
+                        {call.recordingUrl ? (
+                          <a className="small" href={call.recordingUrl} target="_blank" rel="noreferrer">Recording</a>
+                        ) : null}
+                      </div>
                     </div>
                   )}
                 </div>

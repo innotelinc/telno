@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiUrl } from './api.js';
 import { Badge, Button, Icon } from './ui.jsx';
 import {
   activeWordIndex,
@@ -65,7 +66,11 @@ export default function InterviewReplay({ report, className = '' }) {
   const [follow, setFollow] = useState(true);
   const [error, setError] = useState('');
 
-  const hasAudio = !!report?.recordingUrl;
+  // `playbackUrl` is the same file served by this platform: the stored link
+  // points at Dograh's host, whose edge answers a browser with a sign-in page
+  // and makes the player report "no supported sources".
+  const audioSrc = report?.playbackUrl || report?.recordingUrl || '';
+  const hasAudio = !!audioSrc;
   const totalDuration = duration || timeline.duration;
   const activeIndex = activeWordIndex(timeline.words, currentTime);
   const activeWord = activeIndex >= 0 ? timeline.words[activeIndex] : null;
@@ -264,7 +269,7 @@ export default function InterviewReplay({ report, className = '' }) {
             ) : null}
             <audio
               ref={audioRef}
-              src={report.recordingUrl}
+              src={apiUrl(audioSrc)}
               preload="metadata"
               onPlay={() => setPlaying(true)}
               onPause={() => setPlaying(false)}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, prettyNumber, relativeTime } from '../api.js';
 import { navigate } from '../router.jsx';
 import InterviewReplay from '../InterviewReplay.jsx';
+import VoiceSection from '../VoiceSection.jsx';
 import {
   Badge,
   Button,
@@ -265,6 +266,8 @@ export default function Interviews() {
         }
       />
 
+      <VoiceSection active="/interviews" />
+
       <div className="grid stats">
         <Stat label="Reports" value={summary?.total ?? '—'} foot="Graded calls, current" />
         <Stat
@@ -372,56 +375,72 @@ export default function Interviews() {
       {loading ? (
         <Card><Loading rows={4} /></Card>
       ) : visible.length ? (
-        <Card title={`${visible.length} report${visible.length === 1 ? '' : 's'}`} subtitle="Newest grading first">
-          <div className="stack">
+        <>
+          <p className="tiny dim" style={{ margin: '0 0 8px' }}>
+            {visible.length} report{visible.length === 1 ? '' : 's'} · newest grading first
+          </p>
+          <div className="grid two">
             {visible.map((report) => (
-              <div
+              <Card
                 key={report.id}
-                className="panel"
-                style={{ padding: 14, opacity: report.deleted ? 0.55 : 1, cursor: 'pointer' }}
-                onClick={() => setSelected(report)}
-              >
-                <div className="row wrap" style={{ gap: 10, justifyContent: 'space-between' }}>
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${report.prospect || 'report'}`}
-                    checked={checked.includes(report.id)}
-                    onClick={(event) => event.stopPropagation()}
-                    onChange={() => toggleChecked(report.id)}
-                    style={{ marginTop: 2, alignSelf: 'flex-start' }}
-                  />
-                  <div className="stack" style={{ gap: 3, minWidth: 0 }}>
-                    <div className="row wrap" style={{ gap: 8 }}>
-                      <strong>{report.prospect || 'Unnamed prospect'}</strong>
-                      <Verdict verdict={report.verdict} />
-                      {report.recordingUrl ? <Badge tone="info">Recorded</Badge> : null}
-                      {report.override ? <Badge tone="warning">Override</Badge> : null}
-                      {report.deleted ? <Badge tone="neutral">Deleted</Badge> : null}
-                      {report.archived && !report.deleted ? <Badge tone="neutral">Archived</Badge> : null}
-                    </div>
-                    <span className="tiny dim">
-                      {report.trackLabel}
-                      {report.phone ? ` · ${prettyNumber(report.phone)}` : ''}
-                      {report.runId ? ` · run ${report.runId}` : ''}
-                      {report.callerCity && report.confirmedState
-                        ? ` · ${report.callerCity}, ${report.confirmedState}`
-                        : report.confirmedState
-                          ? ` · ${report.confirmedStateName || report.confirmedState} (${report.confirmedState})`
-                          : report.callerLocation
-                            ? ` · ${report.callerCity || 'Location'} — state not confirmed`
-                            : ''}
-                    </span>
-                  </div>
-                  <div className="row" style={{ gap: 12 }}>
+                subtitle={report.trackLabel}
+                actions={
+                  <div className="row" style={{ gap: 8, alignItems: 'center' }}>
                     <Score score={report.score} />
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${report.prospect || 'report'}`}
+                      checked={checked.includes(report.id)}
+                      onChange={() => toggleChecked(report.id)}
+                    />
+                  </div>
+                }
+              >
+                <div className="stack" style={{ gap: 8, opacity: report.deleted ? 0.55 : 1 }}>
+                  <div className="row wrap" style={{ gap: 8 }}>
+                    <strong>{report.prospect || 'Unnamed prospect'}</strong>
+                    <Verdict verdict={report.verdict} />
+                    {report.recordingUrl ? <Badge tone="info">Recorded</Badge> : null}
+                    {report.override ? <Badge tone="warning">Override</Badge> : null}
+                    {report.deleted ? <Badge tone="neutral">Deleted</Badge> : null}
+                    {report.archived && !report.deleted ? <Badge tone="neutral">Archived</Badge> : null}
+                  </div>
+                  <span className="tiny dim">
+                    {report.phone ? prettyNumber(report.phone) : 'No caller ID'}
+                    {report.runId ? ` · run ${report.runId}` : ''}
+                    {report.callerCity && report.confirmedState
+                      ? ` · ${report.callerCity}, ${report.confirmedState}`
+                      : report.confirmedState
+                        ? ` · ${report.confirmedStateName || report.confirmedState} (${report.confirmedState})`
+                        : report.callerLocation
+                          ? ` · ${report.callerCity || 'Location'} — state not confirmed`
+                          : ''}
+                  </span>
+                  {report.summary ? (
+                    <p
+                      className="tiny muted"
+                      style={{
+                        margin: 0,
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {report.summary}
+                    </p>
+                  ) : null}
+                  <div className="row wrap" style={{ gap: 8, justifyContent: 'space-between' }}>
                     <span className="tiny dim">{relativeTime(report.gradedAt)}</span>
-                    <Button size="sm" variant="ghost" icon="chevron">Open</Button>
+                    <Button size="sm" variant="ghost" icon="chevron" onClick={() => setSelected(report)}>
+                      Open report
+                    </Button>
                   </div>
                 </div>
-              </div>
+              </Card>
             ))}
           </div>
-        </Card>
+        </>
       ) : (
         <Card>
           <Empty icon="mic" title={items.length ? 'No match' : 'No interview reports yet'}>

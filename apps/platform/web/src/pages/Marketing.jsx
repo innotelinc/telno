@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, relativeTime, duration } from '../api.js';
+import VoiceSection from '../VoiceSection.jsx';
 import {
   Badge,
   Button,
@@ -368,6 +369,8 @@ export default function Marketing() {
         }
       />
 
+      <VoiceSection active="/marketing" />
+
       <div className="grid stats">
         <Stat label="Campaigns" value={overview?.campaigns?.length ?? 0} foot="All time" />
         <Stat label="Dialed" value={totals?.dialed ?? overview?.totals?.dialed ?? 0} foot="Contacts claimed" />
@@ -424,6 +427,13 @@ export default function Marketing() {
                 actions={
                   <div className="row" style={{ gap: 6 }}>
                     <Badge tone={STATUS_TONE[campaign.status]}>{campaign.status}</Badge>
+                    {campaign.workflowId ? (
+                      <Badge tone="info">
+                        {overview?.workflows?.find(
+                          (workflow) => String(workflow.id) === String(campaign.workflowId)
+                        )?.name || `Workflow ${campaign.workflowId}`}
+                      </Badge>
+                    ) : null}
                     <Select
                       aria-label="Campaign status"
                       value={campaign.status}
@@ -506,6 +516,16 @@ export default function Marketing() {
                       ))}
                     </Select>
                   </div>
+
+                  <p className="tiny dim" style={{ margin: 0 }}>
+                    {campaign.workflowId
+                      ? `Its calls run workflow ${
+                          overview?.workflows?.find(
+                            (workflow) => String(workflow.id) === String(campaign.workflowId)
+                          )?.name || campaign.workflowId
+                        } in the Voice Agent GUI, chosen by the campaign's voice agent.`
+                      : 'No workflow is linked yet: this campaign dials through a voice agent that has no workflow in the GUI.'}
+                  </p>
 
                   <Textarea
                     label="Script"

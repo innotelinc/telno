@@ -1180,6 +1180,20 @@ CREATE INDEX IF NOT EXISTS idx_interviews_recent ON interviews (deleted, graded_
 CREATE INDEX IF NOT EXISTS idx_interviews_track ON interviews (track, deleted);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_interviews_run ON interviews (run_id) WHERE run_id <> '';
 
+-- A report deleted on purpose stays gone.
+--
+-- The grader reads Dograh's run history and writes one report per run, so a row
+-- removed from the table was re-created from the same run on the next sweep —
+-- the page kept re-showing interviews somebody had deleted. This tombstone is
+-- the record that a run was removed deliberately: the sweep and the ingest
+-- endpoint leave that run alone, while the call itself stays in Dograh.
+CREATE TABLE IF NOT EXISTS interview_deletions (
+  run_id     TEXT PRIMARY KEY,
+  report_id  TEXT NOT NULL DEFAULT '',
+  actor      TEXT NOT NULL DEFAULT '',
+  deleted_at TEXT NOT NULL
+);
+
 -- Interview agents: the person who asks the questions.
 --
 -- A graded report says how a call went; this row is what makes the call

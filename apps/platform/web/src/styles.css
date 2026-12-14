@@ -769,6 +769,13 @@ table.table {
 
 /* ------------------------------------------------------------------- tabs */
 
+/* The voice section's tab strip sits under the page header on every page of
+   the section, so it is sized by its content rather than the column. */
+.voice-section {
+  display: flex;
+  min-width: 0;
+}
+
 .tabs {
   display: inline-flex;
   gap: 2px;

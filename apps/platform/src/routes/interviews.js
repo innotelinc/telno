@@ -18,6 +18,8 @@ import {
   interviewPdf,
 } from '../lib/interview-report.js';
 import { sendEmail } from '../lib/channels.js';
+import { proxyRecording } from '../lib/audio-proxy.js';
+import { dismissRun, isRunDismissed } from '../lib/interview-dismissals.js';
 import * as v from '../lib/validate.js';
 import { mediaPath, readStream } from '../lib/media.js';
 
@@ -132,6 +134,10 @@ const view = (row) => {
     // played. The link is what lets an operator hear the call the score is
     // about instead of trusting the transcript alone.
     recordingUrl: row.recording_url || '',
+    // The player's own source: the same audio, fetched through this platform.
+    // Dograh's public link answers a browser with its sign-in page, which is
+    // what a player reports as "no supported sources".
+    playbackUrl: /^https?:\/\//i.test(row.recording_url || '') ? `/api/interviews/${row.id}/recording` : '',
     // The words that were actually played, from the call's own transcript.
     disclaimer: row.disclaimer || '',
     // What the caller said when the interviewer asked where they are, which
@@ -268,6 +274,21 @@ export default async function interviewsRoutes(app) {
   });
 
   /**
+   * The recording, played through this platform.
+   *
+   * The stored link points at the Dograh host, whose edge asks for a second
+   * sign-in, so a browser's player refused it. Reading the file here and
+   * sending the bytes makes the audio play with the session the caller already
+   * has; the report still keeps the original link.
+   */
+  app.get('/interviews/:id/recording', async (request, reply) => {
+    await app.authenticate(request);
+    const row = db_.get('SELECT id, recording_url FROM interviews WHERE id = ?', [request.params.id]);
+    if (!row) throw notFound('No interview report with that id');
+    return proxyRecording(reply, row.recording_url);
+  });
+
+  /**
    * The report as a document.
    *
    * A hiring manager outside the console still needs the report, and a browser
@@ -375,18 +396,33 @@ export default async function interviewsRoutes(app) {
     if (!ids.length) throw badRequest('Select at least one interview report');
     if (ids.length > 100) throw badRequest('Select at most 100 reports at a time');
     const rows = db_.all(
-      `SELECT id, prospect FROM interviews WHERE id IN (${ids.map(() => '?').join(',')})`,
+      `SELECT id, prospect, run_id FROM interviews WHERE id IN (${ids.map(() => '?').join(',')})`,
       ids
     );
     if (!rows.length) throw notFound('None of those interview reports exist');
+    const actor = request.user?.email || 'operator';
     db_.run(`DELETE FROM interviews WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+    // Removing the row is not enough: the run it was graded from is still in
+    // Dograh, and the next sweep would write the report again. The tombstone is
+    // what makes this deletion stick.
+    let dismissed = 0;
+    for (const row of rows) {
+      if (dismissRun(row.run_id, { reportId: row.id, actor })) dismissed += 1;
+    }
     logEvent({
-      actor: request.user?.email || 'operator',
+      actor,
       action: 'interviews.permanently_deleted',
       subject: `${rows.length} report(s)`,
-      detail: rows.map((row) => row.prospect || row.id).join(', ').slice(0, 500),
+      detail: `${rows.map((row) => row.prospect || row.id).join(', ').slice(0, 460)}${
+        dismissed ? ` · ${dismissed} run(s) will not be graded again` : ''
+      }`,
     });
-    return { ok: true, deleted: rows.length, ids: rows.map((row) => row.id) };
+    return {
+      ok: true,
+      deleted: rows.length,
+      ids: rows.map((row) => row.id),
+      dismissedRuns: dismissed,
+    };
   });
 
   app.delete('/interviews/:id', { preHandler: [requireWrite] }, async (request) => {
@@ -512,6 +548,16 @@ export default async function interviewsRoutes(app) {
         throw new HttpError(422, 'blank_report', 'A report needs a prospect or a runId — a blank row is not a graded interview');
       }
 
+      // A run whose report was deleted on purpose stays deleted. A grader that
+      // posts it again is told so, instead of quietly re-creating the row.
+      if (runId && isRunDismissed(runId)) {
+        throw new HttpError(
+          410,
+          'report_deleted',
+          'This run\'s report was deleted on purpose; a re-grade will not restore it'
+        );
+      }
+
       const existing = runId ? db_.get('SELECT id FROM interviews WHERE run_id = ?', [runId]) : null;
       const id = existing ? existing.id : newId('int_');
       const stamp = now();
@@ -523,7 +569,7 @@ export default async function interviewsRoutes(app) {
                   strengths = ?, improvements = ?, dimensions = ?, transcript = ?,
                   recording_url = ?, consent_state = ?, disclaimer = ?,
                   caller_location = ?, confirmed_state = ?,
-                  graded_at = ?, deleted = 0, updated_at = ?
+                  graded_at = ?, updated_at = ?
             WHERE id = ?`,
           [
             record.track,

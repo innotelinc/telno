@@ -722,13 +722,41 @@ export async function listWorkflows(connection = dograhConnection()) {
   assertDograhConfigured(connection);
   const payload = await request(connection, '/workflow/fetch');
   const rows = Array.isArray(payload) ? payload : [];
-  return rows.map((row) => ({
-    id: Number(row.id),
-    name: row.name || '',
-    status: row.status || 'draft',
-    runs: Number(row.total_runs) || 0,
-    createdAt: row.created_at || null,
-  }));
+  return rows
+    // An archived workflow was retired, usually because the agent that built it
+    // was deleted. It is not something an operator can run, so it is not listed
+    // as a live workflow here.
+    .filter((row) => String(row.status || '').toLowerCase() !== 'archived')
+    .map((row) => ({
+      id: Number(row.id),
+      name: row.name || '',
+      status: row.status || 'draft',
+      runs: Number(row.total_runs) || 0,
+      createdAt: row.created_at || null,
+    }));
+}
+
+/**
+ * Archive one workflow.
+ *
+ * Dograh has no delete for a workflow; its own console offers archive, which is
+ * what stops it being run or listed. Deleting an interview agent here therefore
+ * archives the workflow it built, so no orphan is left behind that nothing on
+ * this platform describes. The result is returned rather than thrown: the
+ * platform row must still go, and the page says when the archive failed.
+ */
+export async function archiveWorkflow(workflowId, connection = dograhConnection()) {
+  if (!workflowId) return { archived: false, error: '' };
+  try {
+    assertDograhConfigured(connection);
+    const payload = await request(connection, `/workflow/${workflowId}/status`, {
+      method: 'PUT',
+      body: { status: 'archived' },
+    });
+    return { archived: String(payload?.status || '').toLowerCase() === 'archived', error: '' };
+  } catch (err) {
+    return { archived: false, error: String(err.message || 'the archive failed') };
+  }
 }
 
 /** The workflow as Dograh holds it, which is what a synced agent actually runs. */

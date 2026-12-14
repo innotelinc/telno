@@ -16,6 +16,7 @@ import {
   testInterviewAgent,
   workflowRun,
   workflowRuns,
+  archiveWorkflow,
 } from '../lib/dograh.js';
 import {
   US_STATES,
@@ -23,6 +24,7 @@ import {
   needsConsent,
   recordingLaw,
 } from '../lib/recording-consent.js';
+import { proxyRecording } from '../lib/audio-proxy.js';
 import { ami } from '../telephony/ami.js';
 import { deleteSecret, putSecret } from '../lib/vault.js';
 import { formatNumber } from '../lib/e164.js';
@@ -533,18 +535,30 @@ export default async function interviewAgentRoutes(app) {
   app.delete('/interviews/agents/:id', { preHandler: requireWrite }, async (request) => {
     const row = rowById(request.params.id);
     if (!row) throw notFound('Interview agent not found');
+    // Deleting the agent also retires the workflow it built. Dograh has no
+    // delete, so its archive is the close match: the workflow stops being run
+    // or listed, and the platform row that described it is gone.
+    const archive = row.dograh_workflow_id
+      ? await archiveWorkflow(row.dograh_workflow_id)
+      : { archived: false, error: '' };
     db_.run('DELETE FROM interview_agents WHERE id = ?', [row.id]);
     logEvent({
       actor: request.account?.email || request.apiKey?.label || 'api',
       action: 'interviews.agent_deleted',
       subject: row.name,
-      // The Dograh workflow is left in place on purpose: deleting an agent here
-      // must not silently erase a workflow somebody may have edited or reused.
-      detail: row.dograh_workflow_id ? `dograh workflow ${row.dograh_workflow_id} kept` : '',
+      detail: row.dograh_workflow_id
+        ? `dograh workflow ${row.dograh_workflow_id} ${archive.archived ? 'archived' : `not archived: ${archive.error || 'unknown'}`}`
+        : '',
       ip: request.ip,
     });
     const applied = await applyAfterChange(request);
-    return { ok: true, agentKeptInDograh: !!row.dograh_workflow_id, applied: applied || null };
+    return {
+      ok: true,
+      agentKeptInDograh: !!row.dograh_workflow_id,
+      workflowArchived: archive.archived,
+      workflowError: archive.error || '',
+      applied: applied || null,
+    };
   });
 
   /** Delete several interview agents in one deliberate action. */
@@ -559,6 +573,16 @@ export default async function interviewAgentRoutes(app) {
       ids
     );
     if (!rows.length) throw notFound('None of those interview agents exist');
+    // Each workflow is retired with its agent, so no orphan keeps answering or
+    // keeps filling the GUI's workflow list.
+    let archived = 0;
+    const archiveErrors = [];
+    for (const row of rows) {
+      if (!row.dograh_workflow_id) continue;
+      const result = await archiveWorkflow(row.dograh_workflow_id);
+      if (result.archived) archived += 1;
+      else if (result.error) archiveErrors.push(`${row.name}: ${result.error}`);
+    }
     db_.tx(() => {
       for (const row of rows) db_.run('DELETE FROM interview_agents WHERE id = ?', [row.id]);
     });
@@ -566,7 +590,9 @@ export default async function interviewAgentRoutes(app) {
       actor: request.account?.email || request.apiKey?.label || 'api',
       action: 'interviews.agents_bulk_deleted',
       subject: `${rows.length} agent(s)`,
-      detail: rows.map((row) => row.name).join(', ').slice(0, 500),
+      detail: `${rows.map((row) => row.name).join(', ').slice(0, 460)}${
+        archived ? ` · ${archived} dograh workflow(s) archived` : ''
+      }`,
       ip: request.ip,
     });
     const applied = await applyAfterChange(request);
@@ -574,7 +600,8 @@ export default async function interviewAgentRoutes(app) {
       ok: true,
       deleted: rows.length,
       names: rows.map((row) => row.name),
-      workflowsKeptInDograh: rows.filter((row) => row.dograh_workflow_id).length,
+      workflowsArchived: archived,
+      workflowErrors: archiveErrors,
       applied: applied || null,
     };
   });
@@ -954,6 +981,12 @@ export default async function interviewAgentRoutes(app) {
           durationSeconds: duration ?? null,
           transcriptUrl,
           recordingUrl,
+          // The player's own source: the same file, fetched through this
+          // platform, because the stored link answers a browser with the
+          // Dograh sign-in page.
+          playbackUrl: run.recording_url
+            ? `/api/interviews/agents/${row.id}/calls/${run.id}/recording`
+            : '',
         };
       })
     );
@@ -962,6 +995,24 @@ export default async function interviewAgentRoutes(app) {
       agent: { id: row.id, name: row.name },
       calls,
     };
+  });
+
+  /** One call's recording, played through this platform. */
+  app.get('/interviews/agents/:id/calls/:runId/recording', async (request, reply) => {
+    const row = rowById(request.params.id);
+    if (!row) throw notFound('Interview agent not found');
+    if (!row.dograh_workflow_id) throw conflict('Sync this agent to Dograh to play its calls');
+
+    let detail;
+    try {
+      detail = await workflowRun(row.dograh_workflow_id, request.params.runId);
+    } catch (err) {
+      throw new HttpError(502, 'dograh_error', `Dograh did not return this call: ${err.message}`);
+    }
+    if (!detail?.recording_public_url) {
+      throw notFound('This call has no recording');
+    }
+    return proxyRecording(reply, detail.recording_public_url);
   });
 
   /* --------------------------------------------------------------- setup -- */

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, relativeTime } from '../api.js';
+import VoiceSection from '../VoiceSection.jsx';
 import {
   Badge,
   Button,
@@ -240,6 +241,12 @@ export default function Voice() {
     }
   };
 
+  // A workflow that an interview agent or a campaign built is listed on that
+  // page. What is left here is a workflow with no page yet, which is the only
+  // kind this page has to explain.
+  const guiUnassigned = gui.items.filter((workflow) => !workflow.owner);
+  const guiAssigned = gui.items.length - guiUnassigned.length;
+
   const toggleRecording = (agent, key) =>
     api
       .patch(`/voice/agents/${agent.id}`, { [key]: !agent[key] })
@@ -267,6 +274,8 @@ export default function Voice() {
           </div>
         }
       />
+
+      <VoiceSection active="/voice" />
 
       <div className="grid stats">
         <Stat label="Active" value={summary?.active ?? '—'} foot={`${summary?.total ?? 0} total`} />
@@ -321,30 +330,54 @@ export default function Voice() {
         </Card>
       ) : gui.items.length ? (
         <Card
-          title="In the Voice Agent GUI"
-          subtitle={`${gui.items.length} workflow${gui.items.length === 1 ? '' : 's'} · same account, same sign-on`}
+          title="Workflows with no page yet"
+          subtitle={
+            guiAssigned
+              ? `${guiUnassigned.length} of ${gui.items.length} · ${guiAssigned} run an interview agent or a campaign, and are on that page`
+              : `${guiUnassigned.length} workflow${guiUnassigned.length === 1 ? '' : 's'} · same account, same sign-on`
+          }
           actions={
             <Button size="sm" variant="ghost" icon="refresh" loading={guiBusy} onClick={loadGui}>
               Refresh
             </Button>
           }
         >
-          <div className="stack" style={{ gap: 8 }}>
-            {gui.items.map((workflow) => (
-              <div key={workflow.id} className="row wrap" style={{ gap: 10, justifyContent: 'space-between' }}>
-                <div className="row" style={{ gap: 8 }}>
-                  <a href={`${VOICE_GUI}/${workflow.id}`} target="_blank" rel="noreferrer">
-                    {workflow.name || `Workflow ${workflow.id}`}
-                  </a>
-                  <Badge tone={workflow.status === 'active' ? 'success' : 'neutral'}>{workflow.status}</Badge>
+          {guiUnassigned.length ? (
+            <div className="grid two">
+              {guiUnassigned.map((workflow) => (
+                <div key={workflow.id} className="panel" style={{ padding: 14 }}>
+                  <div className="row wrap" style={{ gap: 8, justifyContent: 'space-between' }}>
+                    <a
+                      href={`${VOICE_GUI}/${workflow.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ fontWeight: 600 }}
+                    >
+                      {workflow.name || `Workflow ${workflow.id}`}
+                    </a>
+                    <Badge tone={workflow.status === 'active' ? 'success' : 'neutral'}>{workflow.status}</Badge>
+                  </div>
+                  <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
+                    <Badge tone="neutral">Built in the GUI</Badge>
+                    {workflow.runs ? <Badge tone="neutral">{workflow.runs.toLocaleString()} runs</Badge> : null}
+                  </div>
+                  <p className="tiny dim" style={{ margin: '8px 0 0' }}>
+                    {workflow.createdAt ? `Created ${relativeTime(workflow.createdAt)}` : 'No creation date'}
+                    {' · '}
+                    <a href={`${VOICE_GUI}/${workflow.id}`} target="_blank" rel="noreferrer">
+                      Open in the builder
+                    </a>
+                  </p>
                 </div>
-                <span className="tiny dim">
-                  {workflow.runs.toLocaleString()} run{workflow.runs === 1 ? '' : 's'} ·{' '}
-                  {workflow.createdAt ? `created ${relativeTime(workflow.createdAt)}` : 'no date'}
-                </span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <p className="tiny dim" style={{ margin: 0 }}>
+              Every workflow in the GUI belongs to an interview agent or a campaign, so it is listed on that page:
+              {' '}
+              <a href="/interviews/agents">Interview agents</a> or <a href="/marketing">Marketing</a>.
+            </p>
+          )}
         </Card>
       ) : gui.configured === false ? null : (
         <Card

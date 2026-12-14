@@ -130,6 +130,10 @@ export const campaignView = (row) => ({
   template: row.template,
   agentId: row.agent_id || '',
   agentName: row.agent_name || '',
+  // The workflow in the Voice Agent GUI this campaign's calls run. In this
+  // tree a campaign dials through its voice agent, so the workflow comes from
+  // that agent rather than a second column on the campaign.
+  workflowId: row.agent_workflow_id || row.dograh_workflow_id || '',
   script: row.script,
   status: row.status,
   dailyLimit: row.daily_limit,
