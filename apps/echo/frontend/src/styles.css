@@ -1828,7 +1828,9 @@ svg {
 }
 
 .field input[type="text"],
-.field input[type="number"] {
+.field input[type="number"],
+.field input[type="email"],
+.field input[type="password"] {
   width: 100%;
   padding: 11px 12px;
   border: 1px solid var(--line);

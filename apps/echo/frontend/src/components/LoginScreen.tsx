@@ -57,7 +57,11 @@ export function LoginScreen({ sso, onAuthenticated }: LoginScreenProps) {
         <LogoMark size={54} />
         <span className="eyebrow eyebrow--accent">Protected voice studio</span>
         <h1>Sign in to Echo</h1>
-        <p className="boot-text">Use your Echo password, or continue with {sso?.provider || "Cerulean"} single sign-on.</p>
+        <p className="boot-text">
+          {sso?.enabled
+            ? `Use your Echo password, or continue with ${sso.provider} single sign-on.`
+            : "Sign in with your Echo account."}
+        </p>
 
         <form className="login-form" onSubmit={(event) => void handleSubmit(event)}>
           <label className="field">
