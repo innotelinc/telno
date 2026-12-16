@@ -20,10 +20,12 @@ import {
 } from "lucide-react";
 import { api, errorMessage } from "../api";
 import { cls } from "../lib/format";
-import type { EngineId, SystemInfo, ToastTone } from "../types";
+import type { AuthState, EngineId, SystemInfo, ToastTone } from "../types";
+import { AccessSettings } from "../components/AccessSettings";
 
 interface SystemProps {
   system: SystemInfo;
+  auth: AuthState | null;
   onRefresh: () => Promise<SystemInfo | null>;
   onSystemChange: (system: SystemInfo) => void;
   notify: (message: string, tone?: ToastTone) => void;
@@ -35,7 +37,7 @@ const ENGINE_ICONS: Record<EngineId, LucideIcon> = {
   multilingual: Globe2,
 };
 
-export function SystemPage({ system, onRefresh, onSystemChange, notify }: SystemProps) {
+export function SystemPage({ system, auth, onRefresh, onSystemChange, notify }: SystemProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [requesting, setRequesting] = useState<EngineId | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -429,6 +431,8 @@ export function SystemPage({ system, onRefresh, onSystemChange, notify }: System
           </section>
         </div>
       </div>
+
+      <AccessSettings canManage={auth?.auth_method === "session"} authMethod={auth?.auth_method ?? null} />
     </div>
   );
 }

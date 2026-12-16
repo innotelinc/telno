@@ -345,6 +345,56 @@ def write_wav(path: Path, samples: np.ndarray, sr: int) -> None:
     os.replace(tmp_path, path)
 
 
+def wav_info(raw_bytes: bytes) -> dict:
+    """Return duration and sample rate for a non-empty readable audio file."""
+    if not raw_bytes:
+        raise AudioError("The audio file is empty.")
+    try:
+        info = sf.info(io.BytesIO(raw_bytes))
+    except Exception as exc:
+        raise AudioError("The audio file is not readable audio.") from exc
+    if info.frames <= 0 or info.samplerate <= 0:
+        raise AudioError("The audio file is empty.")
+    return {
+        "duration_s": round(float(info.duration), 2),
+        "sample_rate": int(info.samplerate),
+        "channels": int(info.channels),
+    }
+
+
+def prepare_consent_audio(raw_bytes: bytes, *, sample_rate: int = 16_000) -> bytes:
+    """Validate a recorded consent clip and return tiny mono 16 kHz PCM16 WAV."""
+    if not raw_bytes:
+        raise AudioError("No consent recording was received. Choose a recording and try again.")
+    if len(raw_bytes) > 20 * 1024 * 1024:
+        raise AudioError("The consent recording is too large. Use a clip under 20 MB.")
+    try:
+        info = sf.info(io.BytesIO(raw_bytes))
+    except Exception as exc:
+        raise AudioError(
+            "The consent recording is not readable audio. Use a WAV, MP3, M4A, OGG or FLAC file."
+        ) from exc
+    if info.frames <= 0 or info.samplerate <= 0:
+        raise AudioError("The consent recording is empty.")
+    if info.duration > 120.0:
+        raise AudioError("Keep the consent recording under 2 minutes.")
+    try:
+        data, sr = sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=True)
+    except Exception as exc:
+        raise AudioError("Could not decode the consent recording.") from exc
+    if data.size == 0:
+        raise AudioError("The consent recording is empty.")
+    samples = data.mean(axis=1).astype(np.float32)
+    if sr != sample_rate:
+        divisor = math.gcd(int(sr), sample_rate)
+        samples = resample_poly(samples, sample_rate // divisor, sr // divisor).astype(np.float32)
+    samples = np.nan_to_num(samples, nan=0.0, posinf=0.0, neginf=0.0)
+    peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+    if peak > 0.99:
+        samples = samples * (0.98 / peak)
+    return _encode_wav(np.clip(samples, -1.0, 1.0).astype(np.float32), sample_rate)
+
+
 def stitch_chunks(
     chunks: list[tuple[np.ndarray, bool]],
     sr: int,

@@ -755,7 +755,7 @@ export default async function telephonyRoutes(app) {
    */
   app.post(
     '/voice-clones',
-    { preHandler: requireWrite, bodyLimit: 6 * 1024 * 1024 },
+    { preHandler: requireWrite, bodyLimit: 18 * 1024 * 1024 },
     async (request, reply) => {
       if (!cloneProvider()) throw badRequest(CLONE_NOT_CONFIGURED);
       const body = request.body || {};
@@ -763,6 +763,7 @@ export default async function telephonyRoutes(app) {
       let buffer;
       let mime = v.str(body.mime, { name: 'mime', max: 60, required: false }) || 'audio/wav';
       let consent = body.consent;
+      let embeddedConsentAudio = null;
       if (body.export && typeof body.export === 'object') {
         let imported;
         try {
@@ -772,6 +773,7 @@ export default async function telephonyRoutes(app) {
         }
         buffer = imported.buffer;
         mime = imported.mime;
+        embeddedConsentAudio = imported.consentAudio;
         if (!name) name = imported.name;
         if (consent && typeof consent === 'object' && imported.consentNote) {
           const statement = String(consent.statement || '').trim().slice(0, 900);
@@ -788,6 +790,8 @@ export default async function telephonyRoutes(app) {
       if (consentEncoded) {
         consentAudio = Buffer.from(consentEncoded, 'base64');
         if (!consentAudio.length) throw badRequest('That consent recording had no audio in it');
+      } else if (embeddedConsentAudio) {
+        consentAudio = embeddedConsentAudio;
       }
       const clone = await createClone({
         accountId: request.account.id,

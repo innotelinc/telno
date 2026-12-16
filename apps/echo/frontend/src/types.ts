@@ -43,6 +43,48 @@ export interface Voice {
   metrics: VoiceAnalysis;
   waveform: number[];
   preview_url: string;
+  has_consent_audio?: boolean;
+  consent_audio_url?: string | null;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  auth_source: string;
+  role: string;
+  created_at: string | null;
+  last_login_at: string | null;
+}
+
+export interface AuthState {
+  authenticated: boolean;
+  user: AuthUser | null;
+  auth_method: "session" | "api_key" | null;
+  api_key: { id: string; name: string; prefix: string } | null;
+  sso: { enabled: boolean; provider: string; login_url: string | null };
+}
+
+export interface ApiKeyRecord {
+  id: string;
+  name: string;
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface ProviderInfo {
+  id: string;
+  label: string;
+  env_key: string;
+  env_url: string;
+  configured: boolean;
+  source: "vault" | "environment" | "none";
+  hint: string;
+  base_url: string;
+  default_base_url: string;
+  updated_at: string | null;
+  updated_by: string;
 }
 
 export interface DraftResult {
@@ -97,6 +139,7 @@ export interface SystemInfo {
   data_dir: string;
   frontend_built: boolean;
   stats: { voices: number; generations: number; recordings: number };
+  providers?: ProviderInfo[];
   watermark: string;
 }
 

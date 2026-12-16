@@ -1,4 +1,4 @@
-import { AudioLines, Cpu, Fingerprint, Library, ShieldCheck, type LucideIcon } from "lucide-react";
+import { AudioLines, Cpu, Fingerprint, Library, LogOut, ShieldCheck, type LucideIcon } from "lucide-react";
 import type { RouteName, SystemInfo } from "../types";
 import { cls } from "../lib/format";
 import { LogoMark } from "./Brand";
@@ -9,6 +9,9 @@ interface SidebarProps {
   system: SystemInfo | null;
   voiceCount: number;
   recordingCount: number;
+  userEmail?: string | null;
+  authMethod?: string | null;
+  onLogout?: () => void;
 }
 
 const NAV_ITEMS: { id: RouteName; label: string; icon: LucideIcon }[] = [
@@ -18,7 +21,16 @@ const NAV_ITEMS: { id: RouteName; label: string; icon: LucideIcon }[] = [
   { id: "system", label: "System", icon: Cpu },
 ];
 
-export function Sidebar({ route, onNavigate, system, voiceCount, recordingCount }: SidebarProps) {
+export function Sidebar({
+  route,
+  onNavigate,
+  system,
+  voiceCount,
+  recordingCount,
+  userEmail,
+  authMethod,
+  onLogout,
+}: SidebarProps) {
   const installed = system?.installed ?? false;
   const loaded = system?.loaded_engine ?? null;
   const preparing = system?.preparing_engine ?? null;
@@ -80,6 +92,20 @@ export function Sidebar({ route, onNavigate, system, voiceCount, recordingCount 
       <div className="sidebar__spacer" />
 
       <div className="sidebar__foot">
+        {userEmail && (
+          <div className="account-card">
+            <div>
+              <strong>{userEmail}</strong>
+              <span>{authMethod === "api_key" ? "API key session" : "Signed in"}</span>
+            </div>
+            {authMethod === "session" && onLogout && (
+              <button type="button" className="btn btn--tiny btn--ghost" onClick={onLogout} title="Sign out">
+                <LogOut size={13} aria-hidden="true" />
+                Sign out
+              </button>
+            )}
+          </div>
+        )}
         <div className="privacy-card">
           <span className="privacy-card__icon" aria-hidden="true">
             <ShieldCheck size={17} />

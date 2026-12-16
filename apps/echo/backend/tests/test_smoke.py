@@ -8,8 +8,11 @@ It checks the queue, chunking, WAV output, and cleanup, not model quality.
 
 from __future__ import annotations
 
+import base64
 import io
+import json
 import os
+import secrets
 import shutil
 import sqlite3
 import sys
@@ -24,11 +27,15 @@ import numpy as np
 
 _TEMP_DATA = tempfile.mkdtemp(prefix="echo-test-")
 os.environ["ECHO_DATA_DIR"] = _TEMP_DATA
+os.environ["ECHO_ADMIN_EMAIL"] = "owner@echo.test"
+os.environ["ECHO_ADMIN_PASSWORD"] = "test-password-123"
+for _provider_env in ("NVIDIA_API_KEY", "DEEPGRAM_API_KEY", "OMNIROUTE_API_KEY"):
+    os.environ.pop(_provider_env, None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import audio, db  # noqa: E402
+from app import audio, auth, config, db, oidc, providers  # noqa: E402
 from app.chunking import split_text, strip_event_tags  # noqa: E402
 from app.main import app  # noqa: E402
 from app.worker import engine_manager  # noqa: E402
@@ -227,10 +234,18 @@ class DatabaseMigrationTests(unittest.TestCase):
 
 
 class ApiFlowTests(unittest.TestCase):
+    OWNER_EMAIL = "owner@echo.test"
+    OWNER_PASSWORD = "test-password-123"
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.client_cm = TestClient(app)
         cls.client = cls.client_cm.__enter__()
+        login = cls.client.post(
+            "/api/auth/login",
+            json={"email": cls.OWNER_EMAIL, "password": cls.OWNER_PASSWORD},
+        )
+        assert login.status_code == 200, login.text
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -639,6 +654,346 @@ class ApiFlowTests(unittest.TestCase):
             self.assertEqual(reference.read_bytes(), new_audio)
         finally:
             client.delete(f"/api/voices/{voice['id']}")
+
+
+    def test_password_login_protects_api_and_supports_logout(self) -> None:
+        anon = TestClient(app)
+        self.assertEqual(anon.get("/api/health").status_code, 200)
+        protected = anon.get("/api/system")
+        self.assertEqual(protected.status_code, 401)
+        self.assertIn("Sign in", protected.json()["detail"])
+        me = anon.get("/api/auth/me").json()
+        self.assertFalse(me["authenticated"])
+        self.assertIsNone(me["user"])
+
+        wrong = anon.post("/api/auth/login", json={"email": self.OWNER_EMAIL, "password": "wrong"})
+        self.assertEqual(wrong.status_code, 401)
+        self.assertEqual(wrong.json()["detail"], "Email or password is incorrect.")
+
+        login = anon.post(
+            "/api/auth/login",
+            json={"email": self.OWNER_EMAIL, "password": self.OWNER_PASSWORD},
+        )
+        self.assertEqual(login.status_code, 200, login.text)
+        state = login.json()
+        self.assertTrue(state["authenticated"])
+        self.assertEqual(state["user"]["email"], self.OWNER_EMAIL)
+        self.assertEqual(state["auth_method"], "session")
+        self.assertNotIn("password_hash", state["user"])
+        self.assertEqual(anon.get("/api/system").status_code, 200)
+        self.assertEqual(anon.get("/api/auth/me").json()["user"]["email"], self.OWNER_EMAIL)
+
+        self.assertEqual(anon.post("/api/auth/logout").status_code, 200)
+        self.assertEqual(anon.get("/api/system").status_code, 401)
+        self.assertFalse(anon.get("/api/auth/me").json()["authenticated"])
+
+    def test_api_keys_work_as_bearer_and_x_api_key_but_cannot_manage_keys(self) -> None:
+        anon = TestClient(app)
+        created = self.client.post("/api/auth/api-keys", json={"name": "Telno"})
+        self.assertEqual(created.status_code, 201, created.text)
+        body = created.json()
+        raw_key = body["key"]
+        key_id = body["api_key"]["id"]
+        self.assertTrue(raw_key.startswith("echo_"))
+        self.assertEqual(body["api_key"]["name"], "Telno")
+        self.assertNotIn(raw_key, json.dumps(body["api_key"]))
+        self.assertNotIn("key_hash", body["api_key"])
+
+        listed = self.client.get("/api/auth/api-keys").json()["items"]
+        self.assertTrue(any(item["id"] == key_id for item in listed))
+        self.assertFalse(any("key_hash" in item for item in listed))
+
+        bearer = anon.get("/api/system", headers={"Authorization": f"Bearer {raw_key}"})
+        self.assertEqual(bearer.status_code, 200)
+        me = anon.get("/api/auth/me", headers={"Authorization": f"Bearer {raw_key}"}).json()
+        self.assertEqual(me["auth_method"], "api_key")
+        self.assertEqual(me["user"]["email"], self.OWNER_EMAIL)
+        self.assertEqual(me["api_key"]["id"], key_id)
+        self.assertEqual(anon.get("/api/system", headers={"X-API-Key": raw_key}).status_code, 200)
+        self.assertEqual(anon.get("/api/system", headers={"Authorization": "Bearer echo_not-a-key"}).status_code, 401)
+
+        forbidden = anon.post(
+            "/api/auth/api-keys",
+            json={"name": "Nope"},
+            headers={"Authorization": f"Bearer {raw_key}"},
+        )
+        self.assertEqual(forbidden.status_code, 403)
+        self.assertEqual(
+            anon.put(
+                "/api/settings/providers/nvidia",
+                json={"api_key": "x"},
+                headers={"Authorization": f"Bearer {raw_key}"},
+            ).status_code,
+            403,
+        )
+
+        self.assertEqual(self.client.delete(f"/api/auth/api-keys/{key_id}").status_code, 204)
+        self.assertEqual(anon.get("/api/system", headers={"Authorization": f"Bearer {raw_key}"}).status_code, 401)
+
+    def test_sso_login_redirects_and_creates_session_for_authentik_user(self) -> None:
+        anon = TestClient(app)
+        with (
+            mock.patch.object(config, "SSO_ENABLED", True),
+            mock.patch.object(config, "SSO_PROVIDER", "Cerulean"),
+            mock.patch.object(oidc, "pkce_pair", return_value=("test-verifier", "challenge")),
+            mock.patch.object(
+                oidc, "authorization_url", return_value="https://auth.example/application/o/authorize/?state=x"
+            ),
+        ):
+            start = anon.get("/api/auth/sso/login", follow_redirects=False)
+            self.assertEqual(start.status_code, 302)
+            self.assertEqual(start.headers["location"], "https://auth.example/application/o/authorize/?state=x")
+            saved = auth.read_sso_state(anon.cookies.get(auth.SSO_STATE_COOKIE, ""))
+            self.assertIsNotNone(saved)
+            self.assertEqual(saved["verifier"], "test-verifier")
+
+            bad = anon.get(
+                f"/api/auth/sso/callback?code=abc&state={'wrong'}",
+                follow_redirects=False,
+            )
+            self.assertEqual(bad.status_code, 302)
+            self.assertIn("sso_error=", bad.headers["location"])
+
+            start_again = anon.get("/api/auth/sso/login", follow_redirects=False)
+            self.assertEqual(start_again.status_code, 302)
+            saved = auth.read_sso_state(anon.cookies.get(auth.SSO_STATE_COOKIE, ""))
+            with mock.patch.object(
+                oidc,
+                "exchange_code",
+                return_value={"email": "sso.user@innotel.us", "name": "SSO User", "sub": "sub-1"},
+            ) as exchange:
+                callback = anon.get(
+                    f"/api/auth/sso/callback?code=code-123&state={saved['state']}",
+                    follow_redirects=False,
+                )
+                self.assertEqual(callback.status_code, 302)
+                self.assertEqual(callback.headers["location"], "/")
+                exchange.assert_called_once_with("code-123", "test-verifier")
+            me = anon.get("/api/auth/me").json()
+            self.assertTrue(me["authenticated"])
+            self.assertEqual(me["user"]["email"], "sso.user@innotel.us")
+            self.assertEqual(me["user"]["auth_source"], "authentik")
+            self.assertEqual(me["auth_method"], "session")
+            self.assertEqual(anon.get("/api/system").status_code, 200)
+
+    def test_provider_keys_are_encrypted_and_connection_checks_use_saved_keys(self) -> None:
+        env_names = ("NVIDIA_API_KEY", "DEEPGRAM_API_KEY", "OMNIROUTE_API_KEY")
+        with mock.patch.dict(os.environ, {name: "" for name in env_names}):
+            listed = self.client.get("/api/settings/providers")
+            self.assertEqual(listed.status_code, 200, listed.text)
+            items = {item["id"]: item for item in listed.json()["items"]}
+            self.assertEqual(set(items), {"nvidia", "deepgram", "omniroute"})
+            self.assertFalse(items["nvidia"]["configured"])
+            self.assertEqual(items["nvidia"]["base_url"], "https://integrate.api.nvidia.com/v1")
+            self.assertEqual(items["deepgram"]["base_url"], "https://api.deepgram.com")
+            self.assertEqual(items["omniroute"]["base_url"], "https://gateway.innotel.us/v1")
+
+            nvidia_secret = "nvapi-test-secret-1234"
+            saved = self.client.put("/api/settings/providers/nvidia", json={"api_key": nvidia_secret})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            provider = saved.json()["provider"]
+            self.assertTrue(provider["configured"])
+            self.assertEqual(provider["source"], "vault")
+            self.assertTrue(provider["hint"].endswith("1234"))
+            self.assertNotIn(nvidia_secret, saved.text)
+            with db.connect() as conn:
+                stored = conn.execute("SELECT enc_key FROM provider_settings WHERE provider = 'nvidia'").fetchone()
+            self.assertNotEqual(stored["enc_key"], nvidia_secret)
+            self.assertTrue(stored["enc_key"].startswith("v1:"))
+            self.assertEqual(providers.decrypt_secret(stored["enc_key"]), nvidia_secret)
+
+            system = self.client.get("/api/system").json()
+            nvidia_system = [item for item in system["providers"] if item["id"] == "nvidia"][0]
+            self.assertTrue(nvidia_system["configured"])
+
+            with mock.patch.object(providers, "_request_provider", return_value=(200, "{}")) as request:
+                checked = self.client.post("/api/settings/providers/nvidia/test")
+            self.assertEqual(checked.status_code, 200, checked.text)
+            self.assertTrue(checked.json()["ok"])
+            args, kwargs = request.call_args
+            self.assertEqual(args[0], "https://integrate.api.nvidia.com/v1/models")
+            self.assertEqual(args[1]["Authorization"], f"Bearer {nvidia_secret}")
+
+            deepgram_secret = "dg-test-secret-5678"
+            deepgram = self.client.put("/api/settings/providers/deepgram", json={"api_key": deepgram_secret})
+            self.assertEqual(deepgram.status_code, 200, deepgram.text)
+            with mock.patch.object(providers, "_request_provider", return_value=(403, "{\"err\":\"bad key\"}")) as request:
+                failed = self.client.post("/api/settings/providers/deepgram/test")
+            self.assertEqual(failed.status_code, 200)
+            self.assertFalse(failed.json()["ok"])
+            args, _ = request.call_args
+            self.assertEqual(args[0], "https://api.deepgram.com/v1/projects")
+            self.assertEqual(args[1]["Authorization"], f"Token {deepgram_secret}")
+
+            omniroute = self.client.put(
+                "/api/settings/providers/omniroute",
+                json={"api_key": "omni-test-secret-9012", "base_url": "https://gateway.innotel.us/v1"},
+            )
+            self.assertEqual(omniroute.status_code, 200, omniroute.text)
+            with mock.patch.object(providers, "_request_provider", return_value=(200, "{}")) as request:
+                checked = self.client.post("/api/settings/providers/omniroute/test")
+            self.assertEqual(checked.status_code, 200, checked.text)
+            args, _ = request.call_args
+            self.assertEqual(args[0], "https://gateway.innotel.us/v1/models")
+
+            removed = self.client.delete("/api/settings/providers/nvidia")
+            self.assertEqual(removed.status_code, 200)
+            self.assertFalse(removed.json()["provider"]["configured"])
+            self.assertEqual(self.client.put("/api/settings/providers/unknown", json={"api_key": "x"}).status_code, 400)
+            self.client.delete("/api/settings/providers/deepgram")
+            self.client.delete("/api/settings/providers/omniroute")
+
+    def test_consent_recording_is_stored_exported_and_can_be_replaced(self) -> None:
+        client = self.client
+        draft = self._analyze(9.0)
+        uploaded = client.post(
+            "/api/voices/consent-audio",
+            files={"file": ("consent.wav", speech_like_wav(3.0, sr=16000), "audio/wav")},
+        )
+        self.assertEqual(uploaded.status_code, 200, uploaded.text)
+        consent = uploaded.json()
+        consent_id = consent["consent_draft_id"]
+        self.assertEqual(consent["mime"], "audio/wav")
+        self.assertEqual(client.get(consent["preview_url"]).content[:4], b"RIFF")
+
+        missing = client.post(
+            "/api/voices",
+            json={
+                "draft_id": draft["draft_id"],
+                "name": "Consent Missing",
+                "consent_accepted": True,
+                "consent_type": "permission",
+                "consent_note": "Signed release",
+                "consent_audio_draft_id": "0" * 32,
+            },
+        )
+        self.assertEqual(missing.status_code, 404)
+
+        created = client.post(
+            "/api/voices",
+            json={
+                "draft_id": draft["draft_id"],
+                "name": "Consent Voice",
+                "description": "Has a recorded consent clip",
+                "consent_accepted": True,
+                "consent_type": "permission",
+                "consent_note": "Signed release, 16 Dec 2026",
+                "consent_audio_draft_id": consent_id,
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        voice = created.json()
+        try:
+            self.assertTrue(voice["has_consent_audio"])
+            self.assertEqual(voice["consent_audio_url"], f"/api/voices/{voice['id']}/consent-audio")
+            consent_path = Path(_TEMP_DATA) / "voices" / voice["id"] / "consent.wav"
+            self.assertTrue(consent_path.is_file())
+            self.assertFalse((Path(_TEMP_DATA) / "tmp" / f"consent-{consent_id}.wav").exists())
+            stored_audio = client.get(voice["consent_audio_url"])
+            self.assertEqual(stored_audio.status_code, 200)
+            self.assertEqual(stored_audio.headers["content-type"], "audio/wav")
+            self.assertEqual(stored_audio.content[:4], b"RIFF")
+
+            exported = client.get(f"/api/voices/{voice['id']}/export").json()
+            self.assertIn("consent", exported)
+            self.assertEqual(exported["consent"]["mime"], "audio/wav")
+            self.assertEqual(base64.b64decode(exported["consent"]["base64"]), stored_audio.content)
+
+            bad_upload = client.post(
+                f"/api/voices/{voice['id']}/consent-audio",
+                files={"file": ("bad.wav", b"not audio", "audio/wav")},
+            )
+            self.assertEqual(bad_upload.status_code, 422)
+
+            replaced = client.post(
+                f"/api/voices/{voice['id']}/consent-audio",
+                files={"file": ("consent-2.wav", speech_like_wav(2.0, sr=16000), "audio/wav")},
+            )
+            self.assertEqual(replaced.status_code, 200, replaced.text)
+            self.assertTrue(replaced.json()["has_consent_audio"])
+            self.assertNotEqual(client.get(voice["consent_audio_url"]).content, stored_audio.content)
+
+            removed = client.delete(f"/api/voices/{voice['id']}/consent-audio")
+            self.assertEqual(removed.status_code, 200, removed.text)
+            self.assertFalse(removed.json()["has_consent_audio"])
+            self.assertFalse(consent_path.exists())
+            self.assertEqual(client.get(f"/api/voices/{voice['id']}/consent-audio").status_code, 404)
+            self.assertNotIn("consent", client.get(f"/api/voices/{voice['id']}/export").json())
+        finally:
+            client.delete(f"/api/voices/{voice['id']}")
+
+    def test_bulk_export_import_round_trip_with_consent(self) -> None:
+        client = self.client
+        draft = self._analyze(9.0)
+        consent = client.post(
+            "/api/voices/consent-audio",
+            files={"file": ("consent.wav", speech_like_wav(3.0, sr=16000), "audio/wav")},
+        ).json()
+        created = client.post(
+            "/api/voices",
+            json={
+                "draft_id": draft["draft_id"],
+                "name": "Backup Voice",
+                "description": "Bulk copy test",
+                "consent_accepted": True,
+                "consent_type": "permission",
+                "consent_note": "Signed release",
+                "consent_audio_draft_id": consent["consent_draft_id"],
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        original = created.json()
+        imported_id = None
+        try:
+            exported = client.get("/api/voices/export")
+            self.assertEqual(exported.status_code, 200, exported.text)
+            self.assertIn("attachment;", exported.headers["content-disposition"])
+            self.assertIn(".echo.library.json", exported.headers["content-disposition"])
+            library = exported.json()
+            self.assertEqual(library["format"], "echo.library.v1")
+            record = [item for item in library["voices"] if item["id"] == original["id"]][0]
+            self.assertEqual(record["name"], "Backup Voice")
+            self.assertEqual(record["consent_type"], "permission")
+            self.assertEqual(record["consent_note"], "Signed release")
+            reference_bytes = base64.b64decode(record["reference"]["base64"])
+            self.assertEqual(reference_bytes[:4], b"RIFF")
+            self.assertIn("consent_audio", record)
+            consent_bytes = base64.b64decode(record["consent_audio"]["base64"])
+            self.assertEqual(
+                consent_bytes, client.get(f"/api/voices/{original['id']}/consent-audio").content
+            )
+
+            single_file = {"format": "echo.library.v1", "voices": [record]}
+            duplicate = client.post("/api/voices/import", json=single_file)
+            self.assertEqual(duplicate.status_code, 200, duplicate.text)
+            self.assertEqual(duplicate.json()["imported"], 0)
+            self.assertEqual(duplicate.json()["skipped"], 1)
+
+            copy = dict(record)
+            imported_id = secrets.token_hex(16)
+            copy["id"] = imported_id
+            copy["name"] = "Imported Backup Voice"
+            imported = client.post("/api/voices/import", json={"format": "echo.library.v1", "voices": [copy]})
+            self.assertEqual(imported.status_code, 200, imported.text)
+            self.assertEqual(imported.json()["imported"], 1)
+            self.assertEqual(imported.json()["skipped"], 0)
+            imported_voice = imported.json()["voices"][0]
+            self.assertEqual(imported_voice["id"], imported_id)
+            self.assertTrue(imported_voice["has_consent_audio"])
+            self.assertEqual(
+                client.get(f"/api/voices/{imported_id}/consent-audio").content, consent_bytes
+            )
+            self.assertEqual(client.get(f"/api/voices/{imported_id}/reference").content, reference_bytes)
+            imported_export = client.get(f"/api/voices/{imported_id}/export").json()
+            self.assertEqual(base64.b64decode(imported_export["sample"]["base64"]), reference_bytes)
+            self.assertEqual(base64.b64decode(imported_export["consent"]["base64"]), consent_bytes)
+
+            bad_format = client.post("/api/voices/import", json={"format": "wrong", "voices": []})
+            self.assertEqual(bad_format.status_code, 400)
+        finally:
+            client.delete(f"/api/voices/{original['id']}")
+            if imported_id:
+                client.delete(f"/api/voices/{imported_id}")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ class VoiceCreate(BaseModel):
     consent_accepted: bool
     consent_type: Literal["self", "permission", "synthetic"] = "self"
     consent_note: str = Field(default="", max_length=200)
+    consent_audio_draft_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("name")
     @classmethod
@@ -85,3 +86,17 @@ class GenerationCreate(BaseModel):
 
 class PrepareRequest(BaseModel):
     engine: Literal["nano", "turbo", "multilingual"]
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=240)
+    password: str = Field(min_length=1, max_length=300)
+
+
+class ApiKeyCreate(BaseModel):
+    name: str = Field(default="API key", max_length=80)
+
+
+class ProviderUpdate(BaseModel):
+    api_key: str | None = Field(default=None, max_length=500)
+    base_url: str | None = Field(default=None, max_length=300)

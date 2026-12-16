@@ -14,13 +14,14 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from . import __version__, audio, db
+from . import __version__, audio, auth, config, db, oidc, providers
 from .chunking import strip_event_tags
 from .config import (
     DATA_DIR,
@@ -37,9 +38,12 @@ from .config import (
 )
 from .engine import ENGINE_IDS, ENGINE_SPECS, LANGUAGES, EngineError, engine_manager, memory_info
 from .schemas import (
+    ApiKeyCreate,
     GenerationCreate,
     GenerationSettings,
+    LoginRequest,
     PrepareRequest,
+    ProviderUpdate,
     VoiceCreate,
     VoiceReferenceReplace,
     VoiceUpdate,
@@ -115,6 +119,7 @@ def cleanup_orphan_voice_dirs(*, ignore_grace: bool = False) -> int:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
+    auth.ensure_owner_account()
     recovered = db.recover_stale_jobs()
     if recovered:
         logger.warning("Marked %s interrupted job(s) as failed after restart", recovered)
@@ -136,10 +141,84 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_PUBLIC_API_PATHS = {
+    "/api/health",
+    "/api/auth/me",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/sso/login",
+    "/api/auth/sso/callback",
+}
+
+
+def _request_api_key(request: Request) -> str:
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    return request.headers.get("x-api-key", "").strip()
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    path = request.url.path
+    user: dict[str, Any] | None = None
+    method: str | None = None
+    api_key_meta: dict[str, Any] | None = None
+    raw_key = _request_api_key(request)
+    if raw_key:
+        found = auth.api_key_user(raw_key)
+        if found:
+            user = found
+            method = "api_key"
+            api_key_meta = found.get("api_key")
+        elif path.startswith("/api/") and path not in _PUBLIC_API_PATHS:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "That API key is not valid."},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    if user is None:
+        token = request.cookies.get(auth.SESSION_COOKIE, "")
+        if token:
+            found = auth.session_user(token)
+            if found:
+                user = found
+                method = "session"
+    request.state.user = user
+    request.state.auth_method = method
+    request.state.api_key = api_key_meta
+    if path.startswith("/api/") and path not in _PUBLIC_API_PATHS and user is None:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Sign in or use an API key."},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return await call_next(request)
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        auth.SESSION_COOKIE,
+        token,
+        max_age=config.SESSION_DAYS * 24 * 60 * 60,
+        httponly=True,
+        samesite="lax",
+        secure=config.COOKIE_SECURE,
+        path="/",
+    )
+
+
+def _require_session(request: Request, message: str = "Sign in to manage this setting.") -> dict[str, Any]:
+    if getattr(request.state, "auth_method", None) != "session" or not getattr(request.state, "user", None):
+        raise HTTPException(status_code=403, detail=message)
+    return request.state.user
 
 
 @app.exception_handler(RequestValidationError)
@@ -213,6 +292,7 @@ def _system_payload() -> dict[str, Any]:
         "data_dir": str(DATA_DIR),
         "frontend_built": (FRONTEND_DIST / "index.html").is_file(),
         "stats": db.stats(),
+        "providers": providers.public_providers(),
         "watermark": "Every WAV includes Chatterbox's Perth neural watermark.",
     }
 
@@ -268,6 +348,192 @@ def health() -> dict[str, Any]:
 @app.get("/api/system")
 def system() -> dict[str, Any]:
     return _system_payload()
+
+
+# ------------------------------------------------------------------- auth
+
+
+def _auth_payload(request: Request) -> dict[str, Any]:
+    user = getattr(request.state, "user", None)
+    return {
+        "authenticated": bool(user),
+        "user": auth.public_user(user) if user else None,
+        "auth_method": getattr(request.state, "auth_method", None),
+        "api_key": getattr(request.state, "api_key", None),
+        "sso": {
+            "enabled": config.SSO_ENABLED,
+            "provider": config.SSO_PROVIDER,
+            "login_url": "/api/auth/sso/login" if config.SSO_ENABLED else None,
+        },
+    }
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request) -> dict[str, Any]:
+    return _auth_payload(request)
+
+
+@app.post("/api/auth/login")
+def auth_login(payload: LoginRequest, response: Response) -> dict[str, Any]:
+    email = payload.email.strip().lower()
+    user = auth.get_user_by_email(email)
+    if (
+        not user
+        or user.get("auth_source") != "local"
+        or not auth.verify_password(payload.password, user.get("password_hash", ""))
+    ):
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    token = auth.create_session(user["id"])
+    auth.touch_login(user["id"])
+    _set_session_cookie(response, token)
+    fresh = auth.get_user_by_id(user["id"])
+    logger.info("Password login: %s", email)
+    return {
+        "authenticated": True,
+        "user": auth.public_user(fresh),
+        "auth_method": "session",
+        "api_key": None,
+        "sso": {
+            "enabled": config.SSO_ENABLED,
+            "provider": config.SSO_PROVIDER,
+            "login_url": "/api/auth/sso/login" if config.SSO_ENABLED else None,
+        },
+    }
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response) -> dict[str, Any]:
+    token = request.cookies.get(auth.SESSION_COOKIE, "")
+    if token:
+        auth.delete_session(token)
+    response.delete_cookie(auth.SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/auth/api-keys")
+def list_api_keys(request: Request) -> dict[str, Any]:
+    user = _require_session(request, "Sign in with your password to manage API keys.")
+    return {"items": auth.list_api_keys(user["id"])}
+
+
+@app.post("/api/auth/api-keys", status_code=201)
+def create_api_key(payload: ApiKeyCreate, request: Request) -> dict[str, Any]:
+    user = _require_session(request, "Sign in with your password to manage API keys.")
+    record, raw_key = auth.create_api_key(user["id"], payload.name)
+    logger.info("Created API key %s for %s", record["id"], user["email"])
+    return {"api_key": record, "key": raw_key}
+
+
+@app.delete("/api/auth/api-keys/{key_id}", status_code=204)
+def delete_api_key(key_id: str, request: Request) -> Response:
+    user = _require_session(request, "Sign in with your password to manage API keys.")
+    if not auth.delete_api_key(user["id"], key_id):
+        raise HTTPException(status_code=404, detail="API key not found.")
+    return Response(status_code=204)
+
+
+@app.get("/api/auth/sso/login")
+def sso_login():
+    if not config.SSO_ENABLED:
+        raise HTTPException(status_code=404, detail="Single sign-on is not configured.")
+    try:
+        verifier, _ = oidc.pkce_pair()
+        state = secrets.token_urlsafe(24)
+        nonce = secrets.token_urlsafe(24)
+        target = oidc.authorization_url(state, nonce, verifier)
+    except oidc.OidcError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    response = RedirectResponse(target, status_code=302)
+    response.set_cookie(
+        auth.SSO_STATE_COOKIE,
+        auth.make_sso_state({"state": state, "nonce": nonce, "verifier": verifier}),
+        max_age=600,
+        httponly=True,
+        samesite="lax",
+        secure=config.COOKIE_SECURE,
+        path="/",
+    )
+    return response
+
+
+@app.get("/api/auth/sso/callback")
+def sso_callback(
+    request: Request,
+    code: str = Query(default=""),
+    state: str = Query(default=""),
+    error: str = Query(default=""),
+    error_description: str = Query(default=""),
+):
+    def fail(message: str) -> RedirectResponse:
+        response = RedirectResponse("/?sso_error=" + quote(message), status_code=302)
+        response.delete_cookie(auth.SSO_STATE_COOKIE, path="/")
+        return response
+
+    if error:
+        return fail(error_description or f"Sign-in failed ({error}).")
+    if not config.SSO_ENABLED:
+        return fail("Single sign-on is not configured.")
+    saved = auth.read_sso_state(request.cookies.get(auth.SSO_STATE_COOKIE, ""))
+    if not saved or not state or saved.get("state") != state or not code:
+        return fail("The sign-in request expired. Try again.")
+    try:
+        identity = oidc.exchange_code(code, str(saved.get("verifier") or ""))
+    except oidc.OidcError as exc:
+        return fail(str(exc))
+    user = auth.upsert_sso_user(identity["email"], identity.get("name", ""))
+    token = auth.create_session(user["id"])
+    auth.touch_login(user["id"])
+    response = RedirectResponse("/", status_code=302)
+    _set_session_cookie(response, token)
+    response.delete_cookie(auth.SSO_STATE_COOKIE, path="/")
+    logger.info("SSO login: %s", user["email"])
+    return response
+
+
+# ------------------------------------------------------- provider settings
+
+
+@app.get("/api/settings/providers")
+def list_provider_settings(request: Request) -> dict[str, Any]:
+    _require_session(request, "Sign in with your password to manage API keys for providers.")
+    return {"items": providers.public_providers()}
+
+
+@app.put("/api/settings/providers/{provider_id}")
+def update_provider_settings(
+    provider_id: str, payload: ProviderUpdate, request: Request
+) -> dict[str, Any]:
+    user = _require_session(request, "Sign in with your password to manage API keys for providers.")
+    try:
+        item = providers.save_provider(
+            provider_id,
+            api_key=payload.api_key,
+            base_url=payload.base_url,
+            actor=user["email"],
+        )
+    except providers.ProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.info("Updated provider settings for %s by %s", provider_id, user["email"])
+    return {"provider": item}
+
+
+@app.delete("/api/settings/providers/{provider_id}")
+def remove_provider_settings(provider_id: str, request: Request) -> dict[str, Any]:
+    _require_session(request, "Sign in with your password to manage API keys for providers.")
+    try:
+        item = providers.delete_provider(provider_id)
+    except providers.ProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"provider": item}
+
+
+@app.post("/api/settings/providers/{provider_id}/test")
+def test_provider_settings(provider_id: str, request: Request) -> dict[str, Any]:
+    _require_session(request, "Sign in with your password to test provider API keys.")
+    try:
+        return providers.test_provider(provider_id)
+    except providers.ProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/system/prepare")
@@ -362,6 +628,46 @@ def delete_draft(draft_id: str) -> Response:
     return Response(status_code=204)
 
 
+@app.post("/api/voices/consent-audio")
+async def upload_consent_audio(file: UploadFile = File(...)) -> dict[str, Any]:
+    cleanup_stale_drafts()
+    data = await file.read(20 * 1024 * 1024 + 1)
+    if not data:
+        raise HTTPException(status_code=422, detail="No consent recording was received. Choose a recording and try again.")
+    if len(data) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="The consent recording is too large. Use a clip under 20 MB.")
+    try:
+        wav_bytes = audio.prepare_consent_audio(data)
+    except audio.AudioError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Consent recording conversion failed")
+        raise HTTPException(
+            status_code=422,
+            detail="Could not read this consent recording. Use a WAV, MP3, M4A, OGG or FLAC file.",
+        ) from exc
+    consent_id = uuid.uuid4().hex
+    (TMP_DIR / f"consent-{consent_id}.wav").write_bytes(wav_bytes)
+    return {
+        "consent_draft_id": consent_id,
+        "filename": "consent.wav",
+        "mime": "audio/wav",
+        "size_bytes": len(wav_bytes),
+        "preview_url": f"/api/voices/consent-drafts/{consent_id}/preview",
+    }
+
+
+@app.get("/api/voices/consent-drafts/{consent_id}/preview")
+def preview_consent_draft(consent_id: str) -> Response:
+    if not _DRAFT_RE.fullmatch(consent_id):
+        raise HTTPException(status_code=404, detail="Consent draft not found. Upload the recording again.")
+    try:
+        payload = (TMP_DIR / f"consent-{consent_id}.wav").read_bytes()
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="This consent draft expired. Upload the recording again.") from exc
+    return Response(content=payload, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
 def _read_reference_draft(draft_id: str) -> tuple[Path, Path, dict[str, Any], list[Any], bytes]:
     if not _DRAFT_RE.fullmatch(draft_id):
         raise HTTPException(status_code=404, detail="This reference draft expired. Analyze the reference again.")
@@ -406,9 +712,37 @@ def create_voice(payload: VoiceCreate) -> dict[str, Any]:
     except (OSError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail="This reference draft is damaged. Analyze the reference again.") from exc
 
+    consent_draft_path: Path | None = None
+    consent_bytes: bytes | None = None
+    if payload.consent_audio_draft_id:
+        if not _DRAFT_RE.fullmatch(payload.consent_audio_draft_id):
+            raise HTTPException(
+                status_code=404,
+                detail="This consent recording expired. Upload the consent recording again.",
+            )
+        consent_draft_path = TMP_DIR / f"consent-{payload.consent_audio_draft_id}.wav"
+        if not consent_draft_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail="This consent recording expired. Upload the consent recording again.",
+            )
+        try:
+            consent_bytes = consent_draft_path.read_bytes()
+        except OSError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="This consent recording is damaged. Upload the consent recording again.",
+            ) from exc
+        if not consent_bytes:
+            raise HTTPException(
+                status_code=404,
+                detail="This consent recording expired. Upload the consent recording again.",
+            )
+
     voice_id = uuid.uuid4().hex
     voice_dir = VOICES_DIR / voice_id
     final_wav = voice_dir / "reference.wav"
+    consent_rel = ""
     try:
         voice_dir.mkdir(parents=True, exist_ok=True)
         # Copy bytes, then replace atomically. This works on Windows even while
@@ -418,12 +752,17 @@ def create_voice(payload: VoiceCreate) -> dict[str, Any]:
         staged.write_bytes(audio_bytes)
         os.replace(staged, final_wav)
         wav_size = len(audio_bytes)
+        if consent_bytes is not None:
+            consent_staged = voice_dir / "consent.wav.tmp"
+            consent_staged.write_bytes(consent_bytes)
+            os.replace(consent_staged, voice_dir / "consent.wav")
+            consent_rel = f"voices/{voice_id}/consent.wav"
     except Exception:
         shutil.rmtree(voice_dir, ignore_errors=True)
-        logger.exception("Could not save reference audio for draft %s", payload.draft_id)
+        logger.exception("Could not save audio files for draft %s", payload.draft_id)
         raise HTTPException(
             status_code=500,
-            detail="Could not save the reference audio to disk. Check that the data folder is writable, then try again.",
+            detail="Could not save the audio files to disk. Check that the data folder is writable, then try again.",
         )
 
     record = {
@@ -443,6 +782,7 @@ def create_voice(payload: VoiceCreate) -> dict[str, Any]:
         "metrics": analysis,
         "waveform": waveform,
         "reference_file": f"voices/{voice_id}/reference.wav",
+        "consent_audio_file": consent_rel,
         "size_bytes": int(wav_size),
     }
     try:
@@ -451,7 +791,10 @@ def create_voice(payload: VoiceCreate) -> dict[str, Any]:
         shutil.rmtree(voice_dir, ignore_errors=True)
         logger.exception("Could not save voice profile")
         raise HTTPException(status_code=500, detail="Could not save the voice profile.") from exc
-    for leftover in (wav_path, meta_path):
+    leftovers = [wav_path, meta_path]
+    if consent_draft_path is not None:
+        leftovers.append(consent_draft_path)
+    for leftover in leftovers:
         try:
             leftover.unlink(missing_ok=True)
         except OSError:
@@ -459,6 +802,222 @@ def create_voice(payload: VoiceCreate) -> dict[str, Any]:
             # Stale drafts expire automatically, so this is safe to skip.
             logger.info("Draft file %s is still open; it will expire later", leftover.name)
     return voice
+
+
+def _consent_file_path(raw: dict[str, Any]) -> Path | None:
+    rel = str(raw.get("consent_audio_file") or "")
+    if not rel:
+        return None
+    path = (DATA_DIR / rel).resolve()
+    if DATA_DIR.resolve() not in path.parents or not path.is_file():
+        return None
+    return path
+
+
+def _bulk_voice_record(raw: dict[str, Any]) -> dict[str, Any]:
+    path = (DATA_DIR / raw["reference_file"]).resolve()
+    if DATA_DIR.resolve() not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail=f"The reference audio for {raw['name']} is missing.")
+    try:
+        wav_bytes = path.read_bytes()
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail=f"The reference audio for {raw['name']} is missing.") from exc
+    record: dict[str, Any] = {
+        "id": raw["id"],
+        "name": raw["name"],
+        "description": raw.get("description", ""),
+        "language": raw.get("language", "en"),
+        "consent_type": raw["consent_type"],
+        "consent_note": raw.get("consent_note", ""),
+        "consent_at": raw.get("consent_at"),
+        "created_at": raw.get("created_at"),
+        "duration_s": raw["duration_s"],
+        "original_duration_s": raw.get("original_duration_s", raw["duration_s"]),
+        "sample_rate": raw["sample_rate"],
+        "quality_score": raw.get("quality_score", 0),
+        "quality_label": raw.get("quality_label", ""),
+        "metrics": db._loads(raw.get("metrics_json"), {}),
+        "waveform": db._loads(raw.get("waveform_json"), []),
+        "reference": {
+            "filename": "reference.wav",
+            "mime": "audio/wav",
+            "base64": base64.b64encode(wav_bytes).decode("ascii"),
+        },
+    }
+    consent_path = _consent_file_path(raw)
+    if consent_path is not None:
+        try:
+            consent_bytes = consent_path.read_bytes()
+        except OSError:
+            consent_bytes = b""
+        if consent_bytes:
+            record["consent_audio"] = {
+                "filename": "consent.wav",
+                "mime": "audio/wav",
+                "base64": base64.b64encode(consent_bytes).decode("ascii"),
+            }
+    return record
+
+
+@app.get("/api/voices/export")
+def export_library() -> Response:
+    cleanup_orphan_voice_dirs()
+    records = [_bulk_voice_record(raw) for raw in db.list_voices_raw()]
+    payload = {
+        "format": "echo.library.v1",
+        "exported_at": db.now_iso(),
+        "voice_count": len(records),
+        "voices": records,
+    }
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return Response(
+        content=json.dumps(payload),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="echo-library-{stamp}.echo.library.json"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def _decode_embedded_audio(value: Any, label: str, *, max_bytes: int) -> bytes:
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail=f"{label} audio is missing from the import file.")
+    encoded = value.get("base64")
+    if not isinstance(encoded, str) or not encoded.strip():
+        raise HTTPException(status_code=400, detail=f"{label} audio has no base64 data.")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=f"{label} audio is not valid base64.") from exc
+    if not raw:
+        raise HTTPException(status_code=400, detail=f"{label} audio is empty.")
+    if len(raw) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"{label} audio is too large for a bulk import.")
+    return raw
+
+
+@app.post("/api/voices/import")
+async def import_library(request: Request) -> dict[str, Any]:
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="The import file is not valid JSON.") from exc
+    if not isinstance(payload, dict) or payload.get("format") != "echo.library.v1":
+        raise HTTPException(
+            status_code=400,
+            detail="This is not an Echo voice library file. Choose a file exported with 'Export all'.",
+        )
+    entries = payload.get("voices")
+    if not isinstance(entries, list):
+        raise HTTPException(status_code=400, detail="The import file has no voice list.")
+    if len(entries) > 500:
+        raise HTTPException(status_code=400, detail="This file has more than 500 voices. Split it into smaller files.")
+
+    existing_ids = db.list_voice_ids()
+    seen: set[str] = set()
+    prepared: list[tuple[dict[str, Any], str, bytes, bytes | None]] = []
+    skipped = 0
+    for index, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise HTTPException(status_code=400, detail=f"Voice {index} in the import file is not an object.")
+        voice_id = str(entry.get("id") or "").strip()
+        if voice_id:
+            if not re.fullmatch(r"[a-f0-9]{32}", voice_id):
+                raise HTTPException(status_code=400, detail=f"Voice {index} has an invalid id.")
+            if voice_id in existing_ids or voice_id in seen:
+                skipped += 1
+                continue
+        else:
+            voice_id = uuid.uuid4().hex
+        name = " ".join(str(entry.get("name") or "").split())[:80]
+        if not name:
+            raise HTTPException(status_code=400, detail=f"Voice {index} has no name.")
+        consent_type = str(entry.get("consent_type") or "self")
+        if consent_type not in ("self", "permission", "synthetic"):
+            consent_type = "self"
+        consent_note = str(entry.get("consent_note") or "")[:200]
+        if consent_type == "permission" and len(consent_note.strip()) < 3:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Voice {index} ({name}) says permission was given, but has no permission note.",
+            )
+        reference_bytes = _decode_embedded_audio(entry.get("reference"), f"Voice {index} ({name}) reference", max_bytes=MAX_UPLOAD_BYTES)
+        if reference_bytes[:4] != b"RIFF" or reference_bytes[8:12] != b"WAVE":
+            raise HTTPException(
+                status_code=400,
+                detail=f"Voice {index} ({name}) reference audio is not a WAV file.",
+            )
+        try:
+            info = audio.wav_info(reference_bytes)
+        except audio.AudioError as exc:
+            raise HTTPException(status_code=400, detail=f"Voice {index} ({name}) reference audio cannot be read.") from exc
+        consent_bytes: bytes | None = None
+        if entry.get("consent_audio") is not None:
+            raw_consent = _decode_embedded_audio(
+                entry.get("consent_audio"), f"Voice {index} ({name}) consent", max_bytes=20 * 1024 * 1024
+            )
+            try:
+                consent_bytes = audio.prepare_consent_audio(raw_consent)
+            except audio.AudioError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Voice {index} ({name}) consent recording cannot be read: {exc}",
+                ) from exc
+        try:
+            duration_s = float(entry.get("duration_s") or info["duration_s"])
+            original_duration_s = float(entry.get("original_duration_s") or duration_s)
+            sample_rate = int(entry.get("sample_rate") or info["sample_rate"])
+            quality_score = max(0, min(100, int(entry.get("quality_score") or 70)))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Voice {index} ({name}) has invalid audio details.") from exc
+        if duration_s <= 0 or sample_rate <= 0:
+            raise HTTPException(status_code=400, detail=f"Voice {index} ({name}) has invalid audio details.")
+        record = {
+            "id": voice_id,
+            "name": name,
+            "description": str(entry.get("description") or "")[:240],
+            "language": "en",
+            "consent_type": consent_type,
+            "consent_note": consent_note,
+            "consent_at": str(entry.get("consent_at") or db.now_iso()),
+            "created_at": str(entry.get("created_at") or db.now_iso()),
+            "duration_s": duration_s,
+            "original_duration_s": original_duration_s,
+            "sample_rate": sample_rate,
+            "quality_score": quality_score,
+            "quality_label": str(entry.get("quality_label") or "Good")[:40],
+            "metrics": entry.get("metrics") if isinstance(entry.get("metrics"), dict) else {},
+            "waveform": entry.get("waveform") if isinstance(entry.get("waveform"), list) else [],
+            "reference_file": f"voices/{voice_id}/reference.wav",
+            "consent_audio_file": f"voices/{voice_id}/consent.wav" if consent_bytes else "",
+            "size_bytes": len(reference_bytes),
+        }
+        seen.add(voice_id)
+        prepared.append((record, voice_id, reference_bytes, consent_bytes))
+
+    imported: list[dict[str, Any]] = []
+    for record, voice_id, reference_bytes, consent_bytes in prepared:
+        voice_dir = (VOICES_DIR / voice_id).resolve()
+        if VOICES_DIR.resolve() not in voice_dir.parents:
+            raise HTTPException(status_code=400, detail="Invalid voice path in the import file.")
+        try:
+            voice_dir.mkdir(parents=True, exist_ok=True)
+            staged = voice_dir / "reference.wav.tmp"
+            staged.write_bytes(reference_bytes)
+            os.replace(staged, voice_dir / "reference.wav")
+            if consent_bytes is not None:
+                staged_consent = voice_dir / "consent.wav.tmp"
+                staged_consent.write_bytes(consent_bytes)
+                os.replace(staged_consent, voice_dir / "consent.wav")
+            voice = db.insert_voice(record)
+        except Exception as exc:
+            shutil.rmtree(voice_dir, ignore_errors=True)
+            logger.exception("Could not import voice %s", voice_id)
+            raise HTTPException(status_code=500, detail="Could not save an imported voice profile.") from exc
+        imported.append(voice)
+    logger.info("Imported %d voices from a library file (%d skipped)", len(imported), skipped)
+    return {"imported": len(imported), "skipped": skipped, "voices": imported}
 
 
 @app.patch("/api/voices/{voice_id}")
@@ -517,6 +1076,18 @@ def export_voice(voice_id: str) -> Response:
             "base64": base64.b64encode(wav_bytes).decode("ascii"),
         },
     }
+    consent_path = _consent_file_path(raw)
+    if consent_path is not None:
+        try:
+            consent_bytes = consent_path.read_bytes()
+        except OSError:
+            consent_bytes = b""
+        if consent_bytes:
+            payload["consent"] = {
+                "filename": "consent.wav",
+                "mime": "audio/wav",
+                "base64": base64.b64encode(consent_bytes).decode("ascii"),
+            }
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", raw["name"]).strip("-")[:60] or "voice"
     return Response(
         content=json.dumps(payload),
@@ -542,6 +1113,99 @@ def voice_reference(voice_id: str) -> Response:
         raise HTTPException(status_code=404, detail="The reference audio for this voice is missing.") from exc
     # Serve from memory so Windows never keeps the file open while a browser plays it.
     return Response(content=payload, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/voices/{voice_id}/consent-audio")
+def voice_consent_audio(voice_id: str) -> Response:
+    raw = db.get_voice_raw(voice_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Voice profile not found.")
+    path = _consent_file_path(raw)
+    if path is None:
+        raise HTTPException(status_code=404, detail="No recorded consent is saved for this voice.")
+    try:
+        payload = path.read_bytes()
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="No recorded consent is saved for this voice.") from exc
+    return Response(content=payload, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/voices/{voice_id}/consent-audio")
+async def replace_voice_consent_audio(voice_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = db.get_voice_raw(voice_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Voice profile not found.")
+    data = await file.read(20 * 1024 * 1024 + 1)
+    if not data:
+        raise HTTPException(status_code=422, detail="No consent recording was received. Choose a recording and try again.")
+    if len(data) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="The consent recording is too large. Use a clip under 20 MB.")
+    try:
+        wav_bytes = audio.prepare_consent_audio(data)
+    except audio.AudioError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Consent recording conversion failed for voice %s", voice_id)
+        raise HTTPException(
+            status_code=422,
+            detail="Could not read this consent recording. Use a WAV, MP3, M4A, OGG or FLAC file.",
+        ) from exc
+    directory = (VOICES_DIR / voice_id).resolve()
+    if VOICES_DIR.resolve() not in directory.parents:
+        raise HTTPException(status_code=400, detail="Invalid voice path.")
+    final_path = directory / "consent.wav"
+    staged = directory / "consent.wav.tmp"
+    previous = final_path.read_bytes() if final_path.is_file() else None
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(wav_bytes)
+        os.replace(staged, final_path)
+    except OSError as exc:
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            pass
+        logger.info("Could not save consent recording for voice %s (%s)", voice_id, exc)
+        raise HTTPException(status_code=409, detail="Could not save the consent recording. Try again.") from exc
+    try:
+        updated = db.update_voice_consent_audio(voice_id, f"voices/{voice_id}/consent.wav")
+    except Exception as exc:
+        logger.exception("Could not update consent recording for voice %s", voice_id)
+        try:
+            if previous is not None:
+                restore = directory / "consent.wav.restore"
+                restore.write_bytes(previous)
+                os.replace(restore, final_path)
+            else:
+                final_path.unlink(missing_ok=True)
+        except OSError:
+            logger.exception("Could not restore the previous consent recording for voice %s", voice_id)
+        raise HTTPException(status_code=500, detail="Could not save the consent recording.") from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="Voice profile not found.")
+    logger.info("Updated consent recording for voice %s", voice_id)
+    return updated
+
+
+@app.delete("/api/voices/{voice_id}/consent-audio")
+def delete_voice_consent_audio(voice_id: str) -> dict[str, Any]:
+    raw = db.get_voice_raw(voice_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Voice profile not found.")
+    path = _consent_file_path(raw)
+    if path is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.info("Could not remove consent recording for voice %s (%s)", voice_id, exc)
+            raise HTTPException(
+                status_code=409,
+                detail="Could not remove the consent recording. Close any player that uses it, then try again.",
+            ) from exc
+    updated = db.update_voice_consent_audio(voice_id, "")
+    if not updated:
+        raise HTTPException(status_code=404, detail="Voice profile not found.")
+    return updated
 
 
 @app.post("/api/voices/{voice_id}/reference")

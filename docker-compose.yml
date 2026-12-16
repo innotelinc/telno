@@ -52,6 +52,7 @@ services:
       CHATTERBOX_API_KEY: ${CHATTERBOX_API_KEY:-}
       # Echo (innotelinc/echo) voice library for importing voices as clones.
       ECHO_URL: ${ECHO_URL:-}
+      ECHO_API_KEY: ${ECHO_API_KEY:-}
     group_add:
       # The platform runs as an unprivileged user; the socket is root:docker.
       - "${DOCKER_GID:-107}"

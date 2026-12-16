@@ -1,8 +1,11 @@
 import type {
+  ApiKeyRecord,
+  AuthState,
   DraftResult,
   EngineId,
   Generation,
   GenerationSettings,
+  ProviderInfo,
   SystemInfo,
   Voice,
 } from "./types";
@@ -40,6 +43,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError("Cannot reach the local server. Make sure `bun run dev` is still running.", 0);
   }
   if (!response.ok) {
+    if (response.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/me") {
+      window.dispatchEvent(new Event("echo:unauthorized"));
+    }
     throw new ApiError(await readError(response), response.status);
   }
   if (response.status === 204) return undefined as T;
@@ -61,6 +67,21 @@ export interface CreateVoicePayload {
   consent_accepted: boolean;
   consent_type: "self" | "permission" | "synthetic";
   consent_note: string;
+  consent_audio_draft_id?: string;
+}
+
+export interface ConsentDraft {
+  consent_draft_id: string;
+  filename: string;
+  mime: string;
+  size_bytes: number;
+  preview_url: string;
+}
+
+export interface BulkImportResult {
+  imported: number;
+  skipped: number;
+  voices: Voice[];
 }
 
 export interface UpdateVoicePayload {
@@ -90,6 +111,11 @@ export interface VoiceExport {
     sample_rate: number;
     base64: string;
   };
+  consent?: {
+    filename: string;
+    mime: string;
+    base64: string;
+  };
 }
 
 export interface CreateGenerationPayload {
@@ -100,7 +126,41 @@ export interface CreateGenerationPayload {
   settings: GenerationSettings;
 }
 
+function audioUploadInit(file: File): RequestInit {
+  const form = new FormData();
+  form.append("file", file, file.name || "consent.wav");
+  return { method: "POST", body: form };
+}
+
 export const api = {
+  me: () => request<AuthState>("/api/auth/me"),
+
+  login: (email: string, password: string) =>
+    request<AuthState>("/api/auth/login", jsonInit("POST", { email, password })),
+
+  logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+
+  apiKeys: () => request<{ items: ApiKeyRecord[] }>("/api/auth/api-keys"),
+
+  createApiKey: (name: string) =>
+    request<{ api_key: ApiKeyRecord; key: string }>("/api/auth/api-keys", jsonInit("POST", { name })),
+
+  deleteApiKey: (keyId: string) =>
+    request<void>(`/api/auth/api-keys/${keyId}`, { method: "DELETE" }),
+
+  providers: () => request<{ items: ProviderInfo[] }>("/api/settings/providers"),
+
+  saveProvider: (providerId: string, payload: { api_key?: string; base_url?: string }) =>
+    request<{ provider: ProviderInfo }>(`/api/settings/providers/${providerId}`, jsonInit("PUT", payload)),
+
+  deleteProvider: (providerId: string) =>
+    request<{ provider: ProviderInfo }>(`/api/settings/providers/${providerId}`, { method: "DELETE" }),
+
+  testProvider: (providerId: string) =>
+    request<{ ok: boolean; status: number; message: string }>(`/api/settings/providers/${providerId}/test`, {
+      method: "POST",
+    }),
+
   system: () => request<SystemInfo>("/api/system"),
 
   prepareEngine: (engine: EngineId) =>
@@ -118,6 +178,20 @@ export const api = {
 
   deleteDraft: (draftId: string) =>
     request<void>(`/api/voices/drafts/${draftId}`, { method: "DELETE" }),
+
+  uploadConsentAudio: (file: File) =>
+    request<ConsentDraft>("/api/voices/consent-audio", audioUploadInit(file)),
+
+  replaceVoiceConsentAudio: (voiceId: string, file: File) =>
+    request<Voice>(`/api/voices/${voiceId}/consent-audio`, audioUploadInit(file)),
+
+  deleteVoiceConsentAudio: (voiceId: string) =>
+    request<Voice>(`/api/voices/${voiceId}/consent-audio`, { method: "DELETE" }),
+
+  exportLibrary: () => request<{ format: "echo.library.v1"; voices: unknown[] }>("/api/voices/export"),
+
+  importLibrary: (data: unknown) =>
+    request<BulkImportResult>("/api/voices/import", jsonInit("POST", data)),
 
   createVoice: (payload: CreateVoicePayload) =>
     request<Voice>("/api/voices", jsonInit("POST", payload)),

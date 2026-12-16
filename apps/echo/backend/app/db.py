@@ -122,6 +122,7 @@ def init_db() -> None:
                 metrics_json TEXT NOT NULL,
                 waveform_json TEXT NOT NULL,
                 reference_file TEXT NOT NULL,
+                consent_audio_file TEXT NOT NULL DEFAULT '',
                 size_bytes INTEGER NOT NULL
             );
 
@@ -154,8 +155,52 @@ def init_db() -> None:
                 ON generations(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_generations_voice
                 ON generations(voice_id, status);
+
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL DEFAULT '',
+                password_hash TEXT NOT NULL DEFAULT '',
+                auth_source TEXT NOT NULL DEFAULT 'local',
+                role TEXT NOT NULL DEFAULT 'member',
+                created_at TEXT NOT NULL,
+                last_login_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS api_keys (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                prefix TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS provider_settings (
+                provider TEXT PRIMARY KEY,
+                enc_key TEXT NOT NULL DEFAULT '',
+                key_hint TEXT NOT NULL DEFAULT '',
+                base_url TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL DEFAULT ''
+            );
             """
         )
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(voices)").fetchall()
+        }
+        if "consent_audio_file" not in columns:
+            conn.execute(
+                "ALTER TABLE voices ADD COLUMN consent_audio_file TEXT NOT NULL DEFAULT ''"
+            )
 
 
 def _loads(value: str | None, fallback: Any) -> Any:
@@ -187,6 +232,10 @@ def _voice_public(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "metrics": _loads(data.get("metrics_json"), {}),
         "waveform": _loads(data.get("waveform_json"), []),
         "preview_url": f"/api/voices/{data['id']}/reference?v={version}",
+        "has_consent_audio": bool(data.get("consent_audio_file")),
+        "consent_audio_url": (
+            f"/api/voices/{data['id']}/consent-audio" if data.get("consent_audio_file") else None
+        ),
     }
 
 
@@ -228,6 +277,12 @@ def list_voices() -> list[dict[str, Any]]:
     return [_voice_public(row) for row in rows]
 
 
+def list_voices_raw() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM voices ORDER BY created_at DESC").fetchall()
+    return [dict(row) for row in rows]
+
+
 def list_voice_ids() -> set[str]:
     with connect() as conn:
         rows = conn.execute("SELECT id FROM voices").fetchall()
@@ -254,8 +309,8 @@ def insert_voice(record: dict[str, Any]) -> dict[str, Any]:
                 id, name, description, language, consent_type, consent_note,
                 consent_at, created_at, duration_s, original_duration_s,
                 sample_rate, quality_score, quality_label, metrics_json,
-                waveform_json, reference_file, size_bytes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                waveform_json, reference_file, consent_audio_file, size_bytes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record["id"],
@@ -274,10 +329,22 @@ def insert_voice(record: dict[str, Any]) -> dict[str, Any]:
                 json.dumps(record["metrics"]),
                 json.dumps(record["waveform"]),
                 record["reference_file"],
+                record.get("consent_audio_file", ""),
                 record["size_bytes"],
             ),
         )
     return get_voice(record["id"])  # type: ignore[return-value]
+
+
+def update_voice_consent_audio(voice_id: str, consent_audio_file: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE voices SET consent_audio_file = ? WHERE id = ?",
+            (consent_audio_file, voice_id),
+        )
+    if cur.rowcount == 0:
+        return None
+    return get_voice(voice_id)
 
 
 def update_voice_profile(

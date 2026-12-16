@@ -54,7 +54,10 @@ function tinyWav(ms = 300) {
 }
 
 const wav = tinyWav();
+const consentWav = tinyWav(400);
 const ACCOUNT = 'acc_echo_test';
+let consentFetches = 0;
+let lastAuthorization = '';
 
 const voices = [
   {
@@ -80,6 +83,19 @@ const voices = [
     quality_score: 80,
     quality_label: 'Good',
     created_at: '2026-12-16T00:00:00Z',
+    has_consent_audio: true,
+  },
+  {
+    id: 'echo-perm-noaudio',
+    name: 'Pat',
+    description: 'Permission example without a recording',
+    consent_type: 'permission',
+    consent_note: 'Signed release, 16 Dec 2026',
+    duration_s: 8,
+    quality_score: 80,
+    quality_label: 'Good',
+    created_at: '2026-12-16T00:00:00Z',
+    has_consent_audio: false,
   },
   {
     id: 'echo-syn',
@@ -104,6 +120,7 @@ before(async () => {
     [ACCOUNT, 'import@example.test', 'Importer', 'x', 'owner', 'customer']
   );
   server = createServer((request, response) => {
+    lastAuthorization = String(request.headers.authorization || '');
     if (request.url === '/api/voices') {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify(voices));
@@ -113,6 +130,13 @@ before(async () => {
     if (match && voices.some((entry) => entry.id === match[1])) {
       response.writeHead(200, { 'content-type': 'audio/wav' });
       response.end(wav);
+      return;
+    }
+    const consentMatch = /^\/api\/voices\/([^/]+)\/consent-audio$/.exec(request.url || '');
+    if (consentMatch && voices.some((entry) => entry.id === consentMatch[1])) {
+      consentFetches += 1;
+      response.writeHead(200, { 'content-type': 'audio/wav' });
+      response.end(consentWav);
       return;
     }
     response.writeHead(404, { 'content-type': 'application/json' });
@@ -132,13 +156,27 @@ after(async () => {
 test('lists Echo voices and marks imported ones', async () => {
   assert.equal(echoConfigured(), true);
   const items = await listEchoVoices(ACCOUNT);
-  assert.equal(items.length, 3);
+  assert.equal(items.length, 4);
   const maya = items.find((entry) => entry.id === 'echo-self');
   assert.equal(maya.name, 'Maya');
   assert.equal(maya.consentType, 'self');
   assert.equal(maya.durationSeconds, 9.5);
   assert.equal(maya.qualityScore, 92);
+  assert.equal(maya.hasConsentAudio, false);
   assert.equal(maya.importedCloneId, '');
+  assert.equal(items.find((entry) => entry.id === 'echo-perm').hasConsentAudio, true);
+  assert.equal(lastAuthorization, '');
+});
+
+test('sends ECHO_API_KEY as a bearer token when it is set', async () => {
+  process.env.ECHO_API_KEY = 'echo_test_api_key';
+  try {
+    const items = await listEchoVoices(ACCOUNT);
+    assert.equal(items.length, 4);
+    assert.equal(lastAuthorization, 'Bearer echo_test_api_key');
+  } finally {
+    delete process.env.ECHO_API_KEY;
+  }
 });
 
 test('imports an Echo voice as a clone with its consent record', async () => {
@@ -171,20 +209,35 @@ test('importing the same Echo voice again returns the existing clone', async () 
   assert.equal(clonesFor(ACCOUNT).length, before);
 });
 
-test("someone else's Echo voice needs the speaker's consent recording", async () => {
+test("someone else's Echo voice without a saved consent recording needs one supplied", async () => {
   await assert.rejects(
-    importEchoVoice({ accountId: ACCOUNT, voiceId: 'echo-perm', actor: 'import@example.test' }),
+    importEchoVoice({ accountId: ACCOUNT, voiceId: 'echo-perm-noaudio', actor: 'import@example.test' }),
     /recorded consent/
   );
   const result = await importEchoVoice({
     accountId: ACCOUNT,
-    voiceId: 'echo-perm',
+    voiceId: 'echo-perm-noaudio',
     actor: 'import@example.test',
     consentAudio: wav,
   });
   assert.equal(result.clone.consent.speaker, 'other');
   assert.equal(result.clone.consent.evidence, true);
   assert.match(result.clone.consent.statement, /Signed release/);
+  assert.ok(existsSync(join(dataDir, 'voice-clones', result.clone.id, 'consent.wav')));
+});
+
+test("importing someone else's Echo voice fetches its saved consent recording", async () => {
+  const before = consentFetches;
+  const result = await importEchoVoice({
+    accountId: ACCOUNT,
+    voiceId: 'echo-perm',
+    actor: 'import@example.test',
+  });
+  assert.equal(result.existing, false);
+  assert.equal(result.clone.consent.speaker, 'other');
+  assert.equal(result.clone.consent.evidence, true);
+  assert.match(result.clone.consent.statement, /Signed release/);
+  assert.equal(consentFetches, before + 1);
   assert.ok(existsSync(join(dataDir, 'voice-clones', result.clone.id, 'consent.wav')));
 });
 

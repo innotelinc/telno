@@ -3,6 +3,7 @@ import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
 import { api, errorMessage } from "./api";
 import { AddVoiceModal } from "./components/AddVoiceModal";
 import { LogoMark } from "./components/Brand";
+import { LoginScreen } from "./components/LoginScreen";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { EditVoiceModal } from "./components/EditVoiceModal";
 import { Sidebar } from "./components/Sidebar";
@@ -13,6 +14,7 @@ import { Studio } from "./pages/Studio";
 import { SystemPage } from "./pages/System";
 import { Voices } from "./pages/Voices";
 import type {
+  AuthState,
   Generation,
   RouteName,
   StudioPrefill,
@@ -49,6 +51,10 @@ function readStoredVoiceId(): string | null {
 
 export default function App() {
   const [route, setRoute] = useState<RouteName>(() => readRoute());
+  const [auth, setAuth] = useState<AuthState | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [voices, setVoices] = useState<Voice[]>([]);
   const [generations, setGenerations] = useState<Generation[]>([]);
@@ -80,6 +86,19 @@ export default function App() {
     [],
   );
 
+  const checkAuth = useCallback(async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const state = await api.me();
+      setAuth(state);
+    } catch (error) {
+      setAuthError(errorMessage(error));
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
   const bootstrap = useCallback(async () => {
     setLoading(true);
     setBootError(null);
@@ -100,8 +119,48 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void bootstrap();
-  }, [bootstrap]);
+    void checkAuth();
+  }, [checkAuth]);
+
+  useEffect(() => {
+    if (auth?.authenticated) {
+      void bootstrap();
+    } else if (auth && !auth.authenticated) {
+      setLoading(false);
+    }
+  }, [auth?.authenticated, bootstrap]);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setAuth((current) =>
+        current ? { ...current, authenticated: false, user: null, auth_method: null, api_key: null } : current,
+      );
+      setSystem(null);
+      setVoices([]);
+      setGenerations([]);
+      setBootError(null);
+      setEditingVoice(null);
+      setReplacingVoice(null);
+      setAddOpen(false);
+    };
+    window.addEventListener("echo:unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("echo:unauthorized", handleUnauthorized);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Clear the local view even if the server request fails.
+    }
+    setSystem(null);
+    setVoices([]);
+    setGenerations([]);
+    setEditingVoice(null);
+    setReplacingVoice(null);
+    setAddOpen(false);
+    await checkAuth();
+  }, [checkAuth]);
 
   useEffect(() => {
     const handleHash = () => setRoute(readRoute());
@@ -257,6 +316,61 @@ export default function App() {
     [notify],
   );
 
+  const handleExportLibrary = useCallback(async () => {
+    setBulkBusy(true);
+    try {
+      const exported = await api.exportLibrary();
+      const blob = new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      const stamp = new Date().toISOString().slice(0, 10);
+      link.href = url;
+      link.download = `echo-library-${stamp}.echo.library.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      const count = Array.isArray(exported.voices) ? exported.voices.length : 0;
+      notify(`Exported ${count} voice ${count === 1 ? "profile" : "profiles"} with consent recordings in one library file.`, "success");
+    } catch (error) {
+      notify(errorMessage(error), "error");
+    } finally {
+      setBulkBusy(false);
+    }
+  }, [notify]);
+
+  const handleImportLibrary = useCallback(
+    async (file: File) => {
+      setBulkBusy(true);
+      try {
+        if (file.size > 60 * 1024 * 1024) {
+          throw new Error("That library file is too large. Use a file under 60 MB.");
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(await file.text());
+        } catch {
+          throw new Error("That file is not valid JSON.");
+        }
+        const result = await api.importLibrary(parsed);
+        const fresh = await api.voices();
+        setVoices(fresh);
+        notify(
+          `Imported ${result.imported} voice ${result.imported === 1 ? "profile" : "profiles"}${
+            result.skipped ? ` and skipped ${result.skipped} existing` : ""
+          }.`,
+          "success",
+        );
+        void refreshSystem();
+      } catch (error) {
+        notify(errorMessage(error), "error");
+      } finally {
+        setBulkBusy(false);
+      }
+    },
+    [notify, refreshSystem],
+  );
+
   const handleDeleteVoice = async () => {
     if (!pendingVoiceDelete) return;
     const target = pendingVoiceDelete;
@@ -311,14 +425,66 @@ export default function App() {
     );
   };
 
+  if (authLoading) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card">
+          <LogoMark size={54} />
+          <span className="eyebrow eyebrow--accent">Protected voice studio</span>
+          <h1>Echo</h1>
+          <div className="boot-loader" role="status">
+            <Loader2 size={17} className="spin" aria-hidden="true" />
+            Checking your sign-in
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (authError) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card boot-card--error">
+          <LogoMark size={54} />
+          <span className="eyebrow eyebrow--accent">Protected voice studio</span>
+          <h1>Echo</h1>
+          <div className="boot-error">
+            <AlertTriangle size={20} aria-hidden="true" />
+            <div>
+              <strong>Cannot reach the Echo server</strong>
+              <p>{authError}</p>
+            </div>
+          </div>
+          <div className="boot-actions">
+            <button type="button" className="btn btn--accent" onClick={() => void checkAuth()}>
+              <RefreshCw size={16} aria-hidden="true" /> Try again
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!auth || !auth.authenticated) {
+    return (
+      <LoginScreen
+        sso={auth?.sso ?? null}
+        onAuthenticated={(state) => {
+          setAuth(state);
+          setBootError(null);
+        }}
+      />
+    );
+  }
+
   if (loading && !system) {
     return (
       <div className="boot-screen">
         <div className="boot-card">
           <LogoMark size={54} />
-          <span className="eyebrow eyebrow--accent">Local voice cloning studio</span>
+          <span className="eyebrow eyebrow--accent">Voice cloning studio</span>
           <h1>Echo</h1>
-          <p className="boot-text">Starting your studio. Nothing leaves this computer.</p>
+          <p className="boot-text">Starting your studio.</p>
           <div className="boot-loader" role="status">
             <Loader2 size={17} className="spin" aria-hidden="true" />
             Checking the engine and your library
@@ -333,25 +499,20 @@ export default function App() {
       <div className="boot-screen">
         <div className="boot-card boot-card--error">
           <LogoMark size={54} />
-          <span className="eyebrow eyebrow--accent">Local voice cloning studio</span>
+          <span className="eyebrow eyebrow--accent">Voice cloning studio</span>
           <h1>Echo</h1>
           <div className="boot-error">
             <AlertTriangle size={20} aria-hidden="true" />
             <div>
-              <strong>Cannot reach the local server</strong>
-              <p>{bootError ?? "The backend did not answer. Start it and try again."}</p>
+              <strong>Cannot reach the Echo server</strong>
+              <p>{bootError ?? "The backend did not answer. Try again."}</p>
             </div>
           </div>
           <div className="boot-actions">
             <button type="button" className="btn btn--accent" onClick={() => void bootstrap()}>
               <RefreshCw size={16} aria-hidden="true" /> Try again
             </button>
-            <code>bun run dev</code>
           </div>
-          <p className="boot-note">
-            Run the command above in the project folder. The interface runs at http://127.0.0.1:5173 and talks
-            to the local server on port 8787.
-          </p>
         </div>
       </div>
     );
@@ -367,6 +528,9 @@ export default function App() {
         system={system}
         voiceCount={voices.length}
         recordingCount={completedCount}
+        userEmail={auth.user?.email ?? null}
+        authMethod={auth.auth_method}
+        onLogout={() => void handleLogout()}
       />
 
       <main className="app-main">
@@ -395,6 +559,9 @@ export default function App() {
               onReplaceRequest={(voice) => setReplacingVoice(voice)}
               onExportRequest={(voice) => void handleExportVoice(voice)}
               onDeleteRequest={(voice) => setPendingVoiceDelete(voice)}
+              onExportLibrary={() => void handleExportLibrary()}
+              onImportLibrary={(file) => void handleImportLibrary(file)}
+              bulkBusy={bulkBusy}
             />
           )}
 
@@ -412,6 +579,7 @@ export default function App() {
           {route === "system" && (
             <SystemPage
               system={system}
+              auth={auth}
               onRefresh={refreshSystem}
               onSystemChange={setSystem}
               notify={notify}
@@ -435,6 +603,9 @@ export default function App() {
         voice={editingVoice}
         onClose={() => setEditingVoice(null)}
         onUpdated={handleVoiceUpdated}
+        onSilentUpdate={(voice) =>
+          setVoices((previous) => previous.map((item) => (item.id === voice.id ? voice : item)))
+        }
       />
 
       <ConfirmDialog

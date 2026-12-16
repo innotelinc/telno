@@ -11,7 +11,7 @@
  */
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -146,11 +146,46 @@ test('importing an Echo export creates a clone with its cleaned WAV and consent 
   assert.equal(db_.get('SELECT id FROM voice_clones WHERE id = ?', [row.id]), undefined);
 });
 
+test('an Echo export with a consent recording uses it when the request does not send one', async () => {
+  const consentWav = sampleWav();
+  const exported = echoExport({
+    consent: {
+      filename: 'consent.wav',
+      mime: 'audio/wav',
+      base64: consentWav.toString('base64'),
+    },
+  });
+  const parsed = parseEchoExport(exported);
+  assert.ok(Buffer.isBuffer(parsed.consentAudio));
+  assert.deepEqual(parsed.consentAudio, consentWav);
+
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/voice-clones',
+    headers,
+    payload: {
+      export: exported,
+      consent: {
+        confirmed: true,
+        speaker: 'other',
+        statement: 'The speaker recorded explicit consent for this account to clone their voice from this sample.',
+      },
+    },
+  });
+  assert.equal(created.statusCode, 201, created.payload);
+  const clone = JSON.parse(created.payload).clone;
+  assert.equal(clone.consent.speaker, 'other');
+  assert.equal(clone.consent.evidence, true);
+  assert.ok(existsSync(join(dataDir, 'voice-clones', clone.id, 'consent.wav')));
+  await app.inject({ method: 'DELETE', url: `/api/voice-clones/${clone.id}`, headers });
+});
+
 test('a legacy echoform.voice.v1 export is still accepted', () => {
   const parsed = parseEchoExport(echoExport({ format: 'echoform.voice.v1' }));
   assert.equal(parsed.name, 'Maya — narrator');
   assert.equal(parsed.consentType, 'permission');
   assert.equal(parsed.consentNote, 'Signed release, 16 Dec 2026');
+  assert.equal(parsed.consentAudio, null);
 });
 
 test('a name typed in the panel overrides the name inside the export', async () => {
@@ -216,6 +251,23 @@ test('bad Echo exports are refused before anything is stored', async () => {
   });
   assert.equal(notWav.statusCode, 400);
   assert.match(JSON.parse(notWav.payload).error.message, /not a WAV file/);
+
+  const badConsent = await app.inject({
+    method: 'POST',
+    url: '/api/voice-clones',
+    headers,
+    payload: {
+      export: echoExport({
+        consent: { mime: 'audio/wav', base64: Buffer.from('not a wav').toString('base64') },
+      }),
+      ...permissionConsent,
+    },
+  });
+  assert.equal(badConsent.statusCode, 400);
+  assert.match(JSON.parse(badConsent.payload).error.message, /consent recording is not a WAV file/);
+
+  const badConsentBase64 = parseEchoExport.bind(null, echoExport({ consent: { base64: 'not base64!' } }));
+  assert.throws(badConsentBase64, /consent recording is not valid base64/);
 
   const afterCount = db_.get('SELECT COUNT(*) AS n FROM voice_clones').n;
   assert.equal(afterCount, before, 'nothing is stored for an invalid export');

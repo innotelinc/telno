@@ -60,7 +60,10 @@ export const CLONE_NOT_CONFIGURED =
 
 /** Echo (innotelinc/echo) is a local voice studio; import its voices here. */
 const echoUrl = () => String(process.env.ECHO_URL || '').replace(/\/+$/, '');
+const echoApiKey = () => getSecret('ECHO_API_KEY') || process.env.ECHO_API_KEY || '';
 export const echoConfigured = () => !!echoUrl();
+
+const ECHO_CONSENT_AUDIO_LIMIT = 8 * 1024 * 1024;
 
 
 export const ECHO_EXPORT_FORMAT = 'echo.voice.v1';
@@ -99,12 +102,40 @@ export function parseEchoExport(input) {
   ) {
     throw new Error('The Echo export audio sample is not a WAV file');
   }
+
+  let consentAudio = null;
+  if (input.consent !== undefined && input.consent !== null) {
+    if (typeof input.consent !== 'object' || Array.isArray(input.consent)) {
+      throw new Error('The Echo export consent recording is not valid');
+    }
+    const consentRaw = String(input.consent.base64 || '')
+      .replace(/^data:[^;]+;base64,/, '')
+      .replace(/\s+/g, '');
+    if (!consentRaw) throw new Error('The Echo export consent recording has no audio');
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(consentRaw) || consentRaw.length % 4 !== 0) {
+      throw new Error('The Echo export consent recording is not valid base64');
+    }
+    const consentBuffer = Buffer.from(consentRaw, 'base64');
+    if (!consentBuffer.length) throw new Error('The Echo export consent recording has no audio');
+    if (consentBuffer.length > ECHO_CONSENT_AUDIO_LIMIT) {
+      throw new Error('A consent recording must be 8 MB or smaller');
+    }
+    if (
+      consentBuffer.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+      consentBuffer.subarray(8, 12).toString('ascii') !== 'WAVE'
+    ) {
+      throw new Error('The Echo export consent recording is not a WAV file');
+    }
+    consentAudio = consentBuffer;
+  }
+
   return {
     name: String(voice.name || '').trim().slice(0, 60) || 'Cloned voice',
     buffer,
     mime: String(sample.mime || 'audio/wav').trim().slice(0, 60) || 'audio/wav',
     consentType: String(voice.consent_type || '').trim().slice(0, 30),
     consentNote: String(voice.consent_note || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    consentAudio,
   };
 }
 
@@ -118,9 +149,12 @@ async function echoRequest(path, timeoutMs = 20_000) {
   const base = echoUrl();
   if (!base) throw badRequest('Echo is not configured: set ECHO_URL to the Echo server');
   let response;
+  const headers = { accept: 'application/json' };
+  const key = echoApiKey();
+  if (key) headers.authorization = `Bearer ${key}`;
   try {
     response = await fetch(`${base}${path}`, {
-      headers: { accept: 'application/json' },
+      headers,
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
@@ -166,6 +200,7 @@ export async function listEchoVoices(accountId) {
       qualityScore: Number.isFinite(Number(voice.quality_score)) ? Number(voice.quality_score) : null,
       qualityLabel: String(voice.quality_label || ''),
       createdAt: String(voice.created_at || ''),
+      hasConsentAudio: Boolean(voice.has_consent_audio),
       importedCloneId: imported.get(String(voice.id)) || '',
     }));
 }
@@ -199,6 +234,23 @@ export async function importEchoVoice({ accountId, actor = '', voiceId, name = '
 
   const type = echoConsentType(voice.consent_type);
   const note = String(voice.consent_note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  let speakerConsentAudio = Buffer.isBuffer(consentAudio) && consentAudio.length ? consentAudio : null;
+  if (type === 'permission' && !speakerConsentAudio && voice.has_consent_audio) {
+    const consentResponse = await echoRequest(`/api/voices/${encodeURIComponent(id)}/consent-audio`, 30_000);
+    const fetched = Buffer.from(await consentResponse.arrayBuffer());
+    if (fetched.length) {
+      if (fetched.length > ECHO_CONSENT_AUDIO_LIMIT) {
+        throw badRequest('That Echo consent recording is too large to import');
+      }
+      if (
+        fetched.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+        fetched.subarray(8, 12).toString('ascii') !== 'WAVE'
+      ) {
+        throw new Error('Echo returned a consent recording that is not a WAV file');
+      }
+      speakerConsentAudio = fetched;
+    }
+  }
   let speaker = 'self';
   let statement;
   if (type === 'permission') {
@@ -222,7 +274,7 @@ export async function importEchoVoice({ accountId, actor = '', voiceId, name = '
     mime: 'audio/wav',
     actor,
     consent: { confirmed: true, speaker, statement },
-    consentAudio: type === 'permission' ? consentAudio : null,
+    consentAudio: type === 'permission' ? speakerConsentAudio : null,
     source: 'echo',
     sourceId: id,
   });

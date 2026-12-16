@@ -1,4 +1,5 @@
-import { AudioLines, Calendar, Clock, Download, Fingerprint, Lock, Pencil, Plus, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { useRef } from "react";
+import { AudioLines, Calendar, Clock, Download, Fingerprint, Loader2, Lock, Pencil, Plus, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Waveform } from "../components/Waveform";
 import { cls, formatDate, formatSeconds, initials, qualityTone } from "../lib/format";
@@ -13,6 +14,9 @@ interface VoicesProps {
   onReplaceRequest: (voice: Voice) => void;
   onExportRequest: (voice: Voice) => void;
   onDeleteRequest: (voice: Voice) => void;
+  onExportLibrary: () => void;
+  onImportLibrary: (file: File) => void;
+  bulkBusy?: boolean;
 }
 
 function consentLabel(type: string): string {
@@ -30,7 +34,12 @@ export function Voices({
   onReplaceRequest,
   onExportRequest,
   onDeleteRequest,
+  onExportLibrary,
+  onImportLibrary,
+  bulkBusy = false,
 }: VoicesProps) {
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
   return (
     <div className="voices-page">
       <header className="page-head page-head--split">
@@ -45,6 +54,36 @@ export function Voices({
           </p>
         </div>
         <div className="page-head__actions">
+          <button type="button" className="btn btn--outline" onClick={onExportLibrary} disabled={bulkBusy}>
+            {bulkBusy ? (
+              <Loader2 size={15} className="spin" aria-hidden="true" />
+            ) : (
+              <Download size={15} aria-hidden="true" />
+            )}
+            Export all
+          </button>
+          <button
+            type="button"
+            className="btn btn--outline"
+            onClick={() => importInputRef.current?.click()}
+            disabled={bulkBusy}
+          >
+            <Upload size={15} aria-hidden="true" />
+            Import
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="visually-hidden"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) onImportLibrary(file);
+              event.target.value = "";
+            }}
+          />
           <button type="button" className="btn btn--accent" onClick={onAdd}>
             <Plus size={17} aria-hidden="true" /> Add a voice
           </button>
@@ -163,6 +202,11 @@ export function Voices({
                   <span title={voice.consent_note || "Consent recorded when the profile was saved"}>
                     <ShieldCheck size={13} aria-hidden="true" /> {consentLabel(voice.consent_type)}
                   </span>
+                  {voice.has_consent_audio && (
+                    <span title="Recorded consent saved beside the reference clip">
+                      <AudioLines size={13} aria-hidden="true" /> Consent recording
+                    </span>
+                  )}
                   <span title={`Added ${voice.created_at}`}>
                     <Calendar size={13} aria-hidden="true" /> {formatDate(voice.created_at)}
                   </span>

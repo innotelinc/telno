@@ -340,10 +340,10 @@ the ICE servers and the operator presence channel.
 | DELETE | `/voice/call-consent/:id` | session | stop any live stream and delete the consent audio and sample immediately |
 | GET | `/softphone/ws?ticket=` | session + ticket | presence and call intents over WebSocket |
 | GET | `/voice-clones` | session | `{ configured, provider, items }`; each clone carries its consent summary |
-| POST | `/voice-clones` | session | `{ name, base64, mime?, consent: { confirmed: true, speaker: "self"\|"other", statement }, consentAudio? }`; `consentAudio` (base64 audio) is required when the speaker is `other` |
+| POST | `/voice-clones` | session | `{ name, base64, mime?, consent: { confirmed: true, speaker: "self"\|"other", statement }, consentAudio? }`; `consentAudio` (base64 audio) is required when the speaker is `other`. With an Echo export (`export`), the embedded `consent` recording is used when `consentAudio` is absent |
 | DELETE | `/voice-clones/:id` | session | remove the clone and its stored local sample |
-| GET | `/voice-clones/echo` | session | `{ configured, items }`; voices in the connected Echo library (`ECHO_URL`), each marked with `importedCloneId` when already imported |
-| POST | `/voice-clones/echo/import` | session | `{ voiceId, name?, consentAudio? }`; copy one Echo voice and its reference clip into a Telno clone. `consentAudio` (base64 audio) is required when the Echo voice is marked `permission` (someone else's voice) |
+| GET | `/voice-clones/echo` | session | `{ configured, items }`; voices in the connected Echo library (`ECHO_URL`, with `Authorization: Bearer $ECHO_API_KEY` when set), each marked with `importedCloneId` when already imported and `hasConsentAudio` when Echo has a saved consent recording |
+| POST | `/voice-clones/echo/import` | session | `{ voiceId, name?, consentAudio? }`; copy one Echo voice and its reference clip into a Telno clone. `consentAudio` (base64 audio) is required when the Echo voice is marked `permission` (someone else's voice) unless `consentAudio` was supplied or Echo has a saved consent recording, which Telno fetches and stores |
 
 `POST /softphone/session` takes `{ "extension": "101" }` and returns:
 

@@ -117,10 +117,15 @@ export function AddVoiceModal({
   const [consentType, setConsentType] = useState<ConsentType>("self");
   const [consentNote, setConsentNote] = useState("");
   const [consentChecked, setConsentChecked] = useState(false);
+  const [consentDraftId, setConsentDraftId] = useState<string | null>(null);
+  const [consentAudioName, setConsentAudioName] = useState("");
+  const [consentUploading, setConsentUploading] = useState(false);
+  const [consentError, setConsentError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const consentInputRef = useRef<HTMLInputElement | null>(null);
   const draftIdRef = useRef<string | null>(null);
   const nameTouchedRef = useRef(false);
   const analyzeSeqRef = useRef(0);
@@ -184,6 +189,10 @@ export function AddVoiceModal({
     setConsentType("self");
     setConsentNote("");
     setConsentChecked(false);
+    setConsentDraftId(null);
+    setConsentAudioName("");
+    setConsentUploading(false);
+    setConsentError(null);
     setSaving(false);
     setSaveError(null);
   };
@@ -391,6 +400,24 @@ export function AddVoiceModal({
     onClose();
   };
 
+  const handleConsentFile = async (file: File) => {
+    if (!isLikelyAudio(file)) {
+      setConsentError("That file does not look like audio. Use WAV, MP3, M4A, OGG or FLAC.");
+      return;
+    }
+    setConsentUploading(true);
+    setConsentError(null);
+    try {
+      const result = await api.uploadConsentAudio(file);
+      setConsentDraftId(result.consent_draft_id);
+      setConsentAudioName(file.name || "consent.wav");
+    } catch (error) {
+      setConsentError(errorMessage(error));
+    } finally {
+      setConsentUploading(false);
+    }
+  };
+
   const consent = consentCopy(consentType);
   const permissionNoteMissing = consentType === "permission" && consentNote.trim().length < 3;
   const hasValidDraft = Boolean(draft && !analyzing && !analyzeError && !converting);
@@ -440,6 +467,7 @@ export function AddVoiceModal({
         consent_accepted: consentChecked,
         consent_type: consentType,
         consent_note: consentNote.trim(),
+        ...(consentDraftId ? { consent_audio_draft_id: consentDraftId } : {}),
       });
       draftIdRef.current = null;
       setDraft(null);
@@ -890,6 +918,73 @@ export function AddVoiceModal({
                   disabled={saving}
                 />
               </label>
+
+              <div className="consent-recording">
+                <span className="field__label">
+                  Consent recording <em>{consentType === "permission" ? "Recommended" : "Optional"}</em>
+                </span>
+                <p className="field-note">
+                  Upload a short recording of the speaker agreeing to the voice clone. Echo stores it beside the reference
+                  clip, includes it in .echo.json and library exports, and Telno can use it when importing this voice.
+                </p>
+                <input
+                  ref={consentInputRef}
+                  type="file"
+                  accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac,.webm"
+                  className="visually-hidden"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void handleConsentFile(file);
+                    event.target.value = "";
+                  }}
+                />
+                {consentDraftId ? (
+                  <div className="consent-recording__saved">
+                    <div className="consent-recording__meta">
+                      <strong>{consentAudioName || "consent.wav"}</strong>
+                      <span>Attached · saved with this voice</span>
+                    </div>
+                    <audio
+                      controls
+                      src={`/api/voices/consent-drafts/${consentDraftId}/preview`}
+                      className="consent-recording__player"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn--tiny btn--ghost"
+                      onClick={() => {
+                        setConsentDraftId(null);
+                        setConsentAudioName("");
+                      }}
+                      disabled={saving}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn--outline btn--small"
+                    onClick={() => consentInputRef.current?.click()}
+                    disabled={saving || consentUploading}
+                  >
+                    {consentUploading ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Upload size={14} aria-hidden="true" />
+                    )}
+                    {consentUploading ? "Uploading consent recording…" : "Upload consent recording"}
+                  </button>
+                )}
+                {consentError && (
+                  <span className="form-error" role="alert">
+                    <AlertCircle size={15} aria-hidden="true" />
+                    {consentError}
+                  </span>
+                )}
+              </div>
 
               <label className="consent-check">
                 <input
