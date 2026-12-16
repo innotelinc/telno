@@ -53,6 +53,9 @@ export const cloneProvider = () => {
 /** Whether a key or local service is present. Never reads the key out. */
 export const cloneConfigured = () => !!cloneProvider();
 
+export const CLONE_NOT_CONFIGURED =
+  'Voice cloning is not configured: set CHATTERBOX_URL for the local Chatterbox service or store ELEVENLABS_API_KEY in the vault (Settings) or the environment';
+
 /* --------------------------------------------------------- Echo import -- */
 
 /** Echo (innotelinc/echo) is a local voice studio; import its voices here. */
@@ -363,11 +366,7 @@ export async function createClone({
   sourceId = '',
 }) {
   const provider = cloneProvider();
-  if (!provider) {
-    throw new Error(
-      'Voice cloning is not configured: set CHATTERBOX_URL for the local Chatterbox service or store ELEVENLABS_API_KEY in the vault (Settings) or the environment'
-    );
-  }
+  if (!provider) throw badRequest(CLONE_NOT_CONFIGURED);
   if (!Buffer.isBuffer(buffer) || !buffer.length) throw badRequest('Record or choose a sample first');
   if (buffer.length > 4 * 1024 * 1024) throw badRequest('A voice sample must be 4 MB or smaller');
   const accepted = consentFrom(consent, consentAudio);

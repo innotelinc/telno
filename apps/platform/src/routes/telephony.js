@@ -28,6 +28,7 @@ import {
 } from '../lib/number-greetings.js';
 import { mailboxAddressForLine, staffMailboxAlias, syncMailboxNumbers } from '../lib/mail-accounts.js';
 import {
+  CLONE_NOT_CONFIGURED,
   cloneConfigured,
   cloneProvider,
   clonesFor,
@@ -756,6 +757,7 @@ export default async function telephonyRoutes(app) {
     '/voice-clones',
     { preHandler: requireWrite, bodyLimit: 6 * 1024 * 1024 },
     async (request, reply) => {
+      if (!cloneProvider()) throw badRequest(CLONE_NOT_CONFIGURED);
       const body = request.body || {};
       let name = v.str(body.name, { name: 'name', max: 60, required: false });
       let buffer;

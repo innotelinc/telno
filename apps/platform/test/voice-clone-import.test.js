@@ -244,3 +244,44 @@ test('a normal sample upload still clones with consent', async () => {
   assert.equal(clone.provider, 'chatterbox');
   await app.inject({ method: 'DELETE', url: `/api/voice-clones/${clone.id}`, headers });
 });
+
+test('voice cloning without ELEVENLABS_API_KEY returns a clear 400, not a server error', async () => {
+  const saved = {
+    provider: process.env.VOICE_CLONE_PROVIDER,
+    chatterbox: process.env.CHATTERBOX_URL,
+    key: process.env.ELEVENLABS_API_KEY,
+  };
+  delete process.env.VOICE_CLONE_PROVIDER;
+  process.env.CHATTERBOX_URL = '';
+  process.env.ELEVENLABS_API_KEY = '';
+  try {
+    const before = db_.get('SELECT COUNT(*) AS n FROM voice_clones').n;
+    const dataUrl = `data:audio/wav;base64,${sampleWav().toString('base64')}`;
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/voice-clones',
+      headers,
+      payload: {
+        name: 'No key',
+        base64: dataUrl,
+        mime: 'audio/wav',
+        consent: {
+          confirmed: true,
+          speaker: 'self',
+          statement: 'I am the speaker and I consent to this account cloning my voice.',
+        },
+      },
+    });
+    assert.equal(created.statusCode, 400, created.payload);
+    const body = JSON.parse(created.payload);
+    assert.equal(body.error.code, 'bad_request');
+    assert.match(body.error.message, /Voice cloning is not configured/);
+    assert.match(body.error.message, /ELEVENLABS_API_KEY/);
+    assert.equal(db_.get('SELECT COUNT(*) AS n FROM voice_clones').n, before);
+  } finally {
+    if (saved.provider === undefined) delete process.env.VOICE_CLONE_PROVIDER;
+    else process.env.VOICE_CLONE_PROVIDER = saved.provider;
+    process.env.CHATTERBOX_URL = saved.chatterbox;
+    process.env.ELEVENLABS_API_KEY = saved.key;
+  }
+});
