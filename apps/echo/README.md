@@ -8,7 +8,7 @@ The app is an original interface and workflow inspired by voice studios such as 
 
 - **Reference check**: upload a clip or record one in the browser. Echo converts it to 24 kHz mono WAV, trims silence, checks loudness, background noise, clipping and length, then gives it a 0 to 100 quality score.
 - **Saved voices**: each voice stores a cleaned reference clip, description and a consent record. You must confirm you have the right to clone the voice before saving, and you can store a recorded consent clip beside the reference clip.
-- **Protected access**: password login, DB-backed sessions, API keys for automation such as Telno, and optional Cerulean SSO through Authentik (login only).
+- **Protected access**: password login, DB-backed sessions, API keys for automation such as Telno, and optional Authentik SSO (login only).
 - **One-file backup**: export all voices and consent recordings into one `.echo.library.json` file, then import it on another Echo instance. Existing voice IDs are skipped.
 - **Provider keys**: store NVIDIA, Deepgram and OmniRoute API keys in encrypted form in Echo, with environment variables as fallbacks and a connection test for each provider.
 - **Long scripts**: text up to 5,000 characters is split at sentence and clause boundaries and rendered in chunks, then joined into one WAV file. Sound tags such as `[chuckle]` and `[sigh]` are supported on the English models.
@@ -76,7 +76,7 @@ Set these environment variables in the Echo service:
 | `ECHO_LOGIN_IP_MAX_ATTEMPTS` | Failed password attempts allowed per client IP in the window. Default: `20`. |
 | `ECHO_LOGIN_WINDOW_SECONDS` | Rate-limit window in seconds. Default: `900` (15 minutes). |
 | `ECHO_SECRET_KEY` | Stable secret for signed SSO state and encryption of provider keys. If unset, Echo creates `data/.echo_secret`. Keep this value stable and private. |
-| `ECHO_SSO_ENABLED` | Set to `true` to enable the Cerulean SSO button, or `false` to hide it. Default: enabled when the three `AUTHENTIK_*` values below are set. |
+| `ECHO_SSO_ENABLED` | Set to `true` to enable the Authentik SSO button, or `false` to hide it. Default: enabled when the three `AUTHENTIK_*` values below are set. |
 | `AUTHENTIK_ISSUER_URL` | Authentik application issuer URL, for example `https://auth.innotel.us/application/o/echo/`. Echo reads `/.well-known/openid-configuration` from it. |
 | `AUTHENTIK_CLIENT_ID` | Authentik OIDC client ID. |
 | `AUTHENTIK_CLIENT_SECRET` | Authentik OIDC client secret. |
@@ -87,9 +87,9 @@ Set these environment variables in the Echo service:
 | `AUTHENTIK_USERINFO_URL` | Optional explicit userinfo endpoint. |
 | `AUTHENTIK_JWKS_URL` | Optional explicit signing-key (JWKS) URL when discovery is not used. |
 | `AUTHENTIK_CLOCK_SKEW_SECONDS` | Allowed clock skew for ID-token time checks. Default: `30`. |
-| `SSO_PROVIDER` | Label shown on the SSO button. Default: `Cerulean`. |
+| `SSO_PROVIDER` | Label shown on the sign-in page and SSO button. Default: `Authentik`. |
 
-In Authentik, create an OIDC provider and application for Echo with the redirect URI `https://echo.innotel.tech/api/auth/sso/callback` and scopes `openid email profile`. Cerulean SSO is used for login only: Echo validates the ID token signature against the provider JWKS, plus `iss`, `aud`, `exp`, `iat` and the request `nonce`. Echo then creates or updates a local user with source `authentik`, and does not map Authentik groups or roles. All signed-in users have access to the shared Echo library. Password management, API key management and provider key settings require a password session; an API key cannot change those settings.
+In Authentik, create an OIDC provider and application for Echo with the redirect URI `https://echo.innotel.tech/api/auth/sso/callback` and scopes `openid email profile`. Authentik SSO is used for login only: Echo validates the ID token signature against the provider JWKS, plus `iss`, `aud`, `exp`, `iat` and the request `nonce`. Echo then creates or updates a local user with source `authentik`, and does not map Authentik groups or roles. All signed-in users have access to the shared Echo library. Password management, API key management and provider key settings require a password session; an API key cannot change those settings.
 
 Echo limits repeated failed password sign-ins by email and client IP and answers `429` with `Retry-After`. Signed-in local users can change their password in **System → Access & API keys**; this signs out their other sessions. SSO accounts change their password in Authentik. The owner also sees the **Echo users** list there and can disable or enable accounts. A disabled account cannot sign in with a password or SSO, its sessions are deleted, and its API keys are rejected. The owner cannot disable their own account, and Echo keeps at least one active owner.
 
@@ -99,7 +99,7 @@ When Echo runs behind a reverse proxy, keep HTTPS at the proxy and set `ECHO_PUB
 
 ## Using Echo
 
-1. Sign in with your Echo email and password, or choose **Continue with Cerulean** when SSO is configured.
+1. Choose **Sign in with Authentik** when SSO is configured, or sign in with your Echo email and password.
 2. Open **Voices** and choose **Add voice**. Upload an audio file or record 5 to 15 seconds of clear speech, then review the quality score and warnings.
 3. Name the voice, describe your consent, optionally upload a consent recording, and save it. You can later edit the name, description or consent note, replace the reference clip, or add, replace and remove the consent recording without deleting the voice or its recordings.
 4. Go to **Studio**, select the voice, pick an engine, and type or paste your script. Long scripts split automatically at sentence breaks.

@@ -37,7 +37,7 @@ LOGIN_IP_MAX_ATTEMPTS = int(os.getenv("ECHO_LOGIN_IP_MAX_ATTEMPTS", "20"))
 SECRET_FILE = DATA_DIR / ".echo_secret"
 SECRET_KEY_ENV = os.getenv("ECHO_SECRET_KEY", os.getenv("ECHO_SESSION_SECRET", ""))
 
-SSO_PROVIDER = os.getenv("SSO_PROVIDER", "Cerulean")
+SSO_PROVIDER = os.getenv("SSO_PROVIDER", "Authentik")
 SSO_ISSUER_URL = os.getenv("AUTHENTIK_ISSUER_URL", "").rstrip("/")
 SSO_CLIENT_ID = os.getenv("AUTHENTIK_CLIENT_ID", "")
 SSO_CLIENT_SECRET = os.getenv("AUTHENTIK_CLIENT_SECRET", "")
