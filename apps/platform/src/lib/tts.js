@@ -90,6 +90,69 @@ function fromEspeak(text) {
   }
 }
 
+/** Raw 16-bit mono PCM at a given rate, for a live speech pipeline. */
+export function toPcm(buffer, rate = 24000) {
+  const dir = mkdtempSync(join(tmpdir(), 'telno-pcm-'));
+  const input = join(dir, 'in.wav');
+  try {
+    writeFileSync(input, buffer);
+    const sox = spawnSync(
+      'sox',
+      [input, '-t', 'raw', '-r', String(rate), '-c', '1', '-b', '16', '-e', 'signed', '-'],
+      { timeout: 30_000, maxBuffer: 32 * 1024 * 1024 }
+    );
+    if (sox.status === 0 && sox.stdout?.length) return sox.stdout;
+    // Fall back to the WAV payload itself if sox is unavailable. This keeps a
+    // platform voice working in a stripped build; the bridge caller asks for
+    // 24 kHz, so a mismatched rate is reported by the runtime instead of hidden.
+    const view = Buffer.from(buffer);
+    if (view.subarray(0, 4).toString('ascii') === 'RIFF') {
+      let offset = 12;
+      while (offset + 8 <= view.length) {
+        const id = view.subarray(offset, offset + 4).toString('ascii');
+        const size = view.readUInt32LE(offset + 4);
+        if (id === 'data') return view.subarray(offset + 8, offset + 8 + size);
+        offset += 8 + size + (size % 2);
+      }
+    }
+    return view;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Speak for a live voice runtime (Dograh): raw 24 kHz PCM, with no 8 kHz
+ * voicemail normalisation. A cloned voice is spoken from its stored reference;
+ * a platform voice goes through the configured speech endpoint or espeak.
+ */
+export async function synthesizePcm(text, { voice = '', rate = 24000 } = {}) {
+  const speech = cleanSpeech(text, 2000);
+  if (!speech) throw new Error('There is nothing to speak');
+  let buffer;
+  if (String(voice).startsWith('clone:')) {
+    const { speakClone } = await import('./voice-clone.js');
+    buffer = await speakClone(String(voice).slice(6), speech);
+  } else {
+    let endpointError = '';
+    if (ttsUrl()) {
+      try {
+        buffer = await fromEndpoint(speech, { voice });
+      } catch (error) {
+        endpointError = error.message;
+      }
+    }
+    if (!buffer) {
+      try {
+        buffer = fromEspeak(speech);
+      } catch (error) {
+        throw new Error(endpointError ? `${endpointError}; ${error.message}` : error.message);
+      }
+    }
+  }
+  return toPcm(buffer, rate);
+}
+
 /**
  * Where the endpoint lists what it can speak: `/v1/models` beside `/v1/audio/speech`.
  *

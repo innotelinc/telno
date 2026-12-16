@@ -12,6 +12,9 @@ import {
   createOverrideConsent,
   dtmfConsentStatus,
   issueCallStreamTicket,
+  issueSavedCloneStreamTicket,
+  savedCloneStreamAllowed,
+  savedCloneStreamReference,
   startDtmfConsent,
   storeCallSample,
   takeCallStreamTicket,
@@ -313,6 +316,31 @@ export default async function voiceRoutes(app) {
   });
 
   /**
+   * Mint a ticket for an account's saved or Echo-imported clone.
+   *
+   * SCIF is allowed here: the clone has its own stored consent record, and the
+   * outgoing voice is synthesized from that reference. The caller is never
+   * recorded, and no caller recording is sent to the converter.
+   */
+  app.post('/voice/clones/:id/stream-ticket', async (request) => {
+    const account = request.account;
+    const extension = extensionFor(request.body?.extension, account).extension;
+    const result = issueSavedCloneStreamTicket({
+      accountId: account.id,
+      id: request.params.id,
+      extension,
+    });
+    logEvent({
+      actor: account.email,
+      action: 'voice.saved_clone_stream_ticket',
+      subject: `clone:${request.params.id}`,
+      detail: `extension ${extension}`,
+      ip: request.ip,
+    });
+    return result;
+  });
+
+  /**
    * Live caller-voice stream: browser PCM in, Chatterbox PCM out.
    *
    * The browser records its microphone as 16 kHz mono int16 frames and sends
@@ -322,7 +350,7 @@ export default async function voiceRoutes(app) {
    * active consent row; the periodic check closes the socket on withdraw, hold
    * or call end even if the client forgets to close it.
    */
-  app.get('/voice/call-consent/stream', { websocket: true }, (socket, request) => {
+  const voiceStreamHandler = (socket, request) => {
     const ticket = takeCallStreamTicket(request.query?.ticket);
     if (!ticket) {
       socket.close(4401, 'invalid or expired stream ticket');
@@ -333,12 +361,28 @@ export default async function voiceRoutes(app) {
       return;
     }
 
-    let consent;
     let reference;
+    let subjectId = '';
+    let callIdLabel = '';
+    let allowed = () => false;
     try {
-      const context = callStreamReference({ accountId: ticket.accountId, id: ticket.id });
-      consent = context.consent;
-      reference = context.reference;
+      if (ticket.kind === 'clone') {
+        const context = savedCloneStreamReference({
+          accountId: ticket.accountId,
+          id: ticket.id,
+          extension: ticket.extension,
+        });
+        reference = context.reference;
+        subjectId = `clone:${context.cloneId}`;
+        callIdLabel = context.callId || '';
+        allowed = () => savedCloneStreamAllowed(ticket.accountId, ticket.id, ticket.extension);
+      } else {
+        const context = callStreamReference({ accountId: ticket.accountId, id: ticket.id });
+        reference = context.reference;
+        subjectId = context.consent.id;
+        callIdLabel = context.consent.callId || '';
+        allowed = () => callStreamAllowed(ticket.accountId, ticket.id);
+      }
     } catch (err) {
       socket.close(4403, String(err.message || 'stream is not available').slice(0, 120));
       return;
@@ -348,6 +392,10 @@ export default async function voiceRoutes(app) {
       socket.close(1011, 'Chatterbox streaming is not configured');
       return;
     }
+    const actions =
+      ticket.kind === 'clone'
+        ? { ticket: 'voice.saved_clone_stream_ticket', started: 'voice.saved_clone_stream_started', stopped: 'voice.saved_clone_stream_stopped' }
+        : { ticket: 'voice.call_stream_ticket', started: 'voice.call_stream_started', stopped: 'voice.call_stream_stopped' };
 
     let settled = false;
     let started = false;
@@ -379,13 +427,13 @@ export default async function voiceRoutes(app) {
       pendingBytes = 0;
       logEvent({
         actor: request.account?.email || 'voice-stream',
-        action: 'voice.call_stream_stopped',
-        subject: consent.id,
-        detail: `${Date.now() - streamStart}ms${reason ? ` ${reason}` : ''}`,
+        action: actions.stopped,
+        subject: subjectId,
+        detail: `${Date.now() - streamStart}ms${reason ? ` ${reason}` : ''}${callIdLabel ? ` call ${callIdLabel}` : ''}`,
       });
     };
 
-    unregister = registerCallStream(consent.id, (reason) => closeBoth(4403, reason));
+    unregister = registerCallStream(subjectId, (reason) => closeBoth(4403, reason));
     socket.on('close', () => closeBoth(1000, ''));
     socket.on('error', () => closeBoth(1011, 'socket error'));
     startTimer = setTimeout(() => {
@@ -393,7 +441,7 @@ export default async function voiceRoutes(app) {
     }, 10_000);
     if (startTimer.unref) startTimer.unref();
     checkTimer = setInterval(() => {
-      if (!callStreamAllowed(ticket.accountId, ticket.id)) closeBoth(4403, 'consent or call ended');
+      if (!allowed()) closeBoth(4403, 'consent or call ended');
     }, 1500);
     if (checkTimer.unref) checkTimer.unref();
 
@@ -413,9 +461,9 @@ export default async function voiceRoutes(app) {
         );
         logEvent({
           actor: request.account?.email || 'voice-stream',
-          action: 'voice.call_stream_started',
-          subject: consent.id,
-          detail: `call ${consent.callId} chunk ${chunkSeconds}s`,
+          action: actions.started,
+          subject: subjectId,
+          detail: `call ${callIdLabel} chunk ${chunkSeconds}s`,
         });
       });
       upstream.on('message', (data, isBinary) => {
@@ -494,7 +542,9 @@ export default async function voiceRoutes(app) {
         pendingBytes -= pendingAudio.shift().length;
       }
     });
-  });
+  };
+  app.get('/voice/call-consent/stream', { websocket: true }, voiceStreamHandler);
+  app.get('/voice/clones/stream', { websocket: true }, voiceStreamHandler);
 
   /** Require (or stop requiring) the check before this line gets a session. */
   app.post('/voice/require', async (request) => {

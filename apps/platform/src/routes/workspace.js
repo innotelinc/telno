@@ -43,6 +43,7 @@ import { transcribe } from '../lib/ai.js';
 import { speechStatus } from '../lib/tts.js';
 import { FAX_PRESETS, faxStatus, normalizePreset, sendFax, tiffToPdf } from '../lib/fax.js';
 import { presets } from '../lib/presets.js';
+import { voiceChoices, voiceLabel } from '../lib/voice-choices.js';
 import { archiveWorkflow, dograhConnection, listTools, listWorkflows, syncVoiceAgent } from '../lib/dograh.js';
 import { voiceDraft, workflowDraft } from '../lib/generators.js';
 import {
@@ -162,6 +163,9 @@ const voiceView = (row) => ({
   // The workflow a push created in the Voice Agent GUI, so the screen can say
   // "sent" rather than offering to send the same persona twice.
   dograhWorkflowId: row.dograh_workflow_id || null,
+  dograhStatus: row.dograh_status || '',
+  dograhError: row.dograh_error || '',
+  syncedAt: row.synced_at || null,
   updatedAt: row.updated_at,
 });
 
@@ -415,7 +419,32 @@ export default async function workspaceRoutes(app) {
   const requireWrite = app.requireRole('owner', 'operator');
 
   /* --------------------------------------------------------------- voice -- */
-  app.get('/voice/agents', async () => {
+  /** Push one voice-agent row and record the outcome on it. */
+  const syncVoiceRow = async (row, number) => {
+    try {
+      const workflow = await syncVoiceAgent(row, number);
+      db_.run(
+        "UPDATE voice_agents SET dograh_workflow_id = ?, dograh_status = 'synced', dograh_error = '', synced_at = ?, updated_at = ? WHERE id = ?",
+        [workflow.workflowId, now(), now(), row.id]
+      );
+      return workflow;
+    } catch (err) {
+      db_.run(
+        "UPDATE voice_agents SET dograh_status = 'error', dograh_error = ?, updated_at = ? WHERE id = ?",
+        [String(err.message || 'sync failed').slice(0, 600), now(), row.id]
+      );
+      throw err;
+    }
+  };
+
+  const voiceAgentRow = (id) =>
+    db_.get('SELECT a.*, n.e164 FROM voice_agents a LEFT JOIN numbers n ON n.id = a.number_id WHERE a.id = ?', [id]);
+
+  const numberForAgent = (row) =>
+    row.number_id ? db_.get('SELECT * FROM numbers WHERE id = ?', [row.number_id]) : null;
+
+  app.get('/voice/agents', async (request) => {
+    const voices = voiceChoices(request.account?.id);
     const items = db_
       .all(
         `SELECT a.*, n.e164 FROM voice_agents a
@@ -436,19 +465,47 @@ export default async function workspaceRoutes(app) {
       }
     }
     const live = new Set(workflows.map((workflow) => Number(workflow.id)));
-    return {
-      items: items.map((item) => ({
+    const withState = items.map((item) => {
+      const workflowMissing = !!item.dograhWorkflowId && live.size > 0 && !live.has(Number(item.dograhWorkflowId));
+      const dograhStatus =
+        workflowMissing
+          ? 'missing'
+          : !item.dograhWorkflowId
+            ? 'not_synced'
+            : item.dograhStatus === 'error'
+              ? 'error'
+              : 'synced';
+      return {
         ...item,
         workflowName:
           workflows.find((workflow) => Number(workflow.id) === Number(item.dograhWorkflowId))?.name || '',
-        workflowMissing: !!item.dograhWorkflowId && live.size > 0 && !live.has(Number(item.dograhWorkflowId)),
-      })),
+        workflowMissing,
+        dograhStatus,
+        voiceLabel: voiceLabel(item.voice, voices),
+      };
+    });
+    const interviewRows = db_.all('SELECT id, dograh_status, dograh_workflow_id FROM interview_agents');
+    const interviewSynced = interviewRows.filter((row) => row.dograh_status === 'synced').length;
+    const interviewErrors = interviewRows.filter((row) => row.dograh_status === 'error').length;
+    return {
+      items: withState,
       workflows,
+      voices,
       summary: {
         active: count("SELECT COUNT(*) AS n FROM voice_agents WHERE status = 'active'"),
         total: count('SELECT COUNT(*) AS n FROM voice_agents'),
         callsHandled: count('SELECT COALESCE(SUM(calls_handled), 0) AS n FROM voice_agents'),
         avgHandlingSec: Math.round(db_.get("SELECT COALESCE(AVG(avg_handling_sec), 0) AS n FROM voice_agents WHERE avg_handling_sec > 0")?.n || 0),
+        synced: withState.filter((item) => item.dograhStatus === 'synced').length,
+        errors: withState.filter((item) => item.dograhStatus === 'error').length,
+        missing: withState.filter((item) => item.dograhStatus === 'missing' || item.dograhStatus === 'not_synced').length,
+        clonedVoices: voices.filter((voice) => voice.cloned).length,
+        workflows: workflows.length,
+        interviews: {
+          total: interviewRows.length,
+          synced: interviewSynced,
+          errors: interviewErrors,
+        },
         channels: channelStatus(),
       },
     };
@@ -470,6 +527,11 @@ export default async function workspaceRoutes(app) {
       // Naming the owner is what stops the list reading as a set of mysterious
       // entries that belong to no page.
       const owners = new Map();
+      for (const row of db_.all(
+        "SELECT id, name, dograh_workflow_id FROM voice_agents WHERE COALESCE(dograh_workflow_id, '') <> ''"
+      )) {
+        owners.set(Number(row.dograh_workflow_id), { kind: 'voice', id: row.id, name: row.name });
+      }
       for (const row of db_.all(
         "SELECT id, name, dograh_workflow_id FROM interview_agents WHERE COALESCE(dograh_workflow_id, '') <> ''"
       )) {
@@ -746,9 +808,9 @@ export default async function workspaceRoutes(app) {
       [
         id,
         name,
-        v.str(body.voice, { name: 'voice', max: 40, required: false, fallback: 'aria' }),
+        v.str(body.voice, { name: 'voice', max: 120, required: false, fallback: 'aria' }),
         v.str(body.language, { name: 'language', max: 16, required: false, fallback: 'en-US' }),
-        v.str(body.model, { name: 'model', max: 40, required: false, fallback: 'telno-voice-1' }),
+        v.str(body.model, { name: 'model', max: 60, required: false, fallback: 'telno-voice-1' }),
         v.str(body.greeting, { name: 'greeting', max: 400, required: false }),
         v.str(body.prompt, { name: 'prompt', max: 2000, required: false }),
         linkNumber(body.number),
@@ -759,11 +821,21 @@ export default async function workspaceRoutes(app) {
       ]
     );
     logEvent({ actor: request.account.email, action: 'voice.agent_created', subject: name, ip: request.ip });
+    let workflow = null;
+    let workflowError = '';
+    if (dograhConnection().configured) {
+      const created = db_.get('SELECT * FROM voice_agents WHERE id = ?', [id]);
+      try {
+        workflow = await syncVoiceRow(created, numberForAgent(created));
+      } catch (err) {
+        workflowError = err.message;
+      }
+    }
     reply.status(201);
     return {
-      agent: voiceView(
-        db_.get('SELECT a.*, n.e164 FROM voice_agents a LEFT JOIN numbers n ON n.id = a.number_id WHERE a.id = ?', [id])
-      ),
+      agent: voiceView(voiceAgentRow(id)),
+      workflow,
+      workflowError,
     };
   });
 
@@ -803,12 +875,7 @@ export default async function workspaceRoutes(app) {
     if (dograhConnection().configured) {
       try {
         const row = db_.get('SELECT * FROM voice_agents WHERE id = ?', [id]);
-        workflow = await syncVoiceAgent(row, null);
-        db_.run('UPDATE voice_agents SET dograh_workflow_id = ?, updated_at = ? WHERE id = ?', [
-          workflow.workflowId,
-          now(),
-          id,
-        ]);
+        workflow = await syncVoiceRow(row, null);
       } catch (err) {
         workflowError = err.message;
       }
@@ -833,13 +900,7 @@ export default async function workspaceRoutes(app) {
   app.post('/voice/agents/:id/push', { preHandler: requireWrite }, async (request) => {
     const row = db_.get('SELECT * FROM voice_agents WHERE id = ?', [request.params.id]);
     if (!row) throw notFound('Voice agent not found');
-    const number = row.number_id ? db_.get('SELECT * FROM numbers WHERE id = ?', [row.number_id]) : null;
-    const workflow = await syncVoiceAgent(row, number);
-    db_.run('UPDATE voice_agents SET dograh_workflow_id = ?, updated_at = ? WHERE id = ?', [
-      workflow.workflowId,
-      now(),
-      row.id,
-    ]);
+    const workflow = await syncVoiceRow(row, numberForAgent(row));
     logEvent({
       actor: request.account.email,
       action: 'voice.agent_pushed',
@@ -848,9 +909,7 @@ export default async function workspaceRoutes(app) {
       ip: request.ip,
     });
     return {
-      agent: voiceView(
-        db_.get('SELECT a.*, n.e164 FROM voice_agents a LEFT JOIN numbers n ON n.id = a.number_id WHERE a.id = ?', [row.id])
-      ),
+      agent: voiceView(voiceAgentRow(row.id)),
       workflow,
     };
   });
@@ -861,18 +920,18 @@ export default async function workspaceRoutes(app) {
     const body = request.body || {};
     const cast = {
       name: (value) => v.str(value, { name: 'name', max: 80 }),
-      voice: (value) => v.str(value, { name: 'voice', max: 40 }),
+      voice: (value) => v.str(value, { name: 'voice', max: 120 }),
       language: (value) => v.str(value, { name: 'language', max: 16 }),
       greeting: (value) => v.str(value, { name: 'greeting', max: 400, required: false }),
       prompt: (value) => v.str(value, { name: 'prompt', max: 2000, required: false }),
-      model: (value) => v.str(value, { name: 'model', max: 40 }),
+      model: (value) => v.str(value, { name: 'model', max: 60 }),
       status: (value) => v.oneOf(value, ['draft', 'active', 'paused'], 'status'),
       recordInbound: (value) => (v.bool(value) ? 1 : 0),
       recordOutbound: (value) => (v.bool(value) ? 1 : 0),
       answerUnanswered: (value) => (v.bool(value) ? 1 : 0),
       number: (value) => linkNumber(value),
     };
-    const fresh = patchRow(
+    let fresh = patchRow(
       'voice_agents',
       row,
       body,
@@ -891,8 +950,21 @@ export default async function workspaceRoutes(app) {
       },
       { actor: request.account.email, action: 'voice.agent_updated', subject: row.name, ip: request.ip, cast }
     );
+    // Keep the workflow in step after every edit: a changed voice, script or
+    // recording policy takes effect on the next call without a second action.
+    // A Dograh outage never discards the local save; it is recorded on the row.
+    let syncError = '';
+    if (dograhConnection().configured) {
+      try {
+        await syncVoiceRow(fresh, numberForAgent(fresh));
+      } catch (err) {
+        syncError = err.message;
+      }
+      fresh = db_.get('SELECT * FROM voice_agents WHERE id = ?', [row.id]);
+    }
     return {
-      agent: voiceView(db_.get('SELECT a.*, n.e164 FROM voice_agents a LEFT JOIN numbers n ON n.id = a.number_id WHERE a.id = ?', [row.id])),
+      agent: voiceView(voiceAgentRow(row.id)),
+      syncError,
     };
   });
 
@@ -937,21 +1009,18 @@ export default async function workspaceRoutes(app) {
     if (!dograhConnection().configured) {
       throw conflict('Dograh is not connected. Add its URL and API key in Interview agents → Dograh setup.');
     }
-    const rows = db_.all(
-      "SELECT * FROM voice_agents WHERE COALESCE(dograh_workflow_id, 0) = 0 ORDER BY name"
-    );
+    const rows = db_.all('SELECT * FROM voice_agents ORDER BY name');
     const pushed = [];
     const errors = [];
     for (const row of rows) {
       try {
-        const number = row.number_id ? db_.get('SELECT * FROM numbers WHERE id = ?', [row.number_id]) : null;
-        const workflow = await syncVoiceAgent(row, number);
-        db_.run('UPDATE voice_agents SET dograh_workflow_id = ?, updated_at = ? WHERE id = ?', [
-          workflow.workflowId,
-          now(),
-          row.id,
-        ]);
-        pushed.push({ id: row.id, name: row.name, workflowId: workflow.workflowId });
+        const workflow = await syncVoiceRow(row, numberForAgent(row));
+        pushed.push({
+          id: row.id,
+          name: row.name,
+          workflowId: workflow.workflowId,
+          voiceSynced: workflow.voice?.synced !== false,
+        });
       } catch (err) {
         errors.push(`${row.name}: ${err.message}`);
       }
@@ -997,7 +1066,7 @@ export default async function workspaceRoutes(app) {
 
   /* ----------------------------------------------------------- workflows -- */
   /** The recipes both the workflow and voice screens offer instead of a blank form. */
-  app.get('/presets', async () => presets());
+  app.get('/presets', async (request) => presets(voiceChoices(request.account?.id)));
 
   app.get('/workflows', async () => {
     const items = db_.all('SELECT * FROM workflows ORDER BY name').map(workflowView);

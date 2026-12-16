@@ -542,6 +542,94 @@ async function upsertPhoneNumber(connection, configId, { address, workflowId, la
  * attempted after every write; a refusal that means "already published" is not
  * a failed sync.
  */
+/** Base URL of the platform speech bridge as Dograh reaches it. */
+export function ttsBridgeBaseUrl() {
+  const configured = String(process.env.DOGRAH_TTS_BASE_URL || '').trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  return `${String(config.publicUrl || '').replace(/\/+$/, '')}/api/tts/v1`;
+}
+
+const TTS_CONNECTION_NAME = 'Telno voices (clones and platform)';
+
+/**
+ * Make sure Dograh has a provider connection to the platform speech bridge.
+ *
+ * Dograh's local Speaches provider accepts a custom base URL, an API key and
+ * any voice string. The key sent to the bridge is the platform's Dograh API
+ * key, so no second shared secret has to be configured. The connection is
+ * reused on every sync; its base URL and key are refreshed when either changes.
+ */
+export async function ensureTelnoTtsConnection(connection = dograhConnection()) {
+  assertDograhConfigured(connection);
+  const baseUrl = ttsBridgeBaseUrl();
+  if (!baseUrl) throw new HttpError(409, 'tts_bridge_missing', 'The platform public URL is not configured');
+  const payload = await request(connection, '/model-connections/provider-connections');
+  const list = Array.isArray(payload) ? payload : Array.isArray(payload?.items) ? payload.items : [];
+  const existing =
+    list.find((item) => item.name === TTS_CONNECTION_NAME) ||
+    list.find(
+      (item) =>
+        item.provider === 'speaches' &&
+        String(item.connection_settings?.base_url || '').replace(/\/+$/, '') === baseUrl
+    );
+  if (existing) {
+    const changes = {};
+    if (String(existing.connection_settings?.base_url || '').replace(/\/+$/, '') !== baseUrl) {
+      changes.connection_settings = { base_url: baseUrl };
+    }
+    if (!(existing.configured_credentials || []).includes('api_key')) {
+      changes.credentials = { api_key: connection.apiKey };
+    }
+    if (Object.keys(changes).length) {
+      const updated = await request(
+        connection,
+        `/model-connections/provider-connections/${existing.uuid}`,
+        { method: 'PATCH', body: { ...changes, revision: existing.revision } }
+      );
+      if (!updated?.uuid) throw new HttpError(502, 'dograh_error', 'Dograh did not return the updated TTS connection');
+      return updated.uuid;
+    }
+    return existing.uuid;
+  }
+  const created = await request(connection, '/model-connections/provider-connections', {
+    method: 'POST',
+    body: {
+      name: TTS_CONNECTION_NAME,
+      provider: 'speaches',
+      credentials: { api_key: connection.apiKey },
+      connection_settings: { base_url: baseUrl },
+    },
+  });
+  if (!created?.uuid) throw new HttpError(502, 'dograh_error', 'Dograh did not return a TTS connection id');
+  return created.uuid;
+}
+
+/** The workflow model override that makes Dograh speak with this agent's voice. */
+async function voiceOverrideFor(connection, agent) {
+  const voice = String(agent.voice || 'aria').trim().slice(0, 120) || 'aria';
+  const model = String(agent.model || 'telno-voice-1').trim().slice(0, 80) || 'telno-voice-1';
+  try {
+    const ttsUuid = await ensureTelnoTtsConnection(connection);
+    return {
+      applied: true,
+      override: {
+        tts: {
+          provider_connection_uuid: ttsUuid,
+          settings: { model, voice, speed: 1.0 },
+        },
+      },
+    };
+  } catch (err) {
+    // An older Dograh without named model connections cannot speak a cloned
+    // voice, but that must not stop the workflow itself from syncing. The sync
+    // result reports the reason so the operator can upgrade or fix the setup.
+    if (/\b404\b|not found|unknown endpoint|not implemented/i.test(String(err.message || ''))) {
+      return { applied: false, override: null, note: err.message };
+    }
+    throw err;
+  }
+}
+
 export async function syncInterviewAgent(agent, number, connection = dograhConnection()) {
   assertDograhConfigured(connection);
   if (!number?.e164) {
@@ -550,6 +638,7 @@ export async function syncInterviewAgent(agent, number, connection = dograhConne
 
   const telephony = await resolveTelephonyConfig(connection);
   const definition = buildInterviewDefinition(agent);
+  const voice = await voiceOverrideFor(connection, agent);
   // Dograh records every call unless its upload is switched off for the whole
   // deployment. An agent that must not be recorded is the whole deployment's
   // problem only until the per-workflow flag below exists: this is what makes
@@ -564,6 +653,7 @@ export async function syncInterviewAgent(agent, number, connection = dograhConne
     workflow_configurations: {
       call_recording: !!agent.recordCalls && agent.declineAction !== 'unrecorded',
       max_call_duration: callSeconds,
+      ...(voice.override ? { model_configuration_override: voice.override } : {}),
     },
   };
 
@@ -623,6 +713,11 @@ export async function syncInterviewAgent(agent, number, connection = dograhConne
     address: phone.address || address,
     stasisApp: telephony.stasisApp,
     telephony: { id: telephony.id, name: telephony.name, provider: telephony.provider },
+    voice: {
+      value: String(agent.voice || 'aria'),
+      synced: voice.applied,
+      note: voice.note || '',
+    },
   };
 }
 
@@ -931,6 +1026,7 @@ export async function syncVoiceAgent(agent, number, connection = dograhConnectio
   const tools = await listTools(connection).catch(() => []);
   const definition = buildVoiceDefinition(agent, tools.map((tool) => tool.uuid));
   const recording = !!(agent.record_inbound || agent.record_outbound);
+  const voice = await voiceOverrideFor(connection, agent);
   // Dograh starts a pipeline for a run only when the run's own initial context
   // names a telephony provider, and it fills that context from this template
   // variable. Without it the channel enters Stasis, the bridge is built, and
@@ -940,7 +1036,11 @@ export async function syncVoiceAgent(agent, number, connection = dograhConnectio
     name: agent.name,
     workflow_definition: definition,
     template_context_variables: { provider: 'ari' },
-    workflow_configurations: { call_recording: recording, max_call_duration: 1200 },
+    workflow_configurations: {
+      call_recording: recording,
+      max_call_duration: 1200,
+      ...(voice.override ? { model_configuration_override: voice.override } : {}),
+    },
   };
 
   let workflowId = agent.dograh_workflow_id ? Number(agent.dograh_workflow_id) : null;
@@ -1005,5 +1105,10 @@ export async function syncVoiceAgent(agent, number, connection = dograhConnectio
     phoneNumberId,
     address,
     attachNote,
+    voice: {
+      value: String(agent.voice || 'aria'),
+      synced: voice.applied,
+      note: voice.note || '',
+    },
   };
 }

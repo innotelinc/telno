@@ -7,7 +7,7 @@ import { HttpError, badRequest, forbidden, notFound } from './errors.js';
 import { transcribe } from './ai.js';
 import { logEvent } from './audit.js';
 import { decodeWav } from './voiceprint.js';
-import { cloneProvider, convertWithSample, prepareSample } from './voice-clone.js';
+import { cloneProvider, cloneStreamReference, convertWithSample, prepareSample } from './voice-clone.js';
 import { activeCall } from './live-calls.js';
 import { closeCallStreams } from './call-streams.js';
 
@@ -279,11 +279,67 @@ export function issueCallStreamTicket({ accountId, id }) {
   pruneStreamTickets();
   const ticket = `vcs_${randomBytes(24).toString('base64url')}`;
   streamTickets.set(ticket, {
+    kind: 'consent',
     accountId,
     id: String(id),
     expires: Date.now() + STREAM_TICKET_TTL_MS,
   });
   return { ticket, expiresIn: Math.floor(STREAM_TICKET_TTL_MS / 1000) };
+}
+
+/**
+ * Everything a saved (or Echo-imported) clone needs to replace the outgoing
+ * microphone on a connected call. SCIF is deliberately allowed: the clone's
+ * reference was consented when it was created, and no caller audio is recorded
+ * or sent to the converter.
+ */
+export function savedCloneStreamContext({ accountId, id, extension }) {
+  const ext = String(extension || '').trim();
+  const line = db_.get('SELECT * FROM extensions WHERE extension = ? AND account_id = ?', [ext, accountId]);
+  if (!line) throw badRequest('Choose a line on this account to use a cloned voice');
+  if (cloneProvider() !== 'chatterbox') {
+    throw new HttpError(503, 'voice_stream_unavailable', 'Live cloned voice needs the local Chatterbox service');
+  }
+  const { clone, reference } = cloneStreamReference(accountId, id);
+  const call = activeCall(accountId, line.extension);
+  if (!call || call.state !== 'incall') {
+    throw badRequest('The call must be connected and off hold to use a cloned voice');
+  }
+  return { clone, line, call, reference };
+}
+
+/** Mint a ticket for a saved clone on one line's active call. */
+export function issueSavedCloneStreamTicket({ accountId, id, extension }) {
+  const context = savedCloneStreamContext({ accountId, id, extension });
+  pruneStreamTickets();
+  const ticket = `vcs_${randomBytes(24).toString('base64url')}`;
+  streamTickets.set(ticket, {
+    kind: 'clone',
+    accountId,
+    id: String(id),
+    extension: context.line.extension,
+    expires: Date.now() + STREAM_TICKET_TTL_MS,
+  });
+  return { ticket, expiresIn: Math.floor(STREAM_TICKET_TTL_MS / 1000) };
+}
+
+export function savedCloneStreamReference({ accountId, id, extension }) {
+  const context = savedCloneStreamContext({ accountId, id, extension });
+  return {
+    cloneId: String(context.clone.id),
+    cloneName: context.clone.name,
+    callId: context.call.callId || '',
+    reference: context.reference,
+  };
+}
+
+export function savedCloneStreamAllowed(accountId, id, extension) {
+  try {
+    savedCloneStreamContext({ accountId, id, extension });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function takeCallStreamTicket(value) {

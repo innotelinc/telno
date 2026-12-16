@@ -171,11 +171,11 @@ export const AGENT_PRESETS = [
 ];
 
 /** Everything the two screens need to offer choices instead of blank fields. */
-export const presets = () => ({
+export const presets = (voices = VOICES) => ({
   stepTypes: STEP_TYPES,
   triggers: TRIGGERS,
   workflows: WORKFLOW_RECIPES,
   agents: AGENT_PRESETS,
-  voices: VOICES,
+  voices,
   languages: LANGUAGES,
 });

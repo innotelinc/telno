@@ -13,7 +13,13 @@
 
 export const VOICE_STREAM_WORKLET_URL = '/voice-clone-worklet.js';
 
-export async function startCallerVoiceStream({ track, ticket, chunkSeconds = 1.0, onEnd = () => {} }) {
+export async function startCallerVoiceStream({
+  track,
+  ticket,
+  chunkSeconds = 1.0,
+  onEnd = () => {},
+  streamPath = '/api/voice/call-consent/stream',
+}) {
   if (!track) throw new Error('There is no microphone track to convert');
   if (!ticket) throw new Error('The live voice stream needs a ticket');
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -21,7 +27,7 @@ export async function startCallerVoiceStream({ track, ticket, chunkSeconds = 1.0
     throw new Error('This browser does not support audio worklets');
   }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = `${protocol}//${window.location.host}/api/voice/call-consent/stream?ticket=${encodeURIComponent(ticket)}`;
+  const url = `${protocol}//${window.location.host}${streamPath}?ticket=${encodeURIComponent(ticket)}`;
   const socket = new WebSocket(url);
   socket.binaryType = 'arraybuffer';
 

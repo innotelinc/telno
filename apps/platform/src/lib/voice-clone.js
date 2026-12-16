@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { db_, newId, now } from '../db/index.js';
 import { config } from '../config.js';
-import { badRequest, notFound } from './errors.js';
+import { badRequest, HttpError, notFound } from './errors.js';
 import { getSecret } from './vault.js';
 
 /**
@@ -258,6 +258,32 @@ export const clonesFor = (accountId) =>
   db_
     .all('SELECT * FROM voice_clones WHERE account_id = ? ORDER BY created_at DESC', [accountId])
     .map(view);
+
+/**
+ * The stored reference clip for a saved clone, scoped to the account that owns
+ * it. Used by the live softphone stream (including on SCIF lines): the clone
+ * already has its consent record, and the caller is not recorded or cloned.
+ */
+export function cloneStreamReference(accountId, id) {
+  const row = db_.get('SELECT * FROM voice_clones WHERE id = ? AND account_id = ?', [
+    String(id),
+    String(accountId),
+  ]);
+  if (!row) throw notFound('That cloned voice was not found');
+  if (row.provider !== 'chatterbox') {
+    throw new HttpError(503, 'voice_stream_unavailable', 'Live cloned voice needs a local Chatterbox clone');
+  }
+  if (!chatterboxUrl()) {
+    throw new HttpError(503, 'voice_stream_unavailable', 'The local Chatterbox service is not configured');
+  }
+  let reference;
+  try {
+    reference = readFileSync(samplePath(row.id));
+  } catch {
+    throw badRequest('The stored voice sample is missing; create or import the voice again');
+  }
+  return { clone: view(row), reference };
+}
 
 /** A provider failure reads like a sentence, not like a JSON body in a log. */
 async function failure(response, what) {

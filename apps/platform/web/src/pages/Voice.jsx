@@ -46,6 +46,15 @@ const recordingLabel = (agent) => {
   return 'Not recorded';
 };
 
+const SYNC_TONE = { synced: 'success', error: 'danger', missing: 'warning', not_synced: 'neutral' };
+const SYNC_LABEL = { synced: 'Synced', error: 'Sync failed', missing: 'Workflow missing', not_synced: 'Not synced' };
+const voiceName = (value, voices = []) => {
+  if (String(value || '').startsWith('clone:')) {
+    return voices.find((entry) => entry.value === value)?.label || `Cloned voice (${String(value).slice(6)})`;
+  }
+  return voices.find((entry) => entry.value === value)?.label || value || 'aria';
+};
+
 export default function Voice() {
   const toast = useToast();
   const [items, setItems] = useState([]);
@@ -228,18 +237,32 @@ export default function Voice() {
     }
   };
 
-  /** Send every persona that has no workflow yet, so the GUI lists them all. */
+  /** Push every voice agent and interview agent, so voices and scripts match Dograh. */
   const syncAll = async () => {
     setGuiBusy(true);
     try {
-      const result = await api.post('/voice/agents/sync-all', {});
+      const [voiceResult, interviewResult] = await Promise.allSettled([
+        api.post('/voice/agents/sync-all', {}),
+        api.post('/interviews/agents/sync-all', {}),
+      ]);
+      const voice = voiceResult.status === 'fulfilled' ? voiceResult.value : null;
+      const interviews = interviewResult.status === 'fulfilled' ? interviewResult.value : null;
+      const errors = [
+        ...(voice?.errors || []),
+        ...(interviews?.errors || []),
+        ...(voiceResult.status === 'rejected' ? [`Voice agents: ${voiceResult.reason?.message || 'sync failed'}`] : []),
+        ...(interviewResult.status === 'rejected' ? [`Interview agents: ${interviewResult.reason?.message || 'sync failed'}`] : []),
+      ];
+      const count = (voice?.pushed?.length || 0) + (interviews?.synced?.length || 0);
       await load();
       await loadGui();
       toast.success(
-        result.pushed.length
-          ? `${result.pushed.length} agent${result.pushed.length === 1 ? '' : 's'} sent to the GUI`
-          : 'Every agent is already in the GUI',
-        result.errors.length ? `Not sent: ${result.errors.slice(0, 2).join(' · ')}` : ''
+        count ? `Synced ${count} agent${count === 1 ? '' : 's'} to Dograh` : 'Agents checked',
+        errors.length
+          ? `Not synced: ${errors.slice(0, 2).join(' · ')}`
+          : interviews?.skipped?.length
+            ? `${interviews.skipped.length} interview agent(s) have no number yet`
+            : 'Workflows, voices and recording policies are in step.'
       );
     } catch (err) {
       toast.error('Could not sync the agents', err.message);
@@ -284,7 +307,8 @@ export default function Voice() {
       }
       setEditing(null);
       setForm(BLANK);
-      load();
+      await load();
+      await loadGui();
     } catch (err) {
       toast.error('Could not save the agent', err.message);
     } finally {
@@ -292,11 +316,7 @@ export default function Voice() {
     }
   };
 
-  // A workflow that an interview agent or a campaign built is listed on that
-  // page. What is left here is a workflow with no page yet, which is the only
-  // kind this page has to explain.
   const guiUnassigned = gui.items.filter((workflow) => !workflow.owner);
-  const guiAssigned = gui.items.length - guiUnassigned.length;
 
   const toggleRecording = (agent, key) =>
     api
@@ -314,14 +334,14 @@ export default function Voice() {
     <>
       <PageHeader
         title="Voice agents"
-        subtitle="Personas that answer or place calls — the script and recording policy here, the workflow that runs them in the Voice Agent GUI"
+        subtitle="Voice agents, interview agents and Dograh workflows in one place — edit a persona, pick a cloned or platform voice, and keep every workflow in sync"
         actions={
           <div className="row wrap" style={{ gap: 8 }}>
             <Button variant="ghost" icon="external" onClick={() => window.open(VOICE_GUI, '_blank', 'noopener')}>
               Voice Agent GUI
             </Button>
             <Button variant="ghost" icon="refresh" loading={guiBusy} onClick={syncAll}>
-              Sync agents
+              Sync all
             </Button>
             <Button variant="ghost" icon="sparkle" onClick={() => setGenOpen(true)}>Generate</Button>
             <Button variant="primary" icon="plus" onClick={() => openEditor(null)}>New agent</Button>
@@ -332,133 +352,112 @@ export default function Voice() {
       <VoiceSection active="/voice" />
 
       <div className="grid stats">
-        <Stat label="Active" value={summary?.active ?? '—'} foot={`${summary?.total ?? 0} total`} />
+        <Stat label="Voice agents" value={`${summary?.active ?? '—'} / ${summary?.total ?? '—'}`} foot="Active / total" />
+        <Stat
+          label="Synced to Dograh"
+          value={`${summary?.synced ?? '—'} / ${summary?.total ?? '—'}`}
+          foot={`${summary?.interviews?.synced ?? 0} of ${summary?.interviews?.total ?? 0} interview agents`}
+        />
         <Stat label="Calls handled" value={summary?.callsHandled ?? '—'} foot="Lifetime" />
-        <Stat label="Avg handling" value={summary?.avgHandlingSec ? `${summary.avgHandlingSec}s` : '—'} foot="Answered calls" />
-        <Stat label="Recording" value={items.filter((a) => a.recordInbound || a.recordOutbound).length} foot="Agents keeping audio" />
+        <Stat
+          label="Cloned voices"
+          value={summary?.clonedVoices ?? '—'}
+          foot="Echo imports and clones"
+        />
       </div>
 
-      <p className="tiny dim" style={{ margin: 0 }}>
-        One product, two screens: a persona is described here and runs as a workflow in the{' '}
-        <a href={VOICE_GUI} target="_blank" rel="noreferrer">Voice Agent GUI</a> — the builder, call runs and model
-        keys are there, the number, script and recording policy are here.
-      </p>
-
-      {tools.items.length ? (
-        <Card
-          title="Tools a live agent can call"
-          subtitle={`${tools.items.length} in the Voice Agent GUI · attached to every agent sent from this page`}
-          actions={
-            <Button size="sm" variant="ghost" icon="external" onClick={() => window.open(`${VOICE_GUI.replace('/workflow', '/tools')}`, '_blank', 'noopener')}>
-              Open tools
-            </Button>
-          }
-        >
-          <div className="row wrap" style={{ gap: 8 }}>
-            {tools.items.map((tool) => (
-              <Badge key={tool.uuid} tone="neutral">
-                {tool.name}
-              </Badge>
-            ))}
-          </div>
-          <p className="tiny dim" style={{ margin: '8px 0 0' }}>
-            A caller can leave a message, book a callback, ask for an email or be handed to a person — the same
-            actions the phone assistant uses, run by the workflow rather than by this console.
-          </p>
-        </Card>
-      ) : null}
-
-      {gui.error ? (
-        <Card
-          title="In the Voice Agent GUI"
-          subtitle="The workflows that actually run the conversation"
-          actions={
-            <Button size="sm" variant="ghost" icon="refresh" loading={guiBusy} onClick={loadGui}>
-              Try again
-            </Button>
-          }
-        >
-          <p className="tiny dim" style={{ margin: 0 }}>
-            Could not read them: {gui.error}
-          </p>
-        </Card>
-      ) : gui.items.length ? (
-        <Card
-          title="Workflows with no page yet"
-          subtitle={
-            guiAssigned
-              ? `${guiUnassigned.length} of ${gui.items.length} · ${guiAssigned} run an interview agent or a campaign, and are on that page`
-              : `${guiUnassigned.length} workflow${guiUnassigned.length === 1 ? '' : 's'} · same account, same sign-on`
-          }
-          actions={
+      <Card
+        title="Dograh workflows and sync"
+        subtitle={`${gui.items.length} workflow${gui.items.length === 1 ? '' : 's'} · ${summary?.synced ?? 0} of ${summary?.total ?? 0} voice agents synced · ${summary?.interviews?.synced ?? 0} of ${summary?.interviews?.total ?? 0} interview agents synced`}
+        actions={
+          <div className="row wrap" style={{ gap: 6 }}>
+            {tools.items.length ? (
+              <Button size="sm" variant="ghost" icon="external" onClick={() => window.open(`${VOICE_GUI.replace('/workflow', '/tools')}`, '_blank', 'noopener')}>
+                Tools ({tools.items.length})
+              </Button>
+            ) : null}
             <Button size="sm" variant="ghost" icon="refresh" loading={guiBusy} onClick={loadGui}>
               Refresh
             </Button>
-          }
-        >
-          {guiUnassigned.length ? (
-            <div className="grid two">
-              {guiUnassigned.map((workflow) => (
-                <div key={workflow.id} className="panel" style={{ padding: 14 }}>
-                  <div className="row wrap" style={{ gap: 8, justifyContent: 'space-between' }}>
-                    <a
-                      href={`${VOICE_GUI}/${workflow.id}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ fontWeight: 600 }}
-                    >
+            <Button size="sm" variant="primary" icon="refresh" loading={guiBusy} onClick={syncAll}>
+              Sync all
+            </Button>
+          </div>
+        }
+      >
+        <div className="row wrap" style={{ gap: 8, marginBottom: 10 }}>
+          <Badge tone={gui.configured === false ? 'neutral' : gui.error ? 'danger' : 'success'}>
+            {gui.configured === false ? 'Dograh not connected' : gui.error ? 'Dograh read failed' : 'Dograh connected'}
+          </Badge>
+          {summary?.errors ? <Badge tone="danger">{summary.errors} voice sync error(s)</Badge> : null}
+          {summary?.interviews?.errors ? <Badge tone="danger">{summary.interviews.errors} interview sync error(s)</Badge> : null}
+          {summary?.missing ? <Badge tone="warning">{summary.missing} voice agent(s) not synced</Badge> : null}
+          {guiUnassigned.length ? <Badge tone="warning">{guiUnassigned.length} unowned workflow(s)</Badge> : null}
+        </div>
+        {gui.error ? (
+          <p className="tiny" style={{ color: 'var(--danger)', margin: '0 0 8px' }}>
+            Could not read Dograh workflows: {gui.error}
+          </p>
+        ) : null}
+        {gui.configured === false ? (
+          <p className="tiny dim" style={{ margin: 0 }}>
+            Dograh is not connected yet. Add its URL and API key in <a href="/interviews/agents">Interview agents</a> → Dograh setup.
+          </p>
+        ) : gui.items.length ? (
+          <div className="stack" style={{ gap: 8 }}>
+            {gui.items.map((workflow) => {
+              const owner = workflow.owner;
+              const ownerLabel =
+                owner?.kind === 'voice'
+                  ? 'Voice agent'
+                  : owner?.kind === 'interview'
+                    ? 'Interview agent'
+                    : owner?.kind === 'campaign'
+                      ? 'Campaign'
+                      : 'No owner';
+              return (
+                <div
+                  key={workflow.id}
+                  className="panel row wrap"
+                  style={{ padding: '10px 12px', gap: 8, justifyContent: 'space-between', alignItems: 'center' }}
+                >
+                  <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+                    <a href={`${VOICE_GUI}/${workflow.id}`} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>
                       {workflow.name || `Workflow ${workflow.id}`}
                     </a>
-                    <Badge tone={workflow.status === 'active' ? 'success' : 'neutral'}>{workflow.status}</Badge>
-                  </div>
-                  <div className="row wrap" style={{ gap: 6, marginTop: 8 }}>
-                    <Badge tone="neutral">Built in the GUI</Badge>
+                    <Badge tone={workflow.status === 'active' ? 'success' : 'neutral'}>{workflow.status || 'draft'}</Badge>
+                    <Badge tone={owner ? 'info' : 'warning'}>
+                      {owner ? `${ownerLabel}: ${owner.name}` : ownerLabel}
+                    </Badge>
                     {workflow.runs ? <Badge tone="neutral">{workflow.runs.toLocaleString()} runs</Badge> : null}
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      icon="trash"
-                      loading={guiBusy}
-                      onClick={() => retireWorkflow(workflow)}
-                      aria-label={`Delete ${workflow.name || `workflow ${workflow.id}`}`}
-                    >
+                  </div>
+                  {!owner ? (
+                    <Button size="sm" variant="danger" icon="trash" loading={guiBusy} onClick={() => retireWorkflow(workflow)}>
                       Delete
                     </Button>
-                  </div>
-                  <p className="tiny dim" style={{ margin: '8px 0 0' }}>
-                    {workflow.createdAt ? `Created ${relativeTime(workflow.createdAt)}` : 'No creation date'}
-                    {' · '}
-                    <a href={`${VOICE_GUI}/${workflow.id}`} target="_blank" rel="noreferrer">
-                      Open in the builder
-                    </a>
-                  </p>
+                  ) : null}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="tiny dim" style={{ margin: 0 }}>
-              Every workflow in the GUI belongs to an interview agent or a campaign, so it is listed on that page:
-              {' '}
-              <a href="/interviews/agents">Interview agents</a> or <a href="/marketing">Marketing</a>.
-            </p>
-          )}
-        </Card>
-      ) : gui.configured === false ? null : (
-        <Card
-          title="In the Voice Agent GUI"
-          subtitle="No workflows yet"
-          actions={
-            <Button size="sm" variant="ghost" icon="external" onClick={() => window.open(VOICE_GUI, '_blank', 'noopener')}>
-              Open the GUI
-            </Button>
-          }
-        >
+              );
+            })}
+            {!guiUnassigned.length ? (
+              <p className="tiny dim" style={{ margin: 0 }}>
+                Every workflow belongs to a voice agent, interview agent or campaign — there are no loose workflows.
+              </p>
+            ) : null}
+          </div>
+        ) : (
           <p className="tiny dim" style={{ margin: 0 }}>
-            Syncing an interview agent creates one, and the GUI's builder can draw one by hand. It appears here once it
-            exists.
+            No workflows yet. Create an agent or press Sync all to publish one.
           </p>
-        </Card>
-      )}
+        )}
+        <div className="row wrap" style={{ gap: 10, marginTop: 12 }}>
+          <a href="/interviews/agents">Interview agents</a>
+          <span className="tiny dim">·</span>
+          <a href="/extensions">Voices and voicemail greetings</a>
+          <span className="tiny dim">·</span>
+          <a href={VOICE_GUI} target="_blank" rel="noreferrer">Open the Voice Agent GUI</a>
+        </div>
+      </Card>
 
       {loading ? (
         <Card><Loading rows={4} /></Card>
@@ -468,8 +467,13 @@ export default function Voice() {
             <Card
               key={agent.id}
               title={agent.name}
-              subtitle={`${agent.voice} · ${agent.language} · ${agent.model}`}
-              actions={<Badge tone={STATUS_TONE[agent.status]} dot={agent.status === 'active' ? 'live' : undefined}>{STATUS_LABEL[agent.status]}</Badge>}
+              subtitle={`${voiceName(agent.voice, catalog.voices)} · ${agent.language} · ${agent.model}`}
+              actions={
+                <div className="row wrap" style={{ gap: 6 }}>
+                  <Badge tone={SYNC_TONE[agent.dograhStatus] || 'neutral'}>{SYNC_LABEL[agent.dograhStatus] || 'Not synced'}</Badge>
+                  <Badge tone={STATUS_TONE[agent.status]} dot={agent.status === 'active' ? 'live' : undefined}>{STATUS_LABEL[agent.status]}</Badge>
+                </div>
+              }
             >
               <div className="stack">
                 <p className="tiny muted">{agent.greeting || <span className="dim">No greeting yet.</span>}</p>
@@ -486,10 +490,10 @@ export default function Voice() {
                 <div className="tiny dim">
                   {agent.dograhWorkflowId ? (
                     agent.workflowMissing ? (
-                      <Badge tone="warning">Workflow removed in the GUI — press Send to GUI</Badge>
+                      <Badge tone="warning">Workflow removed in Dograh — press Re-sync to GUI</Badge>
                     ) : (
                       <>
-                        Workflow{' '}
+                        Dograh workflow{' '}
                         <a
                           href={`${VOICE_GUI}/${agent.dograhWorkflowId}`}
                           target="_blank"
@@ -497,12 +501,16 @@ export default function Voice() {
                         >
                           {agent.workflowName || agent.dograhWorkflowId}
                         </a>
+                        {agent.syncedAt ? ` · synced ${relativeTime(agent.syncedAt)}` : ''}
                       </>
                     )
                   ) : (
-                    'Not in the GUI yet'
+                    'Not in Dograh yet'
                   )}
                 </div>
+                {agent.dograhStatus === 'error' && agent.dograhError ? (
+                  <p className="tiny" style={{ color: 'var(--danger)', margin: 0 }}>{agent.dograhError}</p>
+                ) : null}
                 <div className="row wrap" style={{ gap: 10 }}>
                   {agent.number ? (
                     <Badge tone={agent.answering ? 'success' : agent.answerUnanswered ? 'info' : 'neutral'}>
@@ -650,15 +658,34 @@ export default function Voice() {
               </Select>
             </div>
             <div className="grid two">
-              <Select label="Voice" value={form.voice} onChange={(e) => setForm({ ...form, voice: e.target.value })}>
+              <Select
+                label="Voice"
+                value={form.voice}
+                onChange={(e) => setForm({ ...form, voice: e.target.value })}
+                hint="Platform voices or a cloned / Echo-imported voice on this account."
+              >
                 {(catalog.voices?.length ? catalog.voices : [
                   { value: 'aria', label: 'aria' },
                   { value: 'marcus', label: 'marcus' },
                   { value: 'sofia', label: 'sofia' },
                   { value: 'nora', label: 'nora' },
-                ]).map((voice) => (
-                  <option key={voice.value} value={voice.value}>{voice.label}</option>
-                ))}
+                ])
+                  .filter((voice) => !voice.cloned)
+                  .map((voice) => (
+                    <option key={voice.value} value={voice.value}>{voice.label}</option>
+                  ))}
+                {(catalog.voices || []).some((voice) => voice.cloned) ? (
+                  <optgroup label="Cloned and Echo-imported voices">
+                    {(catalog.voices || [])
+                      .filter((voice) => voice.cloned)
+                      .map((voice) => (
+                        <option key={voice.value} value={voice.value}>{voice.label}</option>
+                      ))}
+                  </optgroup>
+                ) : null}
+                {form.voice && !(catalog.voices || []).some((voice) => voice.value === form.voice) ? (
+                  <option value={form.voice}>{voiceName(form.voice, catalog.voices)}</option>
+                ) : null}
               </Select>
               <Select label="Language" value={form.language} onChange={(e) => setForm({ ...form, language: e.target.value })}>
                 {(catalog.languages?.length ? catalog.languages : [{ value: 'en-US', label: 'English (United States)' }]).map((language) => (

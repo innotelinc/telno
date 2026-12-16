@@ -31,6 +31,7 @@ import { deleteSecret, putSecret } from '../lib/vault.js';
 import { formatNumber } from '../lib/e164.js';
 import { applyAfterChange } from '../telephony/index.js';
 import { interviewDraft } from '../lib/generators.js';
+import { voiceChoices } from '../lib/voice-choices.js';
 import { isCallHistoryAdmin } from '../lib/call-history.js';
 import {
   recordingOverrideFor,
@@ -213,7 +214,7 @@ const readAgent = (body, { partial = false } = {}) => {
     out.greeting = v.str(body.greeting, { name: 'greeting', max: 500, required: false });
   }
   if (!partial || has('voice')) {
-    out.voice = v.str(body.voice, { name: 'voice', max: 40, required: false, fallback: 'aria' });
+    out.voice = v.str(body.voice, { name: 'voice', max: 120, required: false, fallback: 'aria' });
   }
   if (!partial || has('language')) {
     out.language = v.str(body.language, { name: 'language', max: 16, required: false, fallback: 'en-US' });
@@ -356,6 +357,7 @@ export default async function interviewAgentRoutes(app) {
       items: withState,
       numbers,
       workflows,
+      voices: voiceChoices(request.account?.id),
       // The state list lives on the server with the law it encodes; the page
       // renders it instead of keeping a second, drifting copy.
       recording: {
@@ -694,6 +696,80 @@ export default async function interviewAgentRoutes(app) {
     });
     reply.status(201);
     return { agent: view(rowById(id)), created: true };
+  });
+
+  /** Re-sync every interview agent that has a number attached. */
+  app.post('/interviews/agents/sync-all', { preHandler: requireWrite }, async (request) => {
+    if (!dograhSettingsView().configured) {
+      throw conflict('Dograh is not connected. Add its URL and API key in Interview agents → Dograh setup.');
+    }
+    const rows = db_.all('SELECT * FROM interview_agents ORDER BY name');
+    const synced = [];
+    const skipped = [];
+    const errors = [];
+    for (const row of rows) {
+      const number = row.number_id ? db_.get('SELECT * FROM numbers WHERE id = ?', [row.number_id]) : null;
+      if (!number) {
+        skipped.push({ id: row.id, name: row.name, reason: 'No phone number attached' });
+        continue;
+      }
+      const agent = withRecordingOverride({
+        ...row,
+        focusAreas: parseFocus(row.focus_areas),
+        durationMin: row.duration_min,
+        recordCalls: !!row.record_calls,
+        consentState: row.consent_state || '',
+        disclaimer: row.disclaimer || '',
+        declineAction: row.decline_action || 'end',
+        dograhWorkflowId: row.dograh_workflow_id,
+      });
+      try {
+        const result = await syncInterviewAgent(agent, number);
+        const override = recordingOverrideFor(agent);
+        db_.run(
+          `UPDATE interview_agents
+              SET dograh_workflow_id = ?, dograh_phone_number_id = ?, dograh_stasis_app = ?,
+                  dograh_address = ?, dograh_status = 'synced', dograh_error = '', synced_at = ?,
+                  override_applied = ?, override_scope = ?, override_actor = ?, override_at = ?,
+                  updated_at = ?
+            WHERE id = ?`,
+          [
+            result.workflowId,
+            result.phoneNumberId || null,
+            result.stasisApp || '',
+            result.address || '',
+            now(),
+            override.applied ? 1 : 0,
+            override.scope,
+            override.actor,
+            override.at,
+            now(),
+            row.id,
+          ]
+        );
+        synced.push({
+          id: row.id,
+          name: row.name,
+          workflowId: result.workflowId,
+          voiceSynced: result.voice?.synced !== false,
+        });
+      } catch (err) {
+        db_.run(
+          "UPDATE interview_agents SET dograh_status = 'error', dograh_error = ?, updated_at = ? WHERE id = ?",
+          [String(err.message || 'sync failed').slice(0, 600), now(), row.id]
+        );
+        errors.push(`${row.name}: ${err.message}`);
+      }
+    }
+    logEvent({
+      actor: request.account?.email || request.apiKey?.label || 'api',
+      action: 'interviews.agents_synced',
+      subject: `${synced.length} agent(s)`,
+      detail: errors.length ? errors.slice(0, 3).join(' · ') : '',
+      ip: request.ip,
+    });
+    const applied = await applyAfterChange(request).catch(() => null);
+    return { ok: true, synced, skipped, errors, applied: applied || null };
   });
 
   /** Create or update the workflow in Dograh and attach the DID. */

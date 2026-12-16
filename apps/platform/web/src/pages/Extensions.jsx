@@ -626,9 +626,10 @@ function CreateExtension({ onClose, onSaved, availableNumbers = [], availableAcc
  * here names numbers and never an internal identifier, because the same screen
  * serves every tenant on the platform.
  */
-function NumberGreetings({ line }) {
+function NumberGreetings({ line, clones = [], lineVoice = '' }) {
   const [numbers, setNumbers] = useState(null);
   const [drafts, setDrafts] = useState({});
+  const [voices, setVoices] = useState({});
   const [busy, setBusy] = useState('');
 
   useEffect(() => {
@@ -652,13 +653,16 @@ function NumberGreetings({ line }) {
     setBusy(number.numberId);
     try {
       const draft = drafts[number.numberId];
+      const voice = voices[number.numberId] === undefined ? number.voice || '' : voices[number.numberId];
       const result = await api.put(`/extensions/${line.id}/numbers/${number.numberId}/greeting`, {
         unavailable: draft === undefined ? number.unavailable : draft,
+        voice,
       });
       setNumbers((current) =>
         current.map((entry) => (entry.numberId === number.numberId ? result.number : entry)),
       );
       setDrafts((current) => ({ ...current, [number.numberId]: undefined }));
+      setVoices((current) => ({ ...current, [number.numberId]: undefined }));
       toast.success(
         result.number.own ? 'Greeting saved' : 'Back to the line’s greeting',
         result.number.own
@@ -702,6 +706,22 @@ function NumberGreetings({ line }) {
                   : 'Leave this empty and the number greets callers the way the line does.'
               }
             />
+            <Select
+              label="Voice for this number"
+              value={voices[number.numberId] === undefined ? number.voice || '' : voices[number.numberId]}
+              onChange={(event) => setVoices({ ...voices, [number.numberId]: event.target.value })}
+            >
+              <option value="">{lineVoice ? 'Same as the line\u2019s voice' : 'Platform voice'}</option>
+              {clones.map((clone) => (
+                <option key={clone.id} value={clone.voice}>
+                  {clone.name} (cloned)
+                </option>
+              ))}
+              {(voices[number.numberId] ?? number.voice) &&
+              !clones.some((clone) => clone.voice === (voices[number.numberId] ?? number.voice)) ? (
+                <option value={voices[number.numberId] ?? number.voice}>Cloned voice (no longer on this account)</option>
+              ) : null}
+            </Select>
             <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
               <Button
                 size="sm"
@@ -1157,7 +1177,7 @@ function EditExtension({ row, onClose, onSaved }) {
       </p>
       {form.voicemail ? (
         <div className="stack" style={{ gap: 10, marginTop: 4 }}>
-          <NumberGreetings line={row} />
+          <NumberGreetings line={row} clones={clones.items} lineVoice={voice} />
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
             <span className="tiny dim">Voicemail greeting</span>
             <div className="row" style={{ gap: 6 }}>

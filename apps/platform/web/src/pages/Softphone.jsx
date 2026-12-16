@@ -268,6 +268,29 @@ export default function Softphone() {
   // outgoing microphone track, and the UI state for it.
   const [callerLive, setCallerLive] = useState({ phase: 'off', error: '' });
   const callerLiveRef = useRef(null);
+  // Saved / Echo-imported clones available as the outgoing voice on this line,
+  // including on SCIF lines (the clone's own consent is stored with the row).
+  const [clones, setClones] = useState({ configured: false, items: [], error: '' });
+  const [cloneVoiceId, setCloneVoiceId] = useState('');
+  const [savedLive, setSavedLive] = useState({ phase: 'off', error: '', cloneId: '' });
+  const savedLiveRef = useRef(null);
+  useEffect(() => {
+    let live = true;
+    api
+      .get('/voice-clones')
+      .then((data) => {
+        if (!live) return;
+        const items = (data.items || []).filter((item) => item.provider === 'chatterbox');
+        setClones({ configured: !!data.configured, items, error: '' });
+        setCloneVoiceId((current) => (current && items.some((item) => item.id === current) ? current : items[0]?.id || ''));
+      })
+      .catch((err) => {
+        if (live) setClones({ configured: false, items: [], error: err.message });
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
   const [elapsed, setElapsed] = useState(0);
   // Call progress and audio routing. A dial that says only "dialing" until it
   // connects leaves the operator unable to tell ringing from a dead line, so the
@@ -541,9 +564,30 @@ export default function Softphone() {
     setCallerLive({ phase: 'off', error: '' });
   }, []);
 
+  const stopSavedLive = useCallback((restore = true) => {
+    const live = savedLiveRef.current;
+    savedLiveRef.current = null;
+    if (!live) {
+      setSavedLive({ phase: 'off', error: '', cloneId: '' });
+      return;
+    }
+    try {
+      if (restore && live.sender) live.sender.replaceTrack(live.original).catch(() => {});
+    } catch {
+      /* the peer connection is already closed */
+    }
+    try {
+      live.stream?.stop?.();
+    } catch {
+      /* the stream is already stopped */
+    }
+    setSavedLive({ phase: 'off', error: '', cloneId: '' });
+  }, []);
+
   const stopMedia = useCallback(() => {
     releaseWarmMicrophone();
     stopCallerLive(false);
+    stopSavedLive(false);
     // A call that ended is not on hold. Without this the next call would start
     // with the far end muted and the hold button already pressed.
     heldRef.current = false;
@@ -572,7 +616,7 @@ export default function Softphone() {
     cameraTrackRef.current = null;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-  }, [releaseWarmMicrophone, stopCallerLive]);
+  }, [releaseWarmMicrophone, stopCallerLive, stopSavedLive]);
 
   // The caller's voice must not wait for the dialog to be confirmed: the ACK can
   // land seconds after media is already flowing, and a play() the browser refuses
@@ -817,6 +861,7 @@ export default function Softphone() {
       return;
     }
     if (callerLiveRef.current) return;
+    if (savedLiveRef.current) stopSavedLive(true);
     const pc = pcRef.current;
     const sender =
       maskRef.current?.sender || pc?.getSenders().find((entry) => entry.track?.kind === 'audio');
@@ -869,6 +914,71 @@ export default function Softphone() {
       }
       setCallerLive({ phase: 'off', error: err.message });
       toast.error('Live caller voice did not start', err.message);
+    }
+  };
+
+  const startSavedLive = async () => {
+    const selected = clones.items.find((item) => item.id === cloneVoiceId);
+    if (!selected) {
+      toast.error('Choose a cloned voice', 'Import a voice from Echo or create a clone in a line\u2019s greeting settings first.');
+      return;
+    }
+    if (call?.state !== 'incall' || held) {
+      toast.error('Not available now', 'Resume the call before using a cloned voice.');
+      return;
+    }
+    if (savedLiveRef.current) return;
+    if (callerLiveRef.current) stopCallerLive(true);
+    const pc = pcRef.current;
+    const sender = pc?.getSenders().find((entry) => entry.track?.kind === 'audio');
+    if (!pc || !sender || !sender.track) {
+      toast.error('No microphone track', 'Start the call with a microphone before using a cloned voice.');
+      return;
+    }
+    const original = sender.track;
+    setSavedLive({ phase: 'connecting', error: '', cloneId: selected.id });
+    let stream = null;
+    try {
+      const ticketData = await api.post(`/voice/clones/${encodeURIComponent(selected.id)}/stream-ticket`, {
+        extension,
+      });
+      stream = await startCallerVoiceStream({
+        track: original,
+        ticket: ticketData.ticket,
+        chunkSeconds: 1.0,
+        streamPath: '/api/voice/clones/stream',
+        onEnd: (message) => {
+          if (!stream || savedLiveRef.current?.stream !== stream) return;
+          stopSavedLive(true);
+          setSavedLive({ phase: 'off', error: message, cloneId: '' });
+          toast.error('Cloned voice stopped', message);
+        },
+      });
+      await stream.firstAudio;
+      if (
+        savedLiveRef.current ||
+        pcRef.current !== pc ||
+        callRef.current?.state !== 'incall' ||
+        !clones.items.some((item) => item.id === selected.id)
+      ) {
+        stream.stop();
+        throw new Error('The call or voice changed before the cloned voice stream could start');
+      }
+      await sender.replaceTrack(stream.track);
+      savedLiveRef.current = { sender, original, stream, cloneId: selected.id };
+      setSavedLive({ phase: 'on', error: '', cloneId: selected.id });
+      toast.success(
+        'Cloned voice is live',
+        `${selected.name} now speaks on your microphone. Press Stop to return to your own voice.`
+      );
+    } catch (err) {
+      try {
+        stream?.stop();
+      } catch {
+        /* already stopped */
+      }
+      setSavedLive({ phase: 'off', error: err.message, cloneId: '' });
+      toast.error('Cloned voice did not start', err.message);
     }
   };
 
@@ -926,6 +1036,8 @@ export default function Softphone() {
     maskRef.current = null;
     callerLiveRef.current?.stream?.stop?.();
     callerLiveRef.current = null;
+    savedLiveRef.current?.stream?.stop?.();
+    savedLiveRef.current = null;
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     wsRef.current?.close();
   }, []);
@@ -1522,6 +1634,7 @@ export default function Softphone() {
     if (!session || call?.state !== 'incall') return;
     const next = !heldRef.current;
     if (next && callerLiveRef.current) stopCallerLive(true);
+    if (next && savedLiveRef.current) stopSavedLive(true);
     const pc = pcRef.current;
     const setLocal = (on) => {
       pc?.getSenders()
@@ -2394,6 +2507,71 @@ export default function Softphone() {
                   </span>
                 </div>
               ) : null}
+              <div className="panel" style={{ padding: 12 }}>
+                <div className="stack" style={{ gap: 8 }}>
+                  <div>
+                    <strong>Cloned voice on the microphone</strong>
+                    <p className="tiny dim" style={{ margin: '4px 0 0' }}>
+                      Saved and Echo-imported voices, including on SCIF lines. The caller is not recorded; the voice
+                      speaks from its own stored consent reference.
+                    </p>
+                  </div>
+                  {clones.error ? (
+                    <p className="tiny" style={{ color: 'var(--danger)', margin: 0 }}>
+                      Could not read cloned voices: {clones.error}
+                    </p>
+                  ) : null}
+                  {clones.items.length ? (
+                    <>
+                      <Select
+                        label="Cloned voice"
+                        value={cloneVoiceId}
+                        onChange={(event) => setCloneVoiceId(event.target.value)}
+                        disabled={savedLive.phase === 'connecting' || savedLive.phase === 'on'}
+                      >
+                        {clones.items.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name}
+                            {item.source === 'echo' ? ' (imported from Echo)' : ' (cloned)'}
+                          </option>
+                        ))}
+                      </Select>
+                      <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+                        <Button
+                          size="sm"
+                          variant={savedLive.phase === 'on' ? 'danger' : 'primary'}
+                          icon="wave"
+                          loading={savedLive.phase === 'connecting'}
+                          disabled={call?.state !== 'incall' || held}
+                          onClick={() => (savedLiveRef.current ? stopSavedLive(true) : startSavedLive())}
+                        >
+                          {savedLive.phase === 'connecting'
+                            ? 'Starting\u2026'
+                            : savedLive.phase === 'on'
+                              ? 'Stop cloned voice'
+                              : 'Speak in cloned voice'}
+                        </Button>
+                        {savedLive.phase === 'on' ? (
+                          <Badge tone="success" dot="live">
+                            live on mic
+                          </Badge>
+                        ) : null}
+                        {scif.enabled ? <Badge tone="info">SCIF allowed</Badge> : null}
+                        {savedLive.phase === 'off' && savedLive.error ? (
+                          <span className="tiny" style={{ color: 'var(--danger)' }}>
+                            {savedLive.error}
+                          </span>
+                        ) : null}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="tiny dim" style={{ margin: 0 }}>
+                      No streaming clones on this account yet. Import a voice from Echo or clone one under{' '}
+                      <a href="/extensions">Extensions</a> → voicemail greeting → Clone a voice.
+                    </p>
+                  )}
+                </div>
+              </div>
               <p className="tiny dim" style={{ margin: 0 }}>
                 {scif.enabled
                   ? 'Media must be DTLS-SRTP or the call is ended. This line is never recorded, caller ID follows the setting above, and the voice mask runs on the microphone in this browser before anything is sent.'

@@ -28,6 +28,7 @@ import ataRoutes from './ata.js';
 import routingRoutes from './routing.js';
 import agentRoutes, { agentAdminRoutes } from './agent.js';
 import aiNumbersRoutes from './ai-numbers.js';
+import ttsBridgeRoutes from './tts-bridge.js';
 
 /** Everything under /api. */
 export async function registerRoutes(app) {
@@ -48,6 +49,10 @@ export async function registerRoutes(app) {
   await app.register(softphoneRoutes);
   // Voiceprints: enrollment, checks and the gate a softphone session spends.
   await app.register(voiceRoutes);
+  // OpenAI-compatible speech bridge for Dograh's voice runtime. It has its own
+  // bearer-key check (the platform's Dograh API key), so it does not expect a
+  // console session.
+  await app.register(ttsBridgeRoutes);
   // Devices authenticate themselves, so this sits outside the session surface.
   await app.register(heartbeatRoutes);
   await app.register(systemRoutes);

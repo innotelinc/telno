@@ -237,6 +237,28 @@ export default function InterviewAgents() {
     }
   };
 
+  const syncAllAgents = async () => {
+    setBusy('sync-all');
+    try {
+      const result = await api.post('/interviews/agents/sync-all', {});
+      await load();
+      toast.success(
+        result.synced?.length
+          ? `Synced ${result.synced.length} interview agent${result.synced.length === 1 ? '' : 's'} to Dograh`
+          : 'Interview agents checked',
+        result.errors?.length
+          ? `Not synced: ${result.errors.slice(0, 2).join(' · ')}`
+          : result.skipped?.length
+            ? `${result.skipped.length} agent(s) have no number yet`
+            : 'Voices and workflows are in step.'
+      );
+    } catch (err) {
+      toast.error('Could not sync the interview agents', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
   const test = async (agent) => {
     setBusy(`test:${agent.id}`);
     try {
@@ -408,6 +430,9 @@ export default function InterviewAgents() {
         subtitle="A described interview, a real number, and a Dograh agent that answers it"
         actions={
           <div className="row wrap" style={{ gap: 8 }}>
+            <Button variant="ghost" icon="refresh" loading={busy === 'sync-all'} onClick={syncAllAgents}>
+              Sync all
+            </Button>
             <Button variant="ghost" icon="mic" loading={busy === 'demo'} onClick={createDemo}>
               Create demo agent
             </Button>
@@ -555,6 +580,9 @@ export default function InterviewAgents() {
                     <strong className="tiny">{agent.endpoint || 'No number attached'}</strong>
                   </div>
                   <Badge tone={DOGRAH_TONE[agent.dograh.status]}>{DOGRAH_LABEL[agent.dograh.status]}</Badge>
+                </div>
+                <div className="tiny dim">
+                  Voice: {(data?.voices || []).find((voice) => voice.value === agent.voice)?.label || agent.voice || 'aria'}
                 </div>
                 <div className="row wrap" style={{ gap: 6 }}>
                   <Badge tone={agent.recording?.active ? 'warning' : 'neutral'}>
@@ -856,7 +884,40 @@ export default function InterviewAgents() {
               />
             ) : null}
             <div className="grid two">
-              <Input label="Voice" value={form.voice} onChange={(event) => setForm({ ...form, voice: event.target.value })} />
+              <Select
+                label="Voice"
+                value={form.voice}
+                onChange={(event) => setForm({ ...form, voice: event.target.value })}
+                hint="Platform voices or a cloned / Echo-imported voice on this account."
+              >
+                {(data?.voices?.length
+                  ? data.voices
+                  : [
+                      { value: 'aria', label: 'Aria — warm, neutral' },
+                      { value: 'marcus', label: 'Marcus — low, steady' },
+                      { value: 'sofia', label: 'Sofia — bright, quick' },
+                      { value: 'nora', label: 'Nora — calm, clear' },
+                    ]
+                )
+                  .filter((voice) => !voice.cloned)
+                  .map((voice) => (
+                    <option key={voice.value} value={voice.value}>{voice.label}</option>
+                  ))}
+                {(data?.voices || []).some((voice) => voice.cloned) ? (
+                  <optgroup label="Cloned and Echo-imported voices">
+                    {(data.voices || [])
+                      .filter((voice) => voice.cloned)
+                      .map((voice) => (
+                        <option key={voice.value} value={voice.value}>{voice.label}</option>
+                      ))}
+                  </optgroup>
+                ) : null}
+                {form.voice && !(data?.voices || []).some((voice) => voice.value === form.voice) ? (
+                  <option value={form.voice}>
+                    {(data?.voices || []).find((voice) => voice.value === form.voice)?.label || form.voice}
+                  </option>
+                ) : null}
+              </Select>
               <Select label="Status" value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}>
                 <option value="draft">Draft</option>
                 <option value="paused">Paused</option>

@@ -294,6 +294,11 @@ function migrate(db) {
     // The workflow a persona became in the Voice Agent GUI. Stored so a re-push
     // updates that workflow instead of creating a second one with the same name.
     ['voice_agents', 'dograh_workflow_id', 'INTEGER'],
+    // The last sync outcome, so the Voice page can say whether the workflow is
+    // in step with this row instead of guessing from an id alone.
+    ['voice_agents', 'dograh_status', "TEXT NOT NULL DEFAULT ''"],
+    ['voice_agents', 'dograh_error', "TEXT NOT NULL DEFAULT ''"],
+    ['voice_agents', 'synced_at', 'TEXT'],
     // A vanity deposit is answered once: applied to the number when it is found,
     // credited back when it is not. The timestamp is what stops a second answer
     // — a decline after a fulfil, or a double click — crediting the account
