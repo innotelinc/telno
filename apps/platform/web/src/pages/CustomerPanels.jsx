@@ -758,8 +758,8 @@ export function AgentsTab() {
         {toolsCard}
         <Card title="Voice agents" subtitle="Agents answering your numbers">
           <Empty icon="wave" title="No agent on your numbers yet">
-            An agent can answer your line, greet callers and take a message. Ask support to attach one to your number and
-            it appears here, ready to manage.
+            An agent can answer your line, greet callers and take a message. Open Templates to buy a pre-built agent
+            such as a receptionist, or ask support to attach one to your number.
           </Empty>
         </Card>
       </div>
@@ -1413,6 +1413,201 @@ export function RoutingTab() {
  * sell it, from the same catalogue the public subscribe page reads, so the
  * price a customer is shown here is the price they are charged.
  */
+/**
+ * Pre-built voice agent templates in My Telno.
+ *
+ * Each template is a monthly add-on. A customer who does not own it buys it
+ * here through Stripe checkout on their existing account; once the checkout
+ * clears, the card turns into "Create agent", which makes an ordinary draft
+ * voice agent on this account from the template.
+ */
+export function TemplatesTab({ templates = [], numbers = [], payments, onUsed }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState('');
+  const [useFor, setUseFor] = useState(null);
+  const [useForm, setUseForm] = useState({ name: '', numberId: '' });
+  const currency = (cents, code = 'USD') => money(cents, code);
+
+  const buy = async (template) => {
+    setBusy(template.id);
+    try {
+      const result = await api.post(`/me/templates/${template.id}/purchase`, {
+        origin: window.location.origin,
+      });
+      if (result.alreadyOwned) {
+        toast.success('This template is already on your account');
+        onUsed?.();
+        return;
+      }
+      if (result.checkoutUrl) {
+        window.location.assign(result.checkoutUrl);
+        return;
+      }
+      toast.error('Checkout did not open', 'Try again, or contact support.');
+    } catch (err) {
+      toast.error('Could not start checkout', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const openUse = (template) => {
+    setUseFor(template);
+    setUseForm({ name: template.name, numberId: '' });
+  };
+
+  const useTemplate = async () => {
+    if (!useFor) return;
+    setBusy(useFor.id);
+    try {
+      const result = await api.post(`/me/templates/${useFor.id}/use`, {
+        name: useForm.name.trim() || useFor.name,
+        numberId: useForm.numberId || undefined,
+      });
+      toast.success(
+        'Agent created from the template',
+        result.workflow
+          ? `${result.agent.name} is a draft and is in the Voice Agent GUI as workflow ${result.workflow.workflowId}.`
+          : `${result.agent.name} is a draft in Voice agents.${result.workflowError ? ` Not sent to the GUI: ${result.workflowError}` : ''}`
+      );
+      setUseFor(null);
+      onUsed?.();
+    } catch (err) {
+      toast.error('Could not create the agent', err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const paymentOff = payments && !payments.configured;
+
+  return (
+    <div className="stack" style={{ gap: 14 }}>
+      <Card
+        title="Voice agent templates"
+        subtitle="Pre-built agents you can add to your plan for one monthly price"
+      >
+        {!templates.length ? (
+          <Empty icon="sparkle" title="No templates on sale right now">
+            Pre-built voice agents such as a receptionist appear here when they are available.
+          </Empty>
+        ) : (
+          <div className="stack" style={{ gap: 10 }}>
+            {templates.map((template) => (
+              <div
+                key={template.id}
+                className="stack"
+                style={{
+                  gap: 8,
+                  padding: '12px 14px',
+                  border: '1px solid var(--border)',
+                  borderRadius: 10,
+                }}
+              >
+                <div className="row wrap" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div className="row wrap" style={{ gap: 8, alignItems: 'center' }}>
+                    <strong>{template.name}</strong>
+                    <Badge tone="neutral">{String(template.category || 'template').replace(/-/g, ' ')}</Badge>
+                    {template.featured ? <Badge tone="accent">Featured</Badge> : null}
+                    {template.owned ? <Badge tone="success">On your account</Badge> : <Badge tone="warning">Add-on</Badge>}
+                  </div>
+                  <span className="mono">
+                    {currency(template.priceCents, template.currency)}/{template.interval}
+                  </span>
+                </div>
+                <span className="tiny dim">{template.tagline}</span>
+                {template.description ? <span className="tiny dim">{template.description}</span> : null}
+                <div className="stack" style={{ gap: 2 }}>
+                  <span className="tiny dim">When it answers</span>
+                  <span className="tiny">“{template.greeting}”</span>
+                </div>
+                <div className="row wrap" style={{ gap: 10, alignItems: 'center' }}>
+                  {template.owned ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon="sparkle"
+                      disabled={busy === template.id}
+                      onClick={() => openUse(template)}
+                    >
+                      Create agent
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={busy === template.id}
+                      disabled={paymentOff}
+                      onClick={() => buy(template)}
+                    >
+                      Buy {currency(template.priceCents, template.currency)}/{template.interval}
+                    </Button>
+                  )}
+                  <span className="tiny dim">
+                    {template.owned
+                      ? 'Included in your add-ons. Create one agent from this template whenever you need it.'
+                      : paymentOff
+                        ? 'Card payment is not switched on yet. Ask support to add this template to your account.'
+                        : 'Billed monthly with your subscription through Stripe. Cancel any time.'}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {useFor ? (
+        <Modal
+          title={`Create an agent from ${useFor.name}`}
+          subtitle="It starts as a draft, and you can edit it under Voice agents"
+          onClose={() => setUseFor(null)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setUseFor(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                loading={busy === useFor.id}
+                disabled={!useForm.name.trim()}
+                onClick={useTemplate}
+              >
+                Create agent
+              </Button>
+            </>
+          }
+        >
+          <div className="stack" style={{ gap: 12 }}>
+            <Input
+              label="Agent name"
+              value={useForm.name}
+              maxLength={70}
+              onChange={(event) => setUseForm({ ...useForm, name: event.target.value })}
+            />
+            <Select
+              label="Attach to a number (optional)"
+              value={useForm.numberId}
+              onChange={(event) => setUseForm({ ...useForm, numberId: event.target.value })}
+            >
+              <option value="">No number yet — keep it as a draft</option>
+              {numbers.map((number) => (
+                <option key={number.id} value={number.id}>
+                  {number.display || number.e164}
+                </option>
+              ))}
+            </Select>
+            <p className="tiny dim" style={{ margin: 0 }}>
+              The agent starts as a draft and will not answer calls until you turn it on. Its greeting, script and voice
+              come from the {useFor.name} template.
+            </p>
+          </div>
+        </Modal>
+      ) : null}
+    </div>
+  );
+}
+
 export function VoiceAgentsAddon({ plans = [], subscribeUrl = '/subscribe' }) {
   const money = (cents, currency = 'USD') =>
     new Intl.NumberFormat('en-US', { style: 'currency', currency }).format((cents || 0) / 100);

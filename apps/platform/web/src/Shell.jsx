@@ -31,6 +31,7 @@ const GROUPS = [
     label: 'Voice & automation',
     items: [
       { path: '/voice', label: 'Voice agents', icon: 'wave' },
+      { path: '/templates', label: 'Templates', icon: 'sparkle' },
       { path: '/interviews/agents', label: 'Interview agents', icon: 'mic' },
       { path: '/interviews', label: 'Interviews', icon: 'check' },
       { path: '/ai-numbers', label: 'AI Numbers', icon: 'numbers' },

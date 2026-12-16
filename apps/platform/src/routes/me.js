@@ -1,7 +1,14 @@
 import { extname } from 'node:path';
 import { db_, newId, now } from '../db/index.js';
 import { formatNumber, normalizeNumber } from '../lib/e164.js';
-import { addonOffersFor, entitlementFor, planView, subscriptionForAccount, subscriptionView } from '../lib/subscriptions.js';
+import {
+  addonOffersFor,
+  entitlementFor,
+  planView,
+  startSubscription,
+  subscriptionForAccount,
+  subscriptionView,
+} from '../lib/subscriptions.js';
 import { payUrlForInvoice, stripeConfigured } from '../lib/payments.js';
 import { publicBrand } from '../lib/brand.js';
 import { addItem, invoiceForMonth, itemsFor, recalcInvoice } from '../lib/invoicing.js';
@@ -18,7 +25,8 @@ import * as voipms from '../lib/carriers/voipms.js';
 import { monthPeriod, nextPeriod, parseBillingDate, recordRentalCharge } from '../lib/rentals.js';
 import { syncNumberToListing } from '../lib/profile.js';
 import { syncMailboxNumbers } from '../lib/mail-accounts.js';
-import { dograhConnection, listTools } from '../lib/dograh.js';
+import { dograhConnection, listTools, syncVoiceAgent } from '../lib/dograh.js';
+import { templateCatalogFor, templateOwned, templatePlanSlug } from '../lib/voice-templates.js';
 import {
   agentAnswersNumber,
   agentByDigits,
@@ -243,6 +251,9 @@ export default async function meRoutes(app) {
       // Only the add-ons this plan does not already include: an offer for
       // capability the customer already pays for is not an offer.
       addonPlans: addonOffersFor(entitlement.features || []),
+      // Pre-built voice agent templates: each is sold as its own add-on, and
+      // owned says whether this account may turn it into an agent now.
+      templates: templateCatalogFor(account, entitlement),
       subscribeUrl: config.subscribeUrl || '/subscribe',
       lines,
       // The customer's own mailbox: one address for every number they hold,
@@ -583,17 +594,155 @@ export default async function meRoutes(app) {
     return streamMedia(reply, row.recording);
   });
 
-  /** The voice agents answering this account's numbers. */
+  /** The pre-built templates this account can buy or already owns. */
+  app.get('/me/templates', async (request) => {
+    const entitlement = request.entitlement || entitlementFor(request.account);
+    return { items: templateCatalogFor(request.account, entitlement) };
+  });
+
+  /**
+   * Buy one template from My Telno as a monthly add-on.
+   *
+   * The checkout starts against the signed-in account — no second login, no
+   * public signup form. The webhook still grants the feature; this route only
+   * opens the page.
+   */
+  app.post('/me/templates/:id/purchase', async (request) => {
+    const account = request.account;
+    const row = db_.get('SELECT * FROM voice_templates WHERE id = ? OR slug = ?', [
+      request.params.id,
+      request.params.id,
+    ]);
+    if (!row || !row.active) throw notFound('That voice agent template is not on sale');
+    const plan = db_.get('SELECT * FROM plans WHERE slug = ?', [templatePlanSlug(row.slug)]);
+    if (!plan || !plan.active) throw notFound('That voice agent template is not on sale');
+    const entitlement = request.entitlement || entitlementFor(account);
+    if (templateOwned(account, entitlement, row)) {
+      return { owned: true, alreadyOwned: true, checkoutUrl: '' };
+    }
+    const live = db_.get(
+      "SELECT id FROM subscriptions WHERE account_id = ? AND plan_id = ? AND status IN ('active', 'trialing')",
+      [account.id, plan.id]
+    );
+    if (live) return { owned: true, alreadyOwned: true, checkoutUrl: '' };
+    if (!stripeConfigured() || !config.payments.enabled) {
+      throw badRequest(
+        'Card payment is not switched on for this deployment yet. Ask the operator to add the Stripe key in Settings, then try again.'
+      );
+    }
+    const origin = String(request.body?.origin || request.headers.origin || config.subscribeUrl || config.publicUrl).replace(
+      /\/+$/,
+      ''
+    );
+    const started = await startSubscription({ account, plan, origin });
+    if (!started.ok) throw badRequest(`Stripe would not open a checkout page: ${started.error}`);
+    logEvent({
+      actor: account.email,
+      action: 'me.template_checkout_started',
+      subject: row.name,
+      detail: `${plan.name} · ${plan.price_cents}c/${plan.interval}`,
+      ip: request.ip,
+    });
+    return { checkoutUrl: started.url, subscriptionId: started.subscriptionId, owned: false };
+  });
+
+  /**
+   * Turn a purchased template into an ordinary draft voice agent on this
+   * account, and push it to Dograh when Dograh is connected.
+   */
+  app.post('/me/templates/:id/use', async (request, reply) => {
+    const account = request.account;
+    const row = db_.get('SELECT * FROM voice_templates WHERE id = ? OR slug = ?', [
+      request.params.id,
+      request.params.id,
+    ]);
+    if (!row || !row.active) throw notFound('That voice agent template is not on sale');
+    const entitlement = request.entitlement || entitlementFor(account);
+    if (!templateOwned(account, entitlement, row)) {
+      throw forbidden('Buy this template first. It is an add-on to your plan.');
+    }
+    const scope = ownedScope(account.id);
+    const body = request.body || {};
+    let numberId = null;
+    if (body.numberId) {
+      numberId = String(body.numberId);
+      if (!scope.numberIds.includes(numberId)) throw badRequest('Choose one of your own numbers');
+    }
+    const baseName = String(body.name || row.name).trim().slice(0, 70) || row.name;
+    let name = baseName;
+    for (let n = 2; db_.get('SELECT id FROM voice_agents WHERE name = ?', [name]); n += 1) {
+      name = `${baseName.slice(0, 72)} ${n}`;
+    }
+    const id = newId('vag_');
+    db_.run(
+      `INSERT INTO voice_agents
+         (id, name, voice, language, model, greeting, prompt, number_id, account_id, template_id, status,
+          record_inbound, record_outbound, answer_unanswered)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)`,
+      [
+        id,
+        name,
+        row.voice || 'aria',
+        row.language || 'en-US',
+        row.model || 'telno-voice-1',
+        row.greeting || '',
+        row.prompt || '',
+        numberId,
+        account.id,
+        row.id,
+        row.record_inbound ? 1 : 0,
+        row.record_outbound ? 1 : 0,
+        row.answer_unanswered ? 1 : 0,
+      ]
+    );
+    let workflow = null;
+    let workflowError = '';
+    if (dograhConnection().configured) {
+      try {
+        const created = db_.get('SELECT * FROM voice_agents WHERE id = ?', [id]);
+        const number = numberId ? db_.get('SELECT * FROM numbers WHERE id = ?', [numberId]) : null;
+        workflow = await syncVoiceAgent(created, number);
+        db_.run(
+          "UPDATE voice_agents SET dograh_workflow_id = ?, dograh_status = 'synced', dograh_error = '', synced_at = ?, updated_at = ? WHERE id = ?",
+          [workflow.workflowId, now(), now(), id]
+        );
+      } catch (err) {
+        workflowError = err.message;
+        db_.run(
+          "UPDATE voice_agents SET dograh_status = 'error', dograh_error = ?, updated_at = ? WHERE id = ?",
+          [String(err.message || 'sync failed').slice(0, 600), now(), id]
+        );
+      }
+    }
+    logEvent({
+      actor: account.email,
+      action: 'me.template_agent_created',
+      subject: name,
+      detail: `template ${row.slug}${numberId ? ` on number ${numberId}` : ''}`,
+      ip: request.ip,
+    });
+    reply.status(201);
+    return {
+      agent: agentView(db_.get('SELECT * FROM voice_agents WHERE id = ?', [id]), scope),
+      workflow,
+      workflowError,
+      templates: templateCatalogFor(account, entitlement),
+    };
+  });
+
+  /** The voice agents answering this account's numbers or bought via template. */
   app.get('/me/agents', async (request) => {
     if (!voiceAgentsEntitled(request.account)) {
       throw forbidden('Voice agents are an add-on. Add it to your plan to manage an agent.');
     }
     const scope = ownedScope(request.account.id);
-    if (!scope.numberIds.length) return { items: [] };
-    const rows = db_.all(
-      `SELECT * FROM voice_agents WHERE ${inList('number_id', scope.numberIds)} ORDER BY name`,
-      scope.numberIds
-    );
+    const clauses = ['account_id = ?'];
+    const params = [request.account.id];
+    if (scope.numberIds.length) {
+      clauses.push(inList('number_id', scope.numberIds));
+      params.push(...scope.numberIds);
+    }
+    const rows = db_.all(`SELECT * FROM voice_agents WHERE ${clauses.join(' OR ')} ORDER BY name`, params);
     return { items: rows.map((row) => agentView(row, scope)) };
   });
 
@@ -608,7 +757,9 @@ export default async function meRoutes(app) {
     }
     const scope = ownedScope(request.account.id);
     const row = db_.get('SELECT * FROM voice_agents WHERE id = ?', [request.params.id]);
-    if (!row || !scope.numberIds.includes(row.number_id)) throw notFound('That agent is not on your account');
+    const ownsRow =
+      row && (row.account_id === request.account.id || (row.number_id && scope.numberIds.includes(row.number_id)));
+    if (!ownsRow) throw notFound('That agent is not on your account');
     const body = request.body || {};
     const patch = {};
     if (body.greeting !== undefined) patch.greeting = v.str(body.greeting, { name: 'greeting', max: 600, required: false });
@@ -1413,6 +1564,8 @@ const agentView = (row, scope) => {
     name: row.name,
     greeting: row.greeting || '',
     status: row.status,
+    templateId: row.template_id || null,
+    fromTemplate: !!row.template_id,
     number: number ? formatNumber(number.e164) : '',
     // Whether this agent is what answers its number, or only what records it.
     // The portal says so rather than promising a pickup the line makes.

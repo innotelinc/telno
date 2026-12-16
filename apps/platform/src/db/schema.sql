@@ -499,6 +499,11 @@ CREATE TABLE IF NOT EXISTS voice_agents (
   greeting         TEXT NOT NULL DEFAULT '',
   prompt           TEXT NOT NULL DEFAULT '',
   number_id        TEXT REFERENCES numbers (id) ON DELETE SET NULL,
+  -- The account that owns this persona, when it was created from a purchased
+  -- template in My Telno rather than attached to a number by an operator.
+  account_id       TEXT REFERENCES accounts (id) ON DELETE SET NULL,
+  -- The template it was created from, for provenance and the portal's card.
+  template_id      TEXT,
   status           TEXT NOT NULL DEFAULT 'draft'
                    CHECK (status IN ('draft', 'active', 'paused')),
   -- Recording is per direction: a compliance desk may need both legs kept,
@@ -974,6 +979,36 @@ CREATE TABLE IF NOT EXISTS plan_features (
   mode        TEXT NOT NULL DEFAULT 'included' CHECK (mode IN ('included', 'addon', 'trial')),
   PRIMARY KEY (plan_id, feature_key)
 );
+
+-- Pre-built voice agent templates sold as add-ons. A template owns one add-on
+-- plan (slug template-<slug>) and one feature (voice-template-<slug>), so the
+-- purchase runs through the same checkout and entitlement path as every other
+-- add-on. The template row holds the content; the plan row holds the price.
+CREATE TABLE IF NOT EXISTS voice_templates (
+  id                 TEXT PRIMARY KEY,
+  slug               TEXT NOT NULL UNIQUE,
+  name               TEXT NOT NULL,
+  category           TEXT NOT NULL DEFAULT 'other',
+  tagline            TEXT NOT NULL DEFAULT '',
+  description        TEXT NOT NULL DEFAULT '',
+  voice              TEXT NOT NULL DEFAULT 'aria',
+  language           TEXT NOT NULL DEFAULT 'en-US',
+  model              TEXT NOT NULL DEFAULT 'telno-voice-1',
+  greeting           TEXT NOT NULL DEFAULT '',
+  prompt             TEXT NOT NULL DEFAULT '',
+  record_inbound     INTEGER NOT NULL DEFAULT 0,
+  record_outbound    INTEGER NOT NULL DEFAULT 0,
+  answer_unanswered  INTEGER NOT NULL DEFAULT 0,
+  price_cents        INTEGER NOT NULL DEFAULT 0 CHECK (price_cents >= 0),
+  currency           TEXT NOT NULL DEFAULT 'USD',
+  interval           TEXT NOT NULL DEFAULT 'month' CHECK (interval IN ('month', 'year')),
+  active             INTEGER NOT NULL DEFAULT 1,
+  featured           INTEGER NOT NULL DEFAULT 0,
+  sort_order         INTEGER NOT NULL DEFAULT 100,
+  created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  updated_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_voice_templates_active ON voice_templates (active, sort_order);
 
 CREATE TABLE IF NOT EXISTS subscriptions (
   id                     TEXT PRIMARY KEY,

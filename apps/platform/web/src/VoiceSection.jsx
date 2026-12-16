@@ -12,6 +12,7 @@ import { navigate } from './router.jsx';
  */
 const TABS = [
   { value: '/voice', label: 'Voice agents', icon: 'wave' },
+  { value: '/templates', label: 'Templates', icon: 'sparkle' },
   { value: '/interviews/agents', label: 'Interview agents', icon: 'mic' },
   { value: '/interviews', label: 'Interviews', icon: 'check' },
   { value: '/marketing', label: 'Marketing', icon: 'megaphone' },

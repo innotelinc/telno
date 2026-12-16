@@ -309,6 +309,10 @@ function migrate(db) {
     // tell two issued keys apart. The key itself is shown once, when issued.
     ['voice_agents', 'agent_key_hash', 'TEXT'],
     ['voice_agents', 'agent_key_hint', "TEXT NOT NULL DEFAULT ''"],
+    // A persona created from a purchased template belongs to the customer
+    // account, so My Telno can list it even before a number is attached.
+    ['voice_agents', 'account_id', 'TEXT'],
+    ['voice_agents', 'template_id', 'TEXT'],
     // The AI Numbers plan includes a monthly text allowance. It lives on the
     // plan so the bundle can change without a deploy, and so every surface that
     // reads a plan reads the allowance from the same row as its price.

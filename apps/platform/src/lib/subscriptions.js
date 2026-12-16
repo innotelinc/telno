@@ -9,6 +9,7 @@ import { sendWelcome } from './onboarding.js';
 import { ensureCustomerIdentity, authentikReady } from './authentik.js';
 import { sendEmail } from './channels.js';
 import { customerLoginEmail } from './mail.js';
+import { seedVoiceTemplates } from './voice-templates.js';
 
 /**
  * Plans, features and subscriptions.
@@ -301,6 +302,9 @@ export function seedCommerce() {
   // once. A row an operator has deliberately set to another figure (or cleared)
   // is left alone, which is why this only fills the unset value.
   db_.run("UPDATE plans SET included_messages = 1000 WHERE slug = 'ai-numbers' AND included_messages = 0");
+  // Pre-built voice agent templates and their add-on plans: inserted only when
+  // missing, so an operator's price edit is never overwritten by a restart.
+  seedVoiceTemplates();
   ensureAddonCatalog();
 }
 

@@ -13,6 +13,7 @@ import {
   FaxTab,
   MessagesTab,
   RoutingTab,
+  TemplatesTab,
   TrunksTab,
   VoiceAgentsAddon,
   VoicemailTab,
@@ -69,7 +70,10 @@ const ACCOUNT_TABS = [
   { id: 'details', label: 'Details', icon: 'building' },
 ];
 
-const ADDON_TABS = [{ id: 'agents', label: 'Voice agents', icon: 'wave' }];
+const ADDON_TABS = [
+  { id: 'agents', label: 'Voice agents', icon: 'wave' },
+  { id: 'templates', label: 'Templates', icon: 'sparkle' },
+];
 
 const LISTING_KINDS = [
   { value: 'business', label: 'A business' },
@@ -791,6 +795,19 @@ export default function Customer() {
               subscribeUrl={data?.subscribeUrl || '/subscribe'}
             />
           )
+        ) : null}
+
+        {tab === 'templates' ? (
+          <TemplatesTab
+            templates={data?.templates || []}
+            numbers={data?.numbers || []}
+            payments={data?.payments}
+            subscribeUrl={data?.subscribeUrl || '/subscribe'}
+            onUsed={() => {
+              setTab('agents');
+              load();
+            }}
+          />
         ) : null}
 
         {tab === 'invoices' ? (

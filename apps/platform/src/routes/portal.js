@@ -31,6 +31,13 @@ import {
 } from '../lib/subscriptions.js';
 import { publicBrand } from '../lib/brand.js';
 import { onboardingState } from '../lib/onboarding.js';
+import {
+  listAdminTemplates,
+  retireVoiceTemplate,
+  saveVoiceTemplate,
+  seedVoiceTemplates,
+  templatePlanSlug,
+} from '../lib/voice-templates.js';
 import * as v from '../lib/validate.js';
 
 /**
@@ -345,6 +352,119 @@ export default async function portalRoutes(app) {
       ip: request.ip,
     });
     return { ok: true, features: listFeatures(), plans: listPlans() };
+  });
+
+  /* ----------------------------------------------------------- templates -- */
+
+  const templateBody = (body) => ({
+    slug: body.slug
+      ? String(body.slug).trim().toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 48)
+      : undefined,
+    name: body.name === undefined ? undefined : v.str(body.name, { name: 'name', min: 2, max: 80 }),
+    category:
+      body.category === undefined ? undefined : v.str(body.category, { name: 'category', max: 40, required: false }),
+    tagline:
+      body.tagline === undefined ? undefined : v.str(body.tagline, { name: 'tagline', max: 200, required: false }),
+    description:
+      body.description === undefined
+        ? undefined
+        : v.str(body.description, { name: 'description', max: 1000, required: false }),
+    voice: body.voice === undefined ? undefined : v.str(body.voice, { name: 'voice', max: 120, required: false }),
+    language:
+      body.language === undefined ? undefined : v.str(body.language, { name: 'language', max: 16, required: false }),
+    model: body.model === undefined ? undefined : v.str(body.model, { name: 'model', max: 60, required: false }),
+    greeting:
+      body.greeting === undefined ? undefined : v.str(body.greeting, { name: 'greeting', max: 600, required: false }),
+    prompt:
+      body.prompt === undefined ? undefined : v.str(body.prompt, { name: 'prompt', max: 4000, required: false }),
+    recordInbound: body.recordInbound === undefined ? undefined : body.recordInbound ? 1 : 0,
+    recordOutbound: body.recordOutbound === undefined ? undefined : body.recordOutbound ? 1 : 0,
+    answerUnanswered: body.answerUnanswered === undefined ? undefined : body.answerUnanswered ? 1 : 0,
+    priceCents:
+      body.priceCents === undefined
+        ? undefined
+        : v.integer(body.priceCents, { name: 'priceCents', min: 0, max: 100_000_000 }),
+    currency: body.currency === undefined ? undefined : String(body.currency).toUpperCase().slice(0, 3),
+    interval: body.interval === undefined ? undefined : v.oneOf(body.interval, ['month', 'year'], 'interval'),
+    active: body.active === undefined ? undefined : body.active ? 1 : 0,
+    featured: body.featured === undefined ? undefined : body.featured ? 1 : 0,
+    sortOrder: body.sortOrder === undefined ? undefined : v.integer(body.sortOrder, { name: 'sortOrder', min: 0, max: 10_000 }),
+  });
+
+  /** Pre-built voice agent templates and the add-on plans they are sold as. */
+  app.get('/templates', { preHandler: requireAdmin }, async () => ({ items: listAdminTemplates() }));
+
+  app.post('/templates', { preHandler: requireAdmin }, async (request, reply) => {
+    const body = templateBody(request.body || {});
+    if (!body.name) throw badRequest('A template needs a name');
+    const slug =
+      body.slug || String(body.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+    if (!slug) throw badRequest('A template needs a slug');
+    if (db_.get('SELECT id FROM voice_templates WHERE slug = ?', [slug])) {
+      throw conflict(`A template with the slug "${slug}" already exists`);
+    }
+    if (db_.get('SELECT id FROM plans WHERE slug = ?', [templatePlanSlug(slug)])) {
+      throw conflict(`A plan with the slug "${templatePlanSlug(slug)}" already exists`);
+    }
+    const template = saveVoiceTemplate({ ...body, slug });
+    const plan = planById(templatePlanSlug(slug));
+    const sync = plan ? await syncPlanToMagnate(plan) : { ok: false, error: 'plan_missing' };
+    logEvent({
+      actor: request.account.email,
+      action: 'commerce.template_created',
+      subject: template.name,
+      detail: `${template.planSlug} · ${template.priceCents}c/${template.interval}${sync.ok ? ' · magnate synced' : ''}`,
+      ip: request.ip,
+    });
+    reply.status(201);
+    return { template: { ...template, magnate: sync }, items: listAdminTemplates() };
+  });
+
+  app.patch('/templates/:id', { preHandler: requireAdmin }, async (request) => {
+    const row = db_.get('SELECT * FROM voice_templates WHERE id = ? OR slug = ?', [
+      request.params.id,
+      request.params.id,
+    ]);
+    if (!row) throw notFound('Template not found');
+    const body = templateBody(request.body || {});
+    if (body.slug && body.slug !== row.slug) {
+      throw badRequest('The template slug cannot change after it is created');
+    }
+    const template = saveVoiceTemplate(body, { id: row.id });
+    const plan = planById(templatePlanSlug(template.slug));
+    const sync = plan ? await syncPlanToMagnate(plan) : { ok: false, error: 'plan_missing' };
+    logEvent({
+      actor: request.account.email,
+      action: 'commerce.template_updated',
+      subject: template.name,
+      detail: `${template.planSlug} · ${template.priceCents}c/${template.interval}${sync.ok ? ' · magnate synced' : ''}`,
+      ip: request.ip,
+    });
+    return { template: { ...template, magnate: sync }, items: listAdminTemplates() };
+  });
+
+  /** Retiring stops new sales; customers who already bought keep the add-on. */
+  app.delete('/templates/:id', { preHandler: requireAdmin }, async (request) => {
+    const before = db_.get('SELECT * FROM voice_templates WHERE id = ? OR slug = ?', [
+      request.params.id,
+      request.params.id,
+    ]);
+    if (!before) throw notFound('Template not found');
+    const template = retireVoiceTemplate(before.id);
+    logEvent({
+      actor: request.account.email,
+      action: 'commerce.template_retired',
+      subject: before.name,
+      detail: `${template.subscribers} live subscription(s) keep it`,
+      ip: request.ip,
+    });
+    return { ok: true, template, items: listAdminTemplates() };
+  });
+
+  /** Re-seed the starter templates. Idempotent: only adds what is missing. */
+  app.post('/templates/seed', { preHandler: requireOwner }, async () => {
+    seedVoiceTemplates();
+    return { items: listAdminTemplates() };
   });
 
   /* --------------------------------------------------------- subscriptions -- */
