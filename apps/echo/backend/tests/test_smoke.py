@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -27,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import audio  # noqa: E402
+from app import audio, db  # noqa: E402
 from app.chunking import split_text, strip_event_tags  # noqa: E402
 from app.main import app  # noqa: E402
 from app.worker import engine_manager  # noqa: E402
@@ -108,6 +109,121 @@ class AudioTests(unittest.TestCase):
         block = np.ones(1000, dtype=np.float32) * 0.2
         stitched = audio.stitch_chunks([(block, False), (block, True)], 24000)
         self.assertEqual(len(stitched), 2000 + int(0.18 * 24000))
+
+
+class DatabaseMigrationTests(unittest.TestCase):
+    @staticmethod
+    def _voice_record(voice_id: str, name: str) -> dict:
+        return {
+            "id": voice_id,
+            "name": name,
+            "description": "Saved before the rename",
+            "language": "en",
+            "consent_type": "self",
+            "consent_note": "My own voice",
+            "consent_at": "2026-12-16T00:00:00Z",
+            "created_at": "2026-12-16T00:00:00Z",
+            "duration_s": 9.0,
+            "original_duration_s": 9.0,
+            "sample_rate": 24000,
+            "quality_score": 80,
+            "quality_label": "Good",
+            "metrics": {},
+            "waveform": [],
+            "reference_file": f"voices/{voice_id}/reference.wav",
+            "size_bytes": 432044,
+        }
+
+    @staticmethod
+    def _insert_voice_sql(conn: sqlite3.Connection, record: dict) -> None:
+        conn.execute(
+            """
+            INSERT INTO voices (
+                id, name, description, language, consent_type, consent_note,
+                consent_at, created_at, duration_s, original_duration_s,
+                sample_rate, quality_score, quality_label, metrics_json,
+                waveform_json, reference_file, size_bytes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                record["id"],
+                record["name"],
+                record["description"],
+                record["language"],
+                record["consent_type"],
+                record["consent_note"],
+                record["consent_at"],
+                record["created_at"],
+                record["duration_s"],
+                record["original_duration_s"],
+                record["sample_rate"],
+                record["quality_score"],
+                record["quality_label"],
+                "{}",
+                "[]",
+                record["reference_file"],
+                record["size_bytes"],
+            ),
+        )
+
+    def test_migrates_legacy_echoform_db_including_wal_records(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            legacy = Path(tmp) / "echoform.db"
+            target = Path(tmp) / "echo.db"
+            first = self._voice_record("a" * 32, "Legacy Voice")
+            second = self._voice_record("b" * 32, "Legacy WAL Voice")
+            with mock.patch.object(db, "DB_PATH", legacy):
+                db.init_db()
+                db.insert_voice(first)
+            writer = sqlite3.connect(legacy)
+            try:
+                writer.execute("PRAGMA journal_mode = WAL")
+                writer.execute("PRAGMA wal_autocheckpoint = 0")
+                self._insert_voice_sql(writer, second)
+                writer.commit()
+                self.assertGreater(Path(str(legacy) + "-wal").stat().st_size, 0)
+                with mock.patch.object(db, "DB_PATH", target):
+                    db.init_db()
+                    voices = db.list_voices()
+                    self.assertEqual({voice["name"] for voice in voices}, {"Legacy Voice", "Legacy WAL Voice"})
+                    raw = db.get_voice_raw(second["id"])
+                    self.assertEqual(raw["reference_file"], second["reference_file"])
+                    self.assertTrue(target.is_file())
+                    self.assertTrue(legacy.is_file(), "the old database stays as a backup")
+            finally:
+                writer.close()
+
+    def test_migrates_over_an_empty_new_database(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            legacy = Path(tmp) / "echoform.db"
+            target = Path(tmp) / "echo.db"
+            with mock.patch.object(db, "DB_PATH", target):
+                db.init_db()
+                self.assertEqual(db.list_voices(), [])
+            first = self._voice_record("c" * 32, "Legacy Empty Target Voice")
+            with mock.patch.object(db, "DB_PATH", legacy):
+                db.init_db()
+                db.insert_voice(first)
+            with mock.patch.object(db, "DB_PATH", target):
+                db.init_db()
+                self.assertEqual([voice["name"] for voice in db.list_voices()], ["Legacy Empty Target Voice"])
+
+    def test_existing_new_database_is_not_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            legacy = Path(tmp) / "echoform.db"
+            target = Path(tmp) / "echo.db"
+            old = self._voice_record("d" * 32, "Old Voice")
+            new = self._voice_record("e" * 32, "New Voice")
+            with mock.patch.object(db, "DB_PATH", target):
+                db.init_db()
+                db.insert_voice(new)
+            with mock.patch.object(db, "DB_PATH", legacy):
+                db.init_db()
+                db.insert_voice(old)
+            with mock.patch.object(db, "DB_PATH", target):
+                self.assertFalse(db.migrate_legacy_database())
+                db.init_db()
+                self.assertEqual([voice["name"] for voice in db.list_voices()], ["New Voice"])
 
 
 class ApiFlowTests(unittest.TestCase):

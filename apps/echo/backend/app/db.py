@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from .config import DB_PATH
@@ -12,9 +14,81 @@ from .config import DB_PATH
 ACTIVE_STATUSES = ("queued", "running")
 TERMINAL_STATUSES = ("done", "failed", "cancelled")
 
+logger = logging.getLogger("echo.db")
+LEGACY_DB_NAME = "echoform.db"
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _database_is_empty(path: Path) -> bool:
+    """True only for a readable database with no voices and no generations."""
+    try:
+        conn = sqlite3.connect(path, timeout=15)
+    except sqlite3.Error:
+        return False
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        for table in ("voices", "generations"):
+            if table in tables:
+                count = conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                if count:
+                    return False
+        return True
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
+def migrate_legacy_database() -> bool:
+    """Copy data/echoform.db to data/echo.db once, before the renamed app uses it.
+
+    The old database is kept as a backup. An existing echo.db with data is never
+    overwritten; an empty echo.db from an earlier start is replaced because it
+    has nothing to lose.
+    """
+    legacy_path = DB_PATH.with_name(LEGACY_DB_NAME)
+    if not legacy_path.is_file():
+        return False
+    if DB_PATH.exists() and not _database_is_empty(DB_PATH):
+        return False
+
+    staging_path = DB_PATH.with_name(f"{DB_PATH.name}.migrating")
+    staging_path.unlink(missing_ok=True)
+    source = None
+    target = None
+    existed = DB_PATH.exists()
+    try:
+        # SQLite's backup API reads committed pages from the WAL too. When an
+        # empty echo.db already exists, copy into it so its open handles and
+        # sidecar files stay valid on Windows.
+        source = sqlite3.connect(legacy_path, timeout=15)
+        target = sqlite3.connect(DB_PATH if existed else staging_path, timeout=15)
+        source.backup(target)
+        target.close()
+        target = None
+        source.close()
+        source = None
+        if not existed:
+            for suffix in ("-wal", "-shm"):
+                DB_PATH.with_name(DB_PATH.name + suffix).unlink(missing_ok=True)
+            staging_path.replace(DB_PATH)
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("Could not migrate legacy database %s to %s: %s", legacy_path, DB_PATH, exc)
+        return False
+    finally:
+        if target is not None:
+            target.close()
+        if source is not None:
+            source.close()
+        staging_path.unlink(missing_ok=True)
+    logger.info("Migrated legacy voice database %s to %s", legacy_path, DB_PATH)
+    return True
 
 
 def connect() -> sqlite3.Connection:
@@ -26,6 +100,7 @@ def connect() -> sqlite3.Connection:
 
 
 def init_db() -> None:
+    migrate_legacy_database()
     with connect() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(

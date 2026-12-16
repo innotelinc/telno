@@ -87,6 +87,8 @@ Everything runs locally. Your data lives in the project folder:
 
 - `data/echo.db`: SQLite database with voices, consent records and generation history
 - `data/voices/<id>/reference.wav`: cleaned reference clips
+
+If `data/echo.db` is missing or empty when Echo starts and the older `data/echoform.db` exists, Echo copies the old database to `data/echo.db` automatically. The old file stays as a backup.
 - `data/generations/<job_id>/output.wav`: finished recordings
 - `data/tmp/`: temporary analysis drafts, removed automatically
 
