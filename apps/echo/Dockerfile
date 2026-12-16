@@ -9,15 +9,18 @@ RUN npm install --no-audit --no-fund
 COPY frontend ./
 RUN npm run build
 
-FROM python:3.12-slim-bookworm
+# The full Python image already carries git, curl and the compiler toolchain
+# (with a matching libc6-dev). Adding only the runtime audio packages avoids an
+# apt libc6 upgrade, which stalls on overlayfs over ZFS.
+FROM python:3.12-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      git ffmpeg libsndfile1 libgomp1 build-essential curl ca-certificates \
+ && apt-get install -y --no-install-recommends --no-upgrade \
+      ffmpeg libsndfile1 libgomp1 \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
