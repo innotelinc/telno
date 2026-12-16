@@ -27,7 +27,13 @@ import {
   saveNumberGreetingAudio,
 } from '../lib/number-greetings.js';
 import { mailboxAddressForLine, staffMailboxAlias, syncMailboxNumbers } from '../lib/mail-accounts.js';
-import { cloneConfigured, clonesFor, createClone, removeClone } from '../lib/voice-clone.js';
+import {
+  cloneConfigured,
+  clonesFor,
+  createClone,
+  parseEchoformExport,
+  removeClone,
+} from '../lib/voice-clone.js';
 import { badRequest, forbidden, notFound, conflict } from '../lib/errors.js';
 import { callHistoryPolicyView } from '../lib/call-history.js';
 import { agentByDigits, answeringAgentsByNumber } from '../lib/agent-numbers.js';
@@ -733,27 +739,47 @@ export default async function telephonyRoutes(app) {
   }));
 
   /**
-   * Clone a voice from a recording.
+   * Clone a voice from a recording or an Echoform voice export.
    *
    * The sample arrives as base64 like every other audio upload here, so the
-   * console needs no multipart client. The row is created only after the
-   * provider accepts the sample, so a failed clone leaves nothing behind.
+   * console needs no multipart client. An Echoform export (.echoform.json)
+   * carries the cleaned WAV and the voice's details, so its sample and name are
+   * read from the export. The row is created only after the provider accepts
+   * the sample, so a failed clone leaves nothing behind.
    */
   app.post(
     '/voice-clones',
     { preHandler: requireWrite, bodyLimit: 6 * 1024 * 1024 },
     async (request, reply) => {
       const body = request.body || {};
-      const encoded = String(body.base64 || '').replace(/^data:[^;]+;base64,/, '');
-      if (!encoded) throw badRequest('Record or choose a sample first');
-      const buffer = Buffer.from(encoded, 'base64');
-      if (!buffer.length) throw badRequest('That sample had no audio in it');
+      let name = v.str(body.name, { name: 'name', max: 60, required: false });
+      let buffer;
+      let mime = v.str(body.mime, { name: 'mime', max: 60, required: false }) || 'audio/wav';
+      let consentNote = '';
+      if (body.export && typeof body.export === 'object') {
+        let imported;
+        try {
+          imported = parseEchoformExport(body.export);
+        } catch (err) {
+          throw badRequest(err.message);
+        }
+        buffer = imported.buffer;
+        mime = imported.mime;
+        consentNote = imported.consentNote;
+        if (!name) name = imported.name;
+      } else {
+        const encoded = String(body.base64 || '').replace(/^data:[^;]+;base64,/, '');
+        if (!encoded) throw badRequest('Record or choose a sample first');
+        buffer = Buffer.from(encoded, 'base64');
+        if (!buffer.length) throw badRequest('That sample had no audio in it');
+      }
       const clone = await createClone({
         accountId: request.account.id,
-        name: v.str(body.name, { name: 'name', max: 60, required: false }),
+        name,
         buffer,
-        mime: v.str(body.mime, { name: 'mime', max: 60, required: false }) || 'audio/wav',
+        mime,
         actor: actorOf(request),
+        consentNote,
       });
       logEvent({
         actor: actorOf(request),

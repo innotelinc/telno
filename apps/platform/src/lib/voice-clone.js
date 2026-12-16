@@ -29,6 +29,50 @@ const model = () => process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2';
 /** Whether a key is present. Nothing here reads the key out. */
 export const cloneConfigured = () => !!apiKey();
 
+export const ECHOFORM_EXPORT_FORMAT = 'echoform.voice.v1';
+
+/**
+ * Read a voice exported from Echoform (.echoform.json).
+ *
+ * Echoform cleans and scores a reference clip on the local machine, then
+ * exports the clip with its consent note and the WAV in base64. This checks
+ * the shape before anything reaches the provider, so a wrong file gets a
+ * sentence instead of a failed provider call.
+ */
+export function parseEchoformExport(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('That file is not an Echoform voice export');
+  }
+  if (input.format !== ECHOFORM_EXPORT_FORMAT) {
+    throw new Error(`That file is not an Echoform voice export (expected format ${ECHOFORM_EXPORT_FORMAT})`);
+  }
+  const voice = input.voice && typeof input.voice === 'object' ? input.voice : {};
+  const sample = input.sample && typeof input.sample === 'object' ? input.sample : {};
+  const raw = String(sample.base64 || '')
+    .replace(/^data:[^;]+;base64,/, '')
+    .replace(/\s+/g, '');
+  if (!raw) throw new Error('The Echoform export has no audio sample');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw) || raw.length % 4 !== 0) {
+    throw new Error('The Echoform export audio sample is not valid base64');
+  }
+  const buffer = Buffer.from(raw, 'base64');
+  if (!buffer.length) throw new Error('The Echoform export has no audio sample');
+  if (buffer.length > 4 * 1024 * 1024) throw new Error('A voice sample must be 4 MB or smaller');
+  if (
+    buffer.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+    buffer.subarray(8, 12).toString('ascii') !== 'WAVE'
+  ) {
+    throw new Error('The Echoform export audio sample is not a WAV file');
+  }
+  return {
+    name: String(voice.name || '').trim().slice(0, 60) || 'Cloned voice',
+    buffer,
+    mime: String(sample.mime || 'audio/wav').trim().slice(0, 60) || 'audio/wav',
+    consentType: String(voice.consent_type || '').trim().slice(0, 30),
+    consentNote: String(voice.consent_note || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+  };
+}
+
 const view = (row) => ({
   id: row.id,
   name: row.name,
@@ -66,7 +110,7 @@ async function failure(response, what) {
  * `buffer` is a WAV. The provider accepts several formats; WAV is what the page
  * can produce from any browser's recorder, so that is the one it sends.
  */
-export async function createClone({ accountId, name, buffer, mime = 'audio/wav', actor = '' }) {
+export async function createClone({ accountId, name, buffer, mime = 'audio/wav', actor = '', consentNote = '' }) {
   if (!cloneConfigured()) {
     throw new Error('Voice cloning is not configured: store ELEVENLABS_API_KEY in the vault (Settings) or the environment');
   }
@@ -77,7 +121,11 @@ export async function createClone({ accountId, name, buffer, mime = 'audio/wav',
   const form = new FormData();
   form.append('name', clean);
   form.append('files', new Blob([buffer], { type: mime }), 'sample.wav');
-  form.append('description', `Cloned from a recording supplied by ${actor || 'the account'} on ${now().slice(0, 10)}.`);
+  const note = String(consentNote || '').trim().slice(0, 200);
+  form.append(
+    'description',
+    `Cloned from a recording supplied by ${actor || 'the account'} on ${now().slice(0, 10)}.${note ? ` Consent: ${note}.` : ''}`
+  );
 
   let response;
   try {

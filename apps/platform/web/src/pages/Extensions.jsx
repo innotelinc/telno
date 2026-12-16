@@ -749,6 +749,7 @@ function EditExtension({ row, onClose, onSaved }) {
   const [cloneOpen, setCloneOpen] = useState(false);
   const [cloneName, setCloneName] = useState('');
   const [cloneSample, setCloneSample] = useState(null);
+  const [cloneImport, setCloneImport] = useState(null);
   const [cloneBusy, setCloneBusy] = useState('');
   const [cloneError, setCloneError] = useState('');
 
@@ -765,6 +766,7 @@ function EditExtension({ row, onClose, onSaved }) {
   const recordCloneSample = async () => {
     setCloneBusy('record');
     setCloneError('');
+    setCloneImport(null);
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot reach the microphone');
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
@@ -800,6 +802,7 @@ function EditExtension({ row, onClose, onSaved }) {
   const chooseCloneSample = async (file) => {
     if (!file) return;
     setCloneError('');
+    setCloneImport(null);
     try {
       const dataUrl = await new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -813,23 +816,54 @@ function EditExtension({ row, onClose, onSaved }) {
     }
   };
 
+  /** A voice exported from Echoform: already cleaned, scored and paired with its consent note. */
+  const chooseCloneImport = async (file) => {
+    if (!file) return;
+    setCloneError('');
+    try {
+      let parsed;
+      try {
+        parsed = JSON.parse(await file.text());
+      } catch {
+        throw new Error('That file is not valid JSON');
+      }
+      if (parsed?.format !== 'echoform.voice.v1' || !parsed?.sample?.base64) {
+        throw new Error('That file is not an Echoform voice export');
+      }
+      const name = String(parsed.voice?.name || '').trim().slice(0, 60);
+      setCloneSample(null);
+      setCloneImport({
+        export: parsed,
+        filename: file.name,
+        name,
+        seconds: Number(parsed.voice?.duration_s || parsed.sample?.duration_s || 0),
+      });
+      if (name && !cloneName.trim()) setCloneName(name);
+    } catch (err) {
+      setCloneError(err.message);
+    }
+  };
+
   const createClone = async () => {
-    if (!cloneSample) return;
+    if (!cloneSample && !cloneImport) return;
+    const imported = Boolean(cloneImport);
     setCloneBusy('create');
     setCloneError('');
     try {
-      const result = await api.post('/voice-clones', {
-        name: cloneName,
-        base64: cloneSample.base64,
-        mime: 'audio/wav',
-      });
+      const result = await api.post(
+        '/voice-clones',
+        cloneImport
+          ? { name: cloneName.trim() || cloneImport.name, export: cloneImport.export }
+          : { name: cloneName, base64: cloneSample.base64, mime: 'audio/wav' }
+      );
       const data = await api.get('/voice-clones');
       setClones({ configured: !!data.configured, items: data.items || [] });
       setVoice(result.clone.voice);
       setCloneOpen(false);
       setCloneName('');
       setCloneSample(null);
-      toast.success('Voice cloned', 'Save the greeting to hear it on the next call.');
+      setCloneImport(null);
+      toast.success(imported ? 'Echoform voice imported' : 'Voice cloned', 'Save the greeting to hear it on the next call.');
     } catch (err) {
       setCloneError(err.message);
     } finally {
@@ -1144,15 +1178,33 @@ function EditExtension({ row, onClose, onSaved }) {
                       }}
                     />
                   </label>
-                  {cloneSample ? (
+                  <label className="btn ghost sm" style={{ cursor: 'pointer' }}>
+                    Import Echoform export
+                    <input
+                      type="file"
+                      accept=".json,.echoform.json,application/json"
+                      style={{ display: 'none' }}
+                      onChange={(event) => {
+                        chooseCloneImport(event.target.files?.[0]);
+                        event.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {cloneImport ? (
+                    <span className="tiny dim">
+                      Echoform export ready: {cloneImport.name || cloneImport.filename}
+                      {cloneImport.seconds ? ` · ${cloneImport.seconds}s` : ''}
+                    </span>
+                  ) : cloneSample ? (
                     <span className="tiny dim">
                       {cloneSample.seconds ? `${cloneSample.seconds}s sample ready` : 'Sample ready'}
                     </span>
                   ) : null}
                 </div>
                 <p className="tiny dim" style={{ margin: 0 }}>
-                  One person speaking clearly, no music, no second voice. The sample goes to the voice provider and
-                  the clone is kept on this account; record only a voice you have the right to use.
+                  One person speaking clearly, no music, no second voice, or a .echoform.json voice exported from
+                  Echoform. The sample goes to the voice provider and the clone is kept on this account; use only a
+                  voice you have the right to use.
                 </p>
                 {cloneError ? <p className="tiny" style={{ color: 'var(--danger)' }}>{cloneError}</p> : null}
                 <div className="row" style={{ gap: 6 }}>
@@ -1160,7 +1212,7 @@ function EditExtension({ row, onClose, onSaved }) {
                     size="sm"
                     variant="primary"
                     loading={cloneBusy === 'create'}
-                    disabled={!cloneSample || cloneBusy === 'record'}
+                    disabled={(!cloneSample && !cloneImport) || cloneBusy === 'record'}
                     onClick={createClone}
                   >
                     Create the clone
@@ -1171,6 +1223,8 @@ function EditExtension({ row, onClose, onSaved }) {
                     onClick={() => {
                       setCloneOpen(false);
                       setCloneError('');
+                      setCloneSample(null);
+                      setCloneImport(null);
                     }}
                   >
                     Cancel

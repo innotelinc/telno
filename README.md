@@ -18,6 +18,7 @@ from this tree; its last state is preserved in this repository's history and in
 
 ```
 apps/platform       the platform: Fastify API, React UI, Asterisk image, provisioning
+apps/echoform       Echoform: local voice cloning studio; exports voices for the platform's voice clones
 apps/engine         the switch's config and role (same image as the platform, TELNO_ROLE=engine)
 apps/terminals      terminal consoles and zero-touch provisioning (T54W, HT802, T750)
 apps/faxline        Faxline: compose, send, receive and audit faxes
