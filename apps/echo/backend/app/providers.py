@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import base64
-import hashlib
-import hmac
+import binascii
 import json
 import logging
 import os
@@ -13,6 +12,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from . import config
 from .db import connect, now_iso
@@ -51,48 +55,37 @@ class ProviderError(Exception):
     """A clear user-facing provider key problem."""
 
 
-def _derive_keys() -> tuple[bytes, bytes]:
-    base = hashlib.sha256(f"echo-provider:{config.secret_key()}".encode("utf-8")).digest()
-    enc = hmac.new(base, b"encrypt", hashlib.sha256).digest()
-    mac = hmac.new(base, b"authenticate", hashlib.sha256).digest()
-    return enc, mac
+ENCRYPTION_PREFIX = "aesgcm1:"
+_AAD = b"echo-provider-api-key"
 
 
-def _stream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
-    output = bytearray()
-    counter = 0
-    while len(output) < len(data):
-        block = hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
-        chunk = data[len(output) : len(output) + len(block)]
-        output.extend(a ^ b for a, b in zip(chunk, block))
-        counter += 1
-    return bytes(output)
+def _encryption_key() -> bytes:
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=b"echo-provider-settings",
+        info=b"provider-api-key-v1",
+    ).derive(config.secret_key().encode("utf-8"))
 
 
 def encrypt_secret(value: str) -> str:
-    enc_key, mac_key = _derive_keys()
-    nonce = secrets.token_bytes(16)
-    encrypted = _stream_xor(enc_key, nonce, value.encode("utf-8"))
-    tag = hmac.new(mac_key, b"v1" + nonce + encrypted, hashlib.sha256).digest()
-    return "v1:" + base64.urlsafe_b64encode(nonce + encrypted + tag).decode("ascii")
+    """Encrypt a provider key with AES-256-GCM and a fresh 96-bit nonce."""
+    nonce = secrets.token_bytes(12)
+    ciphertext = AESGCM(_encryption_key()).encrypt(nonce, value.encode("utf-8"), _AAD)
+    return ENCRYPTION_PREFIX + base64.urlsafe_b64encode(nonce + ciphertext).decode("ascii")
 
 
 def decrypt_secret(token: str) -> str:
-    if not token:
+    if not token or not token.startswith(ENCRYPTION_PREFIX):
         return ""
     try:
-        if not token.startswith("v1:"):
+        raw = base64.urlsafe_b64decode(token[len(ENCRYPTION_PREFIX) :])
+        if len(raw) < 12 + 16:
             return ""
-        raw = base64.urlsafe_b64decode(token[3:])
-        if len(raw) < 48:
-            return ""
-        nonce, encrypted, tag = raw[:16], raw[16:-32], raw[-32:]
-        enc_key, mac_key = _derive_keys()
-        expected = hmac.new(mac_key, b"v1" + nonce + encrypted, hashlib.sha256).digest()
-        if not hmac.compare_digest(tag, expected):
-            return ""
-        return _stream_xor(enc_key, nonce, encrypted).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
+        nonce, ciphertext = raw[:12], raw[12:]
+        plaintext = AESGCM(_encryption_key()).decrypt(nonce, ciphertext, _AAD)
+        return plaintext.decode("utf-8")
+    except (InvalidTag, ValueError, TypeError, UnicodeDecodeError, binascii.Error):
         return ""
 
 

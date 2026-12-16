@@ -73,7 +73,7 @@ function verifyEngine() {
     isWin
       ? "import os, sys, pathlib; _base = pathlib.Path(sys.prefix); _handles = [os.add_dll_directory(str(d)) for d in (_base / 'Scripts', _base) if d.is_dir()]"
       : "",
-    "import torch, chatterbox, perth, librosa, fastapi, uvicorn, soundfile, scipy, multipart",
+    "import torch, chatterbox, perth, librosa, fastapi, uvicorn, soundfile, scipy, multipart, jwt, cryptography",
     "from chatterbox.tts_turbo import ChatterboxTurboTTS",
     "print('Engine ready. Torch', torch.__version__)",
   ]
@@ -125,7 +125,17 @@ const steps = [
   ],
   [
     "Install the web server",
-    ["-m", "pip", "install", "fastapi", "uvicorn[standard]", "python-multipart", "soundfile", "scipy"],
+    [
+      "-m",
+      "pip",
+      "install",
+      "fastapi",
+      "uvicorn[standard]",
+      "python-multipart",
+      "soundfile",
+      "scipy",
+      "PyJWT[crypto]>=2.8,<3",
+    ],
   ],
 ];
 

@@ -164,7 +164,9 @@ def init_db() -> None:
                 auth_source TEXT NOT NULL DEFAULT 'local',
                 role TEXT NOT NULL DEFAULT 'member',
                 created_at TEXT NOT NULL,
-                last_login_at TEXT
+                last_login_at TEXT,
+                disabled INTEGER NOT NULL DEFAULT 0,
+                disabled_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS sessions (
@@ -201,6 +203,15 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE voices ADD COLUMN consent_audio_file TEXT NOT NULL DEFAULT ''"
             )
+        user_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "disabled" not in user_columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0"
+            )
+        if "disabled_at" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN disabled_at TEXT")
 
 
 def _loads(value: str | None, fallback: Any) -> Any:

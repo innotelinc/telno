@@ -148,6 +148,20 @@ export const api = {
   deleteApiKey: (keyId: string) =>
     request<void>(`/api/auth/api-keys/${keyId}`, { method: "DELETE" }),
 
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: boolean; user: AuthState["user"] }>(
+      "/api/auth/password",
+      jsonInit("POST", { current_password: currentPassword, new_password: newPassword }),
+    ),
+
+  adminUsers: () => request<{ items: AuthState["user"][] }>("/api/admin/users"),
+
+  updateUser: (userId: string, disabled: boolean) =>
+    request<{ user: AuthState["user"] }>(
+      `/api/admin/users/${userId}`,
+      jsonInit("PATCH", { disabled }),
+    ),
+
   providers: () => request<{ items: ProviderInfo[] }>("/api/settings/providers"),
 
   saveProvider: (providerId: string, payload: { api_key?: string; base_url?: string }) =>

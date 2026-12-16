@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -42,8 +43,10 @@ from .schemas import (
     GenerationCreate,
     GenerationSettings,
     LoginRequest,
+    PasswordChange,
     PrepareRequest,
     ProviderUpdate,
+    UserStatusUpdate,
     VoiceCreate,
     VoiceReferenceReplace,
     VoiceUpdate,
@@ -360,6 +363,10 @@ def _auth_payload(request: Request) -> dict[str, Any]:
         "user": auth.public_user(user) if user else None,
         "auth_method": getattr(request.state, "auth_method", None),
         "api_key": getattr(request.state, "api_key", None),
+        "can_manage_users": bool(user and user.get("role") == "owner"),
+        "can_change_password": bool(
+            user and user.get("auth_source") == "local" and user.get("password_hash")
+        ),
         "sso": {
             "enabled": config.SSO_ENABLED,
             "provider": config.SSO_PROVIDER,
@@ -368,21 +375,43 @@ def _auth_payload(request: Request) -> dict[str, Any]:
     }
 
 
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _retry_after(seconds: float) -> tuple[int, int]:
+    wait_seconds = max(1, int(math.ceil(seconds)))
+    return wait_seconds, max(1, int(math.ceil(wait_seconds / 60)))
+
+
 @app.get("/api/auth/me")
 def auth_me(request: Request) -> dict[str, Any]:
     return _auth_payload(request)
 
 
 @app.post("/api/auth/login")
-def auth_login(payload: LoginRequest, response: Response) -> dict[str, Any]:
+def auth_login(payload: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
     email = payload.email.strip().lower()
+    client_ip = _client_ip(request)
+    wait = auth.login_limiter.check(email, client_ip)
+    if wait:
+        seconds, minutes = _retry_after(wait)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many sign-in attempts. Try again in {minutes} minute{'s' if minutes != 1 else ''}.",
+            headers={"Retry-After": str(seconds)},
+        )
     user = auth.get_user_by_email(email)
-    if (
-        not user
-        or user.get("auth_source") != "local"
-        or not auth.verify_password(payload.password, user.get("password_hash", ""))
-    ):
+    valid = bool(
+        user
+        and not user.get("disabled")
+        and user.get("auth_source") == "local"
+        and auth.verify_password(payload.password, user.get("password_hash", ""))
+    )
+    if not valid:
+        auth.login_limiter.record_failure(email, client_ip)
         raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    auth.login_limiter.clear(email)
     token = auth.create_session(user["id"])
     auth.touch_login(user["id"])
     _set_session_cookie(response, token)
@@ -393,6 +422,8 @@ def auth_login(payload: LoginRequest, response: Response) -> dict[str, Any]:
         "user": auth.public_user(fresh),
         "auth_method": "session",
         "api_key": None,
+        "can_manage_users": bool(fresh and fresh.get("role") == "owner"),
+        "can_change_password": bool(fresh and fresh.get("auth_source") == "local"),
         "sso": {
             "enabled": config.SSO_ENABLED,
             "provider": config.SSO_PROVIDER,
@@ -408,6 +439,38 @@ def auth_logout(request: Request, response: Response) -> dict[str, Any]:
         auth.delete_session(token)
     response.delete_cookie(auth.SESSION_COOKIE, path="/")
     return {"ok": True}
+
+
+@app.post("/api/auth/password")
+def change_password(payload: PasswordChange, request: Request, response: Response) -> dict[str, Any]:
+    user = _require_session(request, "Sign in with your password to change it.")
+    if user.get("auth_source") != "local" or not user.get("password_hash"):
+        raise HTTPException(
+            status_code=400,
+            detail="This account signs in with single sign-on. It has no Echo password.",
+        )
+    limiter_key = f"user:{user['id']}"
+    wait = auth.password_change_limiter.check(limiter_key)
+    if wait:
+        seconds, minutes = _retry_after(wait)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many password attempts. Try again in {minutes} minute{'s' if minutes != 1 else ''}.",
+            headers={"Retry-After": str(seconds)},
+        )
+    if not auth.verify_password(payload.current_password, user.get("password_hash", "")):
+        auth.password_change_limiter.record_failure(limiter_key)
+        raise HTTPException(status_code=400, detail="Current password is incorrect.")
+    if payload.new_password == payload.current_password:
+        raise HTTPException(status_code=400, detail="Choose a new password that is different from the current one.")
+    auth.password_change_limiter.clear(limiter_key)
+    auth.update_password(user["id"], payload.new_password)
+    auth.delete_user_sessions(user["id"])
+    token = auth.create_session(user["id"])
+    _set_session_cookie(response, token)
+    fresh = auth.get_user_by_id(user["id"])
+    logger.info("Password changed: %s", user["email"])
+    return {"ok": True, "user": auth.public_user(fresh)}
 
 
 @app.get("/api/auth/api-keys")
@@ -476,11 +539,16 @@ def sso_callback(
     saved = auth.read_sso_state(request.cookies.get(auth.SSO_STATE_COOKIE, ""))
     if not saved or not state or saved.get("state") != state or not code:
         return fail("The sign-in request expired. Try again.")
+    nonce = str(saved.get("nonce") or "")
+    if not nonce:
+        return fail("The sign-in request expired. Try again.")
     try:
-        identity = oidc.exchange_code(code, str(saved.get("verifier") or ""))
+        identity = oidc.exchange_code(code, str(saved.get("verifier") or ""), nonce)
     except oidc.OidcError as exc:
         return fail(str(exc))
     user = auth.upsert_sso_user(identity["email"], identity.get("name", ""))
+    if user.get("disabled"):
+        return fail("This Echo account is disabled. Ask the Echo owner to enable it.")
     token = auth.create_session(user["id"])
     auth.touch_login(user["id"])
     response = RedirectResponse("/", status_code=302)
@@ -488,6 +556,45 @@ def sso_callback(
     response.delete_cookie(auth.SSO_STATE_COOKIE, path="/")
     logger.info("SSO login: %s", user["email"])
     return response
+
+
+# ------------------------------------------------------------- admin users
+
+
+def _require_owner(request: Request) -> dict[str, Any]:
+    user = _require_session(request, "Sign in as the Echo owner to manage users.")
+    if user.get("role") != "owner":
+        raise HTTPException(status_code=403, detail="Only the Echo owner can manage users.")
+    return user
+
+
+@app.get("/api/admin/users")
+def admin_list_users(request: Request) -> dict[str, Any]:
+    _require_owner(request)
+    return {"items": auth.list_users()}
+
+
+@app.patch("/api/admin/users/{user_id}")
+def admin_update_user(user_id: str, payload: UserStatusUpdate, request: Request) -> dict[str, Any]:
+    owner = _require_owner(request)
+    target = auth.get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if payload.disabled and user_id == owner["id"]:
+        raise HTTPException(status_code=400, detail="You cannot disable your own account.")
+    if payload.disabled and target.get("role") == "owner":
+        if auth.count_active_owners(exclude_id=user_id) == 0:
+            raise HTTPException(status_code=400, detail="Keep at least one active owner account.")
+    updated = auth.set_user_disabled(user_id, payload.disabled)
+    if not updated:
+        raise HTTPException(status_code=404, detail="User not found.")
+    logger.info(
+        "%s user %s (%s)",
+        "Disabled" if payload.disabled else "Enabled",
+        target["email"],
+        owner["email"],
+    )
+    return {"user": auth.public_user(updated)}
 
 
 # ------------------------------------------------------- provider settings

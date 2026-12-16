@@ -23,7 +23,9 @@ import wave
 from pathlib import Path
 from unittest import mock
 
+import jwt
 import numpy as np
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 _TEMP_DATA = tempfile.mkdtemp(prefix="echo-test-")
 os.environ["ECHO_DATA_DIR"] = _TEMP_DATA
@@ -246,6 +248,10 @@ class ApiFlowTests(unittest.TestCase):
             json={"email": cls.OWNER_EMAIL, "password": cls.OWNER_PASSWORD},
         )
         assert login.status_code == 200, login.text
+
+    def setUp(self) -> None:
+        auth.login_limiter.reset()
+        auth.password_change_limiter.reset()
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -768,7 +774,7 @@ class ApiFlowTests(unittest.TestCase):
                 )
                 self.assertEqual(callback.status_code, 302)
                 self.assertEqual(callback.headers["location"], "/")
-                exchange.assert_called_once_with("code-123", "test-verifier")
+                exchange.assert_called_once_with("code-123", "test-verifier", saved["nonce"])
             me = anon.get("/api/auth/me").json()
             self.assertTrue(me["authenticated"])
             self.assertEqual(me["user"]["email"], "sso.user@innotel.us")
@@ -799,7 +805,7 @@ class ApiFlowTests(unittest.TestCase):
             with db.connect() as conn:
                 stored = conn.execute("SELECT enc_key FROM provider_settings WHERE provider = 'nvidia'").fetchone()
             self.assertNotEqual(stored["enc_key"], nvidia_secret)
-            self.assertTrue(stored["enc_key"].startswith("v1:"))
+            self.assertTrue(stored["enc_key"].startswith("aesgcm1:"))
             self.assertEqual(providers.decrypt_secret(stored["enc_key"]), nvidia_secret)
 
             system = self.client.get("/api/system").json()
@@ -994,6 +1000,365 @@ class ApiFlowTests(unittest.TestCase):
             client.delete(f"/api/voices/{original['id']}")
             if imported_id:
                 client.delete(f"/api/voices/{imported_id}")
+
+
+    def test_password_login_rate_limit_and_success_clears_email_bucket(self) -> None:
+        user, password = self._make_user("rate")
+        anon = TestClient(app)
+        limit = config.LOGIN_MAX_ATTEMPTS
+        for _ in range(limit):
+            wrong = anon.post("/api/auth/login", json={"email": user["email"], "password": "wrong"})
+            self.assertEqual(wrong.status_code, 401)
+        blocked = anon.post("/api/auth/login", json={"email": user["email"], "password": password})
+        self.assertEqual(blocked.status_code, 429, blocked.text)
+        self.assertGreater(int(blocked.headers["retry-after"]), 0)
+        self.assertIn("Too many sign-in attempts", blocked.json()["detail"])
+
+        auth.login_limiter.reset()
+        for _ in range(max(0, limit - 1)):
+            self.assertEqual(
+                anon.post("/api/auth/login", json={"email": user["email"], "password": "wrong"}).status_code,
+                401,
+            )
+        ok = anon.post("/api/auth/login", json={"email": user["email"], "password": password})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(ok.json()["can_change_password"], True)
+        self.assertEqual(ok.json()["can_manage_users"], False)
+        after = anon.post("/api/auth/login", json={"email": user["email"], "password": "wrong"})
+        self.assertEqual(after.status_code, 401, "a successful login must clear the email bucket")
+
+    def _make_user(self, prefix: str, password: str = "initial-password-1", role: str = "member", source: str = "local") -> tuple[dict, str]:
+        email = f"{prefix}-{secrets.token_hex(4)}@echo.test"
+        user = auth.create_user(
+            email,
+            prefix.title(),
+            password_hash=auth.hash_password(password) if source == "local" else "",
+            auth_source=source,
+            role=role,
+        )
+        return user, password
+
+    def test_password_change_rotates_sessions_and_rejects_sso_accounts(self) -> None:
+        user, old_password = self._make_user("pwchange")
+        new_password = "new-password-12345"
+        first = TestClient(app)
+        second = TestClient(app)
+        self.assertEqual(first.post("/api/auth/login", json={"email": user["email"], "password": old_password}).status_code, 200)
+        self.assertEqual(second.post("/api/auth/login", json={"email": user["email"], "password": old_password}).status_code, 200)
+
+        wrong = first.post(
+            "/api/auth/password",
+            json={"current_password": "not-the-password", "new_password": new_password},
+        )
+        self.assertEqual(wrong.status_code, 400)
+        self.assertIn("Current password", wrong.json()["detail"])
+        short = first.post(
+            "/api/auth/password",
+            json={"current_password": old_password, "new_password": "short"},
+        )
+        self.assertEqual(short.status_code, 422)
+        same = first.post(
+            "/api/auth/password",
+            json={"current_password": old_password, "new_password": old_password},
+        )
+        self.assertEqual(same.status_code, 400)
+
+        changed = first.post(
+            "/api/auth/password",
+            json={"current_password": old_password, "new_password": new_password},
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertTrue(changed.json()["ok"])
+        self.assertEqual(first.get("/api/system").status_code, 200)
+        self.assertEqual(second.get("/api/system").status_code, 401)
+        fresh = TestClient(app)
+        self.assertEqual(
+            fresh.post("/api/auth/login", json={"email": user["email"], "password": old_password}).status_code,
+            401,
+        )
+        self.assertEqual(
+            fresh.post("/api/auth/login", json={"email": user["email"], "password": new_password}).status_code,
+            200,
+        )
+
+        sso_user = auth.upsert_sso_user(f"sso-change-{secrets.token_hex(4)}@echo.test", "SSO Change")
+        sso_token = auth.create_session(sso_user["id"])
+        sso_client = TestClient(app)
+        refused = sso_client.post(
+            "/api/auth/password",
+            json={"current_password": "anything", "new_password": new_password},
+            headers={"Cookie": f"{auth.SESSION_COOKIE}={sso_token}"},
+        )
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("single sign-on", refused.json()["detail"])
+
+    def test_owner_password_change_survives_ensure_owner_account(self) -> None:
+        email = f"env-owner-{secrets.token_hex(4)}@echo.test"
+        with mock.patch.object(config, "ADMIN_EMAIL", email), mock.patch.object(
+            config, "ADMIN_PASSWORD", "env-password-12345"
+        ):
+            owner = auth.ensure_owner_account()
+            self.assertEqual(owner["role"], "owner")
+            auth.update_password(owner["id"], "changed-owner-password")
+            with mock.patch.object(config, "ADMIN_PASSWORD", "other-env-password"):
+                again = auth.ensure_owner_account()
+            self.assertEqual(again["id"], owner["id"])
+            self.assertTrue(auth.verify_password("changed-owner-password", again["password_hash"]))
+            self.assertFalse(auth.verify_password("other-env-password", again["password_hash"]))
+
+    def test_admin_users_list_disable_and_enable(self) -> None:
+        member, member_password = self._make_user("member")
+        member_client = TestClient(app)
+        login = member_client.post("/api/auth/login", json={"email": member["email"], "password": member_password})
+        self.assertEqual(login.status_code, 200, login.text)
+        raw_key = member_client.post("/api/auth/api-keys", json={"name": "Member key"}).json()["key"]
+        anon = TestClient(app)
+        self.assertEqual(anon.get("/api/system", headers={"Authorization": f"Bearer {raw_key}"}).status_code, 200)
+
+        self.assertEqual(member_client.get("/api/admin/users").status_code, 403)
+        self.assertEqual(
+            member_client.patch(f"/api/admin/users/{member['id']}", json={"disabled": True}).status_code,
+            403,
+        )
+
+        listed = self.client.get("/api/admin/users")
+        self.assertEqual(listed.status_code, 200, listed.text)
+        items = {item["id"]: item for item in listed.json()["items"]}
+        self.assertIn(member["id"], items)
+        self.assertEqual(items[member["id"]]["disabled"], False)
+        self.assertNotIn("password_hash", listed.text)
+        owner_id = self.client.get("/api/auth/me").json()["user"]["id"]
+        self.assertEqual(
+            self.client.patch(f"/api/admin/users/{owner_id}", json={"disabled": True}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.patch("/api/admin/users/missing-user", json={"disabled": True}).status_code,
+            404,
+        )
+
+        disabled = self.client.patch(f"/api/admin/users/{member['id']}", json={"disabled": True})
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        self.assertTrue(disabled.json()["user"]["disabled"])
+        self.assertEqual(member_client.get("/api/system").status_code, 401)
+        self.assertFalse(member_client.get("/api/auth/me").json()["authenticated"])
+        self.assertEqual(anon.get("/api/system", headers={"Authorization": f"Bearer {raw_key}"}).status_code, 401)
+        self.assertEqual(
+            anon.post("/api/auth/login", json={"email": member["email"], "password": member_password}).status_code,
+            401,
+        )
+
+        enabled = self.client.patch(f"/api/admin/users/{member['id']}", json={"disabled": False})
+        self.assertEqual(enabled.status_code, 200, enabled.text)
+        self.assertFalse(enabled.json()["user"]["disabled"])
+        self.assertEqual(member_client.get("/api/system").status_code, 401, "disable must delete old sessions")
+        self.assertEqual(
+            anon.post("/api/auth/login", json={"email": member["email"], "password": member_password}).status_code,
+            200,
+        )
+        self.assertEqual(anon.get("/api/system", headers={"Authorization": f"Bearer {raw_key}"}).status_code, 200)
+
+    def test_disabled_sso_account_cannot_sign_in(self) -> None:
+        user = auth.upsert_sso_user(f"sso-disabled-{secrets.token_hex(4)}@echo.test", "SSO Disabled")
+        auth.set_user_disabled(user["id"], True)
+        anon = TestClient(app)
+        with (
+            mock.patch.object(config, "SSO_ENABLED", True),
+            mock.patch.object(config, "SSO_PROVIDER", "Cerulean"),
+            mock.patch.object(oidc, "pkce_pair", return_value=("verifier-x", "challenge")),
+            mock.patch.object(oidc, "authorization_url", return_value="https://auth.example/authorize"),
+        ):
+            self.assertEqual(anon.get("/api/auth/sso/login", follow_redirects=False).status_code, 302)
+            saved = auth.read_sso_state(anon.cookies.get(auth.SSO_STATE_COOKIE, ""))
+            with mock.patch.object(
+                oidc,
+                "exchange_code",
+                return_value={"email": user["email"], "name": "SSO Disabled", "sub": "sub-x"},
+            ):
+                callback = anon.get(
+                    f"/api/auth/sso/callback?code=c&state={saved['state']}",
+                    follow_redirects=False,
+                )
+        self.assertEqual(callback.status_code, 302)
+        self.assertIn("sso_error=", callback.headers["location"])
+        self.assertIn("disabled", callback.headers["location"].lower())
+        self.assertFalse(anon.get("/api/auth/me").json()["authenticated"])
+
+
+class AttemptLimiterTests(unittest.TestCase):
+    def test_key_and_ip_limits(self) -> None:
+        limiter = auth.AttemptLimiter(2, 60, 3)
+        self.assertEqual(limiter.check("a", "1.1.1.1"), 0)
+        limiter.record_failure("a", "1.1.1.1")
+        limiter.record_failure("a", "1.1.1.1")
+        self.assertGreater(limiter.check("a", "1.1.1.1"), 0)
+        self.assertEqual(limiter.check("b", "2.2.2.2"), 0)
+        limiter.record_failure("b", "1.1.1.1")
+        self.assertGreater(limiter.check("c", "1.1.1.1"), 0, "the IP bucket must block a new email")
+        self.assertEqual(limiter.check("c", "2.2.2.2"), 0)
+        limiter.clear("a")
+        self.assertEqual(limiter.check("a", "3.3.3.3"), 0, "clear removes the email bucket")
+        self.assertGreater(limiter.check("a", "1.1.1.1"), 0, "clear keeps the IP bucket")
+
+
+class ProviderCipherTests(unittest.TestCase):
+    def test_aes_gcm_round_trip_uses_fresh_nonce_and_rejects_tampering(self) -> None:
+        first = providers.encrypt_secret("provider-key-123")
+        second = providers.encrypt_secret("provider-key-123")
+        self.assertTrue(first.startswith("aesgcm1:"))
+        self.assertNotEqual(first, second)
+        self.assertEqual(providers.decrypt_secret(first), "provider-key-123")
+        self.assertEqual(providers.decrypt_secret(second), "provider-key-123")
+        raw = bytearray(base64.urlsafe_b64decode(first[len("aesgcm1:") :]))
+        raw[-1] ^= 1
+        tampered = "aesgcm1:" + base64.urlsafe_b64encode(bytes(raw)).decode("ascii")
+        self.assertEqual(providers.decrypt_secret(tampered), "")
+        self.assertEqual(providers.decrypt_secret("v1:" + base64.urlsafe_b64encode(b"x" * 64).decode()), "")
+        self.assertEqual(providers.decrypt_secret("not-a-token"), "")
+
+
+class OidcValidationTests(unittest.TestCase):
+    ISSUER = "https://auth.example/application/o/echo"
+    CLIENT_ID = "echo-client"
+    NONCE = "nonce-1"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(cls.private_key.public_key()))
+        jwk.update({"kid": "test-key", "use": "sig", "alg": "RS256"})
+        cls.jwk = jwk
+        cls.config_doc = {
+            "issuer": cls.ISSUER,
+            "authorization_endpoint": f"{cls.ISSUER}/authorize",
+            "token_endpoint": f"{cls.ISSUER}/token",
+            "userinfo_endpoint": f"{cls.ISSUER}/userinfo",
+            "jwks_uri": f"{cls.ISSUER}/jwks",
+        }
+
+    def _token(self, key=None, kid: str = "test-key", **overrides) -> str:
+        now = int(time.time())
+        payload = {
+            "iss": self.ISSUER,
+            "aud": self.CLIENT_ID,
+            "sub": "sub-1",
+            "email": "user@example.com",
+            "name": "Test User",
+            "nonce": self.NONCE,
+            "iat": now,
+            "exp": now + 300,
+        }
+        for name, value in overrides.items():
+            if value is None:
+                payload.pop(name, None)
+            else:
+                payload[name] = value
+        return jwt.encode(payload, key or self.private_key, algorithm="RS256", headers={"kid": kid})
+
+    def _verify(self, token: str, nonce: str = NONCE) -> dict:
+        with (
+            mock.patch.object(config, "SSO_CLIENT_ID", self.CLIENT_ID),
+            mock.patch.object(config, "SSO_ISSUER_URL", self.ISSUER),
+            mock.patch.object(config, "SSO_CLOCK_SKEW_SECONDS", 30),
+            mock.patch.object(oidc, "_fetch_jwks", return_value=[self.jwk]),
+        ):
+            return oidc.verify_id_token(token, nonce, self.config_doc)
+
+    def test_valid_token_is_accepted_and_trailing_slash_is_normalized(self) -> None:
+        claims = self._verify(self._token(iss=self.ISSUER + "/"))
+        self.assertEqual(claims["sub"], "sub-1")
+        self.assertEqual(claims["email"], "user@example.com")
+
+    def test_rejects_wrong_signature_nonce_audience_issuer_expiry_and_missing_claims(self) -> None:
+        cases = {
+            "wrong key": self._token(key=self.other_key),
+            "wrong nonce": self._token(nonce="other-nonce"),
+            "missing nonce": self._token(nonce=None),
+            "wrong audience": self._token(aud="other-client"),
+            "wrong issuer": self._token(iss="https://other.example/application/o/echo"),
+            "expired": self._token(iat=int(time.time()) - 7200, exp=int(time.time()) - 3600),
+            "missing subject": self._token(sub=None),
+            "unknown key id": self._token(kid="unknown"),
+        }
+        for label, token in cases.items():
+            with self.subTest(label=label):
+                with self.assertRaises(oidc.OidcError):
+                    self._verify(token)
+        with self.assertRaises(oidc.OidcError):
+            self._verify(self._token(), nonce="different-request-nonce")
+
+    def test_rejects_unsigned_and_hmac_tokens(self) -> None:
+        def b64(value: bytes) -> str:
+            return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+
+        now = int(time.time())
+        payload = {
+            "iss": self.ISSUER,
+            "aud": self.CLIENT_ID,
+            "sub": "sub-1",
+            "nonce": self.NONCE,
+            "iat": now,
+            "exp": now + 300,
+        }
+        unsigned = b64(b'{"alg":"none","kid":"test-key"}') + "." + b64(json.dumps(payload).encode()) + "."
+        hmac_token = jwt.encode(payload, "s" * 32, algorithm="HS256", headers={"kid": "test-key"})
+        for token in (unsigned, hmac_token):
+            with self.assertRaises(oidc.OidcError):
+                self._verify(token)
+
+    def test_exchange_code_requires_id_token_and_checks_userinfo_subject(self) -> None:
+        token = self._token(email=None, name=None)
+
+        def run(userinfo: dict) -> dict:
+            def fake_request(url: str, **kwargs) -> dict:
+                if url.endswith("/token"):
+                    return {"id_token": token, "access_token": "access-1"}
+                if url.endswith("/userinfo"):
+                    self.assertEqual(kwargs["headers"]["Authorization"], "Bearer access-1")
+                    return userinfo
+                raise AssertionError(f"unexpected URL {url}")
+
+            with (
+                mock.patch.object(config, "SSO_CLIENT_ID", self.CLIENT_ID),
+                mock.patch.object(config, "SSO_ISSUER_URL", self.ISSUER),
+                mock.patch.object(config, "SSO_CLOCK_SKEW_SECONDS", 30),
+                mock.patch.object(oidc, "endpoints", return_value=self.config_doc),
+                mock.patch.object(oidc, "_fetch_jwks", return_value=[self.jwk]),
+                mock.patch.object(oidc, "_request_json", side_effect=fake_request),
+            ):
+                return oidc.exchange_code("code-1", "verifier-1", self.NONCE)
+
+        identity = run({"sub": "sub-1", "email": "filled@example.com", "name": "Filled Name"})
+        self.assertEqual(identity["email"], "filled@example.com")
+        self.assertEqual(identity["name"], "Filled Name")
+        with self.assertRaises(oidc.OidcError):
+            run({"sub": "other-sub", "email": "evil@example.com"})
+
+        with (
+            mock.patch.object(config, "SSO_CLIENT_ID", self.CLIENT_ID),
+            mock.patch.object(config, "SSO_ISSUER_URL", self.ISSUER),
+            mock.patch.object(oidc, "endpoints", return_value=self.config_doc),
+            mock.patch.object(oidc, "_request_json", return_value={"access_token": "only-access"}),
+        ):
+            with self.assertRaises(oidc.OidcError):
+                oidc.exchange_code("code-1", "verifier-1", self.NONCE)
+
+    def test_discovery_rejects_a_different_issuer(self) -> None:
+        with (
+            mock.patch.object(config, "SSO_ISSUER_URL", self.ISSUER),
+            mock.patch.object(config, "SSO_AUTHORIZE_URL", ""),
+            mock.patch.object(config, "SSO_TOKEN_URL", ""),
+            mock.patch.object(config, "SSO_USERINFO_URL", ""),
+            mock.patch.object(config, "SSO_JWKS_URL", ""),
+            mock.patch.object(
+                oidc,
+                "_request_json",
+                return_value={**self.config_doc, "issuer": "https://other.example/application/o/echo"},
+            ),
+        ):
+            with self.assertRaises(oidc.OidcError):
+                oidc.endpoints()
 
 
 if __name__ == "__main__":

@@ -1,12 +1,27 @@
-import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, Check, Copy, KeyRound, Loader2, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  KeyRound,
+  Loader2,
+  Lock,
+  Plus,
+  Trash2,
+  UserCheck,
+  Users,
+  UserX,
+} from "lucide-react";
 import { api, errorMessage } from "../api";
 import { cls, formatDate } from "../lib/format";
-import type { ApiKeyRecord, ProviderInfo } from "../types";
+import type { ApiKeyRecord, AuthUser, ProviderInfo } from "../types";
 
 interface AccessSettingsProps {
   canManage: boolean;
+  canManageUsers: boolean;
+  canChangePassword: boolean;
   authMethod: string | null;
+  currentUserId: string | null;
 }
 
 interface ProviderDraft {
@@ -19,9 +34,16 @@ interface ProviderMessage {
   text: string;
 }
 
-export function AccessSettings({ canManage, authMethod }: AccessSettingsProps) {
+export function AccessSettings({
+  canManage,
+  canManageUsers,
+  canChangePassword,
+  authMethod,
+  currentUserId,
+}: AccessSettingsProps) {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [keys, setKeys] = useState<ApiKeyRecord[]>([]);
+  const [users, setUsers] = useState<AuthUser[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [keyName, setKeyName] = useState("");
@@ -31,15 +53,27 @@ export function AccessSettings({ canManage, authMethod }: AccessSettingsProps) {
   const [drafts, setDrafts] = useState<Record<string, ProviderDraft>>({});
   const [providerBusy, setProviderBusy] = useState<string | null>(null);
   const [messages, setMessages] = useState<Record<string, ProviderMessage>>({});
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordMessage, setPasswordMessage] = useState<ProviderMessage | null>(null);
+  const [userBusy, setUserBusy] = useState<string | null>(null);
+  const [userMessage, setUserMessage] = useState<ProviderMessage | null>(null);
 
   const load = useCallback(async () => {
     if (!canManage) return;
     setLoading(true);
     setError(null);
     try {
-      const [providerResult, keyResult] = await Promise.all([api.providers(), api.apiKeys()]);
+      const [providerResult, keyResult, userResult] = await Promise.all([
+        api.providers(),
+        api.apiKeys(),
+        canManageUsers ? api.adminUsers() : Promise.resolve(null),
+      ]);
       setProviders(providerResult.items);
       setKeys(keyResult.items);
+      if (userResult) setUsers(userResult.items.filter((item): item is AuthUser => item !== null));
       setDrafts((previous) => {
         const next: Record<string, ProviderDraft> = {};
         for (const provider of providerResult.items) {
@@ -52,7 +86,7 @@ export function AccessSettings({ canManage, authMethod }: AccessSettingsProps) {
     } finally {
       setLoading(false);
     }
-  }, [canManage]);
+  }, [canManage, canManageUsers]);
 
   useEffect(() => {
     void load();
@@ -91,6 +125,56 @@ export function AccessSettings({ canManage, authMethod }: AccessSettingsProps) {
       setKeys((previous) => previous.filter((item) => item.id !== keyId));
     } catch (err) {
       setError(errorMessage(err));
+    }
+  };
+
+  const submitPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (passwordBusy) return;
+    setPasswordMessage(null);
+    if (newPassword.length < 12) {
+      setPasswordMessage({ tone: "error", text: "Use at least 12 characters for the new password." });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordMessage({ tone: "error", text: "The new passwords do not match." });
+      return;
+    }
+    setPasswordBusy(true);
+    try {
+      await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setPasswordMessage({
+        tone: "ok",
+        text: "Password changed. Your other sessions were signed out.",
+      });
+    } catch (err) {
+      setPasswordMessage({ tone: "error", text: errorMessage(err) });
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+
+  const toggleUser = async (user: AuthUser) => {
+    if (userBusy) return;
+    setUserBusy(user.id);
+    setUserMessage(null);
+    const nextDisabled = !user.disabled;
+    try {
+      const result = await api.updateUser(user.id, nextDisabled);
+      setUsers((previous) =>
+        previous.map((item) => (item.id === user.id ? (result.user ?? { ...item, disabled: nextDisabled }) : item)),
+      );
+      setUserMessage({
+        tone: "ok",
+        text: `${user.email} is now ${nextDisabled ? "disabled" : "active"}.`,
+      });
+    } catch (err) {
+      setUserMessage({ tone: "error", text: errorMessage(err) });
+    } finally {
+      setUserBusy(null);
     }
   };
 
@@ -195,6 +279,142 @@ export function AccessSettings({ canManage, authMethod }: AccessSettingsProps) {
           <div className="access-block">
             <div className="access-block__head">
               <div>
+                <strong>Account password</strong>
+                <p className="field-note">
+                  Change your Echo password. Changing it signs out your other browsers and devices.
+                </p>
+              </div>
+            </div>
+            {canChangePassword ? (
+              <form className="password-form" onSubmit={(event) => void submitPassword(event)}>
+                <label className="field field--compact">
+                  <span className="field__label">Current password</span>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(event) => setCurrentPassword(event.target.value)}
+                    required
+                    disabled={passwordBusy}
+                  />
+                </label>
+                <label className="field field--compact">
+                  <span className="field__label">New password</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(event) => setNewPassword(event.target.value)}
+                    minLength={12}
+                    maxLength={300}
+                    placeholder="At least 12 characters"
+                    required
+                    disabled={passwordBusy}
+                  />
+                </label>
+                <label className="field field--compact">
+                  <span className="field__label">Confirm new password</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(event) => setConfirmPassword(event.target.value)}
+                    minLength={12}
+                    maxLength={300}
+                    required
+                    disabled={passwordBusy}
+                  />
+                </label>
+                <div className="password-form__actions">
+                  <button type="submit" className="btn btn--outline btn--small" disabled={passwordBusy}>
+                    {passwordBusy ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Lock size={14} aria-hidden="true" />
+                    )}
+                    Change password
+                  </button>
+                  {passwordMessage && (
+                    <p className={cls("provider-message", passwordMessage.tone === "error" && "is-error")} role="status">
+                      {passwordMessage.text}
+                    </p>
+                  )}
+                </div>
+              </form>
+            ) : (
+              <p className="system-note">This account signs in with single sign-on. Change its password in Authentik.</p>
+            )}
+          </div>
+
+          {canManageUsers && (
+            <div className="access-block">
+              <div className="access-block__head">
+                <div>
+                  <strong>Echo users</strong>
+                  <p className="field-note">
+                    Disable an account to block its sign-in, sessions, and API keys. You can enable it again later.
+                  </p>
+                </div>
+              </div>
+
+              {users.length === 0 ? (
+                <p className="system-note">No user accounts yet.</p>
+              ) : (
+                <ul className="api-key-list">
+                  {users.map((user) => {
+                    const busy = userBusy === user.id;
+                    const isSelf = user.id === currentUserId;
+                    return (
+                      <li key={user.id}>
+                        <span className="api-key-list__icon" aria-hidden="true">
+                          <Users size={15} />
+                        </span>
+                        <div className="api-key-list__main">
+                          <strong>
+                            {user.name || user.email}
+                            {isSelf && <em className="user-you">you</em>}
+                          </strong>
+                          <span>
+                            {user.email} · {user.role === "owner" ? "Owner" : "Member"} ·{" "}
+                            {user.auth_source === "authentik" ? "Single sign-on" : "Password"} ·{" "}
+                            {user.last_login_at ? `last sign-in ${formatDate(user.last_login_at)}` : "not signed in yet"}
+                          </span>
+                        </div>
+                        <span className={cls("state-pill", user.disabled ? "state-pill--error" : "state-pill--ok")}>
+                          {user.disabled ? "Disabled" : "Active"}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--small"
+                          onClick={() => void toggleUser(user)}
+                          disabled={busy || isSelf}
+                          title={isSelf ? "You cannot disable your own account" : undefined}
+                        >
+                          {busy ? (
+                            <Loader2 size={14} className="spin" aria-hidden="true" />
+                          ) : user.disabled ? (
+                            <UserCheck size={14} aria-hidden="true" />
+                          ) : (
+                            <UserX size={14} aria-hidden="true" />
+                          )}
+                          {user.disabled ? "Enable" : "Disable"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {userMessage && (
+                <p className={cls("provider-message", userMessage.tone === "error" && "is-error")} role="status">
+                  {userMessage.text}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="access-block">
+            <div className="access-block__head">
+              <div>
                 <strong>Echo API keys</strong>
                 <p className="field-note">
                   Send a key as <code>Authorization: Bearer &lt;key&gt;</code> or <code>X-API-Key: &lt;key&gt;</code>.
@@ -271,7 +491,7 @@ export function AccessSettings({ canManage, authMethod }: AccessSettingsProps) {
               <div>
                 <strong>Provider API keys</strong>
                 <p className="field-note">
-                  Keys are encrypted in the Echo database. <code>NVIDIA_API_KEY</code>, <code>DEEPGRAM_API_KEY</code> and{" "}
+                  Keys are encrypted with AES-256-GCM in the Echo database. <code>NVIDIA_API_KEY</code>, <code>DEEPGRAM_API_KEY</code> and{" "}
                   <code>OMNIROUTE_API_KEY</code> environment variables still work as fallbacks.
                 </p>
               </div>

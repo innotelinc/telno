@@ -60,7 +60,7 @@ Echo now asks for a sign-in before showing the studio. Set a local owner account
 ECHO_ADMIN_EMAIL=you@innotel.us ECHO_ADMIN_PASSWORD='choose-a-long-password' bun run start
 ```
 
-If `ECHO_ADMIN_PASSWORD` is not set, Echo creates the owner account on the first start and writes the first password to `data/admin-password.txt`. Change `ECHO_ADMIN_PASSWORD` and restart to reset the local password. Delete that file after you save the password in a password manager.
+If `ECHO_ADMIN_PASSWORD` is not set, Echo creates the owner account on the first start and writes the first password to `data/admin-password.txt`. Delete that file after you save the password in a password manager. Echo reads `ECHO_ADMIN_EMAIL` and `ECHO_ADMIN_PASSWORD` only when the owner account does not exist yet. Change the password later in **System → Access & API keys**; changing the environment variable does not overwrite an existing password.
 
 ## Hosted access at echo.innotel.tech
 
@@ -70,8 +70,11 @@ Set these environment variables in the Echo service:
 | --- | --- |
 | `ECHO_PUBLIC_URL` | Public base URL, for example `https://echo.innotel.tech`. An `https://` URL makes session cookies `Secure`. |
 | `ECHO_ADMIN_EMAIL` | Email for the local password owner account. Default: `admin@echo.local`. |
-| `ECHO_ADMIN_PASSWORD` | Password for that local account. Echo syncs it on startup. |
+| `ECHO_ADMIN_PASSWORD` | Initial password for that local account when Echo creates it. Later password changes use **System → Access & API keys**. |
 | `ECHO_SESSION_DAYS` | Session lifetime in days. Default: `7`. |
+| `ECHO_LOGIN_MAX_ATTEMPTS` | Failed password attempts allowed per email in the window. Default: `5`. |
+| `ECHO_LOGIN_IP_MAX_ATTEMPTS` | Failed password attempts allowed per client IP in the window. Default: `20`. |
+| `ECHO_LOGIN_WINDOW_SECONDS` | Rate-limit window in seconds. Default: `900` (15 minutes). |
 | `ECHO_SECRET_KEY` | Stable secret for signed SSO state and encryption of provider keys. If unset, Echo creates `data/.echo_secret`. Keep this value stable and private. |
 | `ECHO_SSO_ENABLED` | Set to `true` to enable the Cerulean SSO button, or `false` to hide it. Default: enabled when the three `AUTHENTIK_*` values below are set. |
 | `AUTHENTIK_ISSUER_URL` | Authentik application issuer URL, for example `https://auth.innotel.us/application/o/echo/`. Echo reads `/.well-known/openid-configuration` from it. |
@@ -82,9 +85,13 @@ Set these environment variables in the Echo service:
 | `AUTHENTIK_AUTHORIZE_URL` | Optional explicit authorization endpoint when discovery is not used. |
 | `AUTHENTIK_TOKEN_URL` | Optional explicit token endpoint. |
 | `AUTHENTIK_USERINFO_URL` | Optional explicit userinfo endpoint. |
+| `AUTHENTIK_JWKS_URL` | Optional explicit signing-key (JWKS) URL when discovery is not used. |
+| `AUTHENTIK_CLOCK_SKEW_SECONDS` | Allowed clock skew for ID-token time checks. Default: `30`. |
 | `SSO_PROVIDER` | Label shown on the SSO button. Default: `Cerulean`. |
 
-In Authentik, create an OIDC provider and application for Echo with the redirect URI `https://echo.innotel.tech/api/auth/sso/callback` and scopes `openid email profile`. Cerulean SSO is used for login only: Authentik confirms the email address, Echo creates or updates a local user with source `authentik`, and Echo does not map Authentik groups or roles. All signed-in users have access to the shared Echo library. Password management, API key management and provider key settings require a password session; an API key cannot change those settings.
+In Authentik, create an OIDC provider and application for Echo with the redirect URI `https://echo.innotel.tech/api/auth/sso/callback` and scopes `openid email profile`. Cerulean SSO is used for login only: Echo validates the ID token signature against the provider JWKS, plus `iss`, `aud`, `exp`, `iat` and the request `nonce`. Echo then creates or updates a local user with source `authentik`, and does not map Authentik groups or roles. All signed-in users have access to the shared Echo library. Password management, API key management and provider key settings require a password session; an API key cannot change those settings.
+
+Echo limits repeated failed password sign-ins by email and client IP and answers `429` with `Retry-After`. Signed-in local users can change their password in **System → Access & API keys**; this signs out their other sessions. SSO accounts change their password in Authentik. The owner also sees the **Echo users** list there and can disable or enable accounts. A disabled account cannot sign in with a password or SSO, its sessions are deleted, and its API keys are rejected. The owner cannot disable their own account, and Echo keeps at least one active owner.
 
 API keys are managed in **System → Access & API keys**. Copy the key when Echo shows it, because it is stored only as a hash. Send it as `Authorization: Bearer <key>` or `X-API-Key: <key>`. In Telno, set `ECHO_API_KEY` so Telno can call Echo while Echo requires login.
 
@@ -98,7 +105,7 @@ When Echo runs behind a reverse proxy, keep HTTPS at the proxy and set `ECHO_PUB
 4. Go to **Studio**, select the voice, pick an engine, and type or paste your script. Long scripts split automatically at sentence breaks.
 5. Press **Generate**. You can follow progress, cancel, and play or download the result when it finishes.
 6. Find past recordings in **Library**, where you can replay, download, reuse the script and settings, or delete them.
-7. **System** shows hardware, memory, installed engines, lets you prepare an engine before generating, and holds **Access & API keys** for Echo API keys and provider keys.
+7. **System** shows hardware, memory, installed engines, lets you prepare an engine before generating, and holds **Access & API keys** for your password, the owner's user controls, Echo API keys and provider keys.
 
 ## Consent recordings
 
@@ -126,7 +133,7 @@ Open **System → Access & API keys** to save API keys for:
 | Deepgram | `https://api.deepgram.com` | `DEEPGRAM_API_KEY`, `DEEPGRAM_BASE_URL` |
 | OmniRoute gateway | `https://gateway.innotel.us/v1` | `OMNIROUTE_API_KEY`, `OMNIROUTE_BASE_URL` |
 
-Saved keys are encrypted with a key derived from `ECHO_SECRET_KEY` (or `data/.echo_secret`) and are never returned by the API; Echo only shows a short hint such as `••••1234`. **Test connection** calls the provider's model or project endpoint with the saved key. Environment variables work as fallbacks when no key is saved in Echo. Changing `ECHO_SECRET_KEY` or deleting `data/.echo_secret` makes saved provider keys unreadable; save them again after a secret change.
+Saved keys are encrypted with AES-256-GCM using a key derived from `ECHO_SECRET_KEY` (or `data/.echo_secret`) with HKDF-SHA256 and a fresh random nonce for each value. They are never returned by the API; Echo only shows a short hint such as `••••1234`. Keys saved with Echo's older custom cipher format (`v1:`) are not readable after this upgrade; save those keys again. **Test connection** calls the provider's model or project endpoint with the saved key. Environment variables work as fallbacks when no key is saved in Echo. Changing `ECHO_SECRET_KEY` or deleting `data/.echo_secret` makes saved provider keys unreadable; save them again after a secret change.
 
 ## Engines
 

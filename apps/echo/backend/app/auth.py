@@ -1,13 +1,16 @@
-"""Password login, sessions, API keys, and signed SSO state."""
+"""Password login, sessions, API keys, rate limits, and signed SSO state."""
 
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
 import logging
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -49,12 +52,86 @@ def verify_password(password: str, stored: str) -> bool:
             "sha256", password.encode("utf-8"), salt, int(iterations)
         )
         return hmac.compare_digest(actual, expected)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, binascii.Error):
         return False
 
 
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+# ----------------------------------------------------------- rate limiting
+
+
+class AttemptLimiter:
+    """Sliding-window failed-attempt limiter for password checks."""
+
+    def __init__(self, key_limit: int, window_seconds: int, ip_limit: int | None = None):
+        self.key_limit = max(1, int(key_limit))
+        self.window_seconds = max(1, int(window_seconds))
+        self.ip_limit = max(1, int(ip_limit)) if ip_limit else None
+        self._events: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def _prune_locked(self, key: str, now: float) -> list[float]:
+        cutoff = now - self.window_seconds
+        events = [stamp for stamp in self._events.get(key, []) if stamp > cutoff]
+        if events:
+            self._events[key] = events
+        else:
+            self._events.pop(key, None)
+        return events
+
+    def _retry_locked(self, bucket: str, limit: int | None, now: float) -> float:
+        if not limit:
+            return 0.0
+        events = self._prune_locked(bucket, now)
+        if len(events) < limit:
+            return 0.0
+        return max(1.0, events[0] + self.window_seconds - now)
+
+    def check(self, key: str, ip: str | None = None) -> float:
+        """Return seconds to wait when a limit is reached, or 0 when allowed."""
+        now = time.monotonic()
+        with self._lock:
+            wait = self._retry_locked(f"key:{key}", self.key_limit, now)
+            if not wait and ip:
+                wait = self._retry_locked(f"ip:{ip}", self.ip_limit, now)
+            return wait
+
+    def record_failure(self, key: str, ip: str | None = None) -> None:
+        now = time.monotonic()
+        with self._lock:
+            for bucket, limit in (
+                (f"key:{key}", self.key_limit),
+                (f"ip:{ip}", self.ip_limit),
+            ):
+                if not ip and bucket.startswith("ip:"):
+                    continue
+                if not limit:
+                    continue
+                events = self._prune_locked(bucket, now)
+                events.append(now)
+                self._events[bucket] = events[-max(limit * 2, limit) :]
+
+    def clear(self, key: str) -> None:
+        with self._lock:
+            self._events.pop(f"key:{key}", None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._events.clear()
+
+
+login_limiter = AttemptLimiter(
+    config.LOGIN_MAX_ATTEMPTS, config.LOGIN_WINDOW_SECONDS, config.LOGIN_IP_MAX_ATTEMPTS
+)
+password_change_limiter = AttemptLimiter(
+    5, config.LOGIN_WINDOW_SECONDS, None
+)
+
+
+# ------------------------------------------------------------------ users
 
 
 def public_user(row: Any) -> dict[str, Any]:
@@ -67,10 +144,10 @@ def public_user(row: Any) -> dict[str, Any]:
         "role": data.get("role", "member"),
         "created_at": data.get("created_at"),
         "last_login_at": data.get("last_login_at"),
+        "disabled": bool(data.get("disabled", 0)),
+        "disabled_at": data.get("disabled_at"),
+        "has_password": bool(data.get("password_hash", "")),
     }
-
-
-# ------------------------------------------------------------------ users
 
 
 def get_user_by_email(email: str) -> dict[str, Any] | None:
@@ -85,6 +162,12 @@ def get_user_by_id(user_id: str) -> dict[str, Any] | None:
     with connect() as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     return dict(row) if row else None
+
+
+def list_users() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM users ORDER BY created_at ASC, email ASC").fetchall()
+    return [public_user(row) for row in rows]
 
 
 def _user_count() -> int:
@@ -114,7 +197,11 @@ def create_user(
 
 
 def ensure_owner_account() -> dict[str, Any] | None:
-    """Create or sync the configured local owner account for password login."""
+    """Create the configured local owner account when it does not exist yet.
+
+    An existing password is never overwritten from the environment, so a
+    password changed in Echo survives restarts.
+    """
     email = config.ADMIN_EMAIL
     if not email:
         return None
@@ -146,14 +233,6 @@ def ensure_owner_account() -> dict[str, Any] | None:
         else:
             logger.info("Created owner account %s from ECHO_ADMIN_PASSWORD", email)
         return user
-    if password and existing.get("auth_source") == "local":
-        if not verify_password(password, existing.get("password_hash", "")):
-            with connect() as conn:
-                conn.execute(
-                    "UPDATE users SET password_hash = ? WHERE id = ?",
-                    (hash_password(password), existing["id"]),
-                )
-            existing = get_user_by_id(existing["id"])
     return existing
 
 
@@ -161,7 +240,7 @@ def upsert_sso_user(email: str, name: str = "") -> dict[str, Any]:
     email = email.strip().lower()
     existing = get_user_by_email(email)
     if existing:
-        if name and name != existing.get("name"):
+        if name and name != existing.get("name") and not existing.get("disabled"):
             with connect() as conn:
                 conn.execute("UPDATE users SET name = ? WHERE id = ?", (name, existing["id"]))
             existing = get_user_by_id(existing["id"])
@@ -172,6 +251,37 @@ def upsert_sso_user(email: str, name: str = "") -> dict[str, Any]:
 def touch_login(user_id: str) -> None:
     with connect() as conn:
         conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (now_iso(), user_id))
+
+
+def update_password(user_id: str, new_password: str) -> bool:
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (hash_password(new_password), user_id),
+        )
+    return cur.rowcount > 0
+
+
+def set_user_disabled(user_id: str, disabled: bool) -> dict[str, Any] | None:
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE users SET disabled = ?, disabled_at = ? WHERE id = ?",
+            (1 if disabled else 0, now_iso() if disabled else None, user_id),
+        )
+        if cur.rowcount and disabled:
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    if cur.rowcount == 0:
+        return None
+    return get_user_by_id(user_id)
+
+
+def count_active_owners(exclude_id: str = "") -> int:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND disabled = 0 AND id <> ?",
+            (exclude_id,),
+        ).fetchone()
+    return int(row["n"])
 
 
 # --------------------------------------------------------------- sessions
@@ -198,6 +308,11 @@ def create_session(user_id: str) -> str:
     return token
 
 
+def delete_user_sessions(user_id: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+
 def session_user(token: str) -> dict[str, Any] | None:
     if not token:
         return None
@@ -212,6 +327,9 @@ def session_user(token: str) -> dict[str, Any] | None:
             (digest,),
         ).fetchone()
         if not row:
+            return None
+        if int(row["disabled"] or 0):
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (digest,))
             return None
         if str(row["expires_at"]) <= now_iso():
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (digest,))
@@ -289,7 +407,7 @@ def api_key_user(raw_key: str) -> dict[str, Any] | None:
             SELECT u.*, k.id AS api_key_id, k.name AS api_key_name,
                    k.prefix AS api_key_prefix
             FROM api_keys k JOIN users u ON u.id = k.user_id
-            WHERE k.key_hash = ?
+            WHERE k.key_hash = ? AND u.disabled = 0
             """,
             (digest,),
         ).fetchone()
@@ -330,7 +448,7 @@ def read_sso_state(token: str) -> dict[str, Any] | None:
     try:
         raw = _b64decode(raw_b64)
         signature = _b64decode(sig_b64)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, binascii.Error):
         return None
     expected = hmac.new(
         config.secret_key().encode("utf-8"), b"sso:" + raw, hashlib.sha256

@@ -97,6 +97,15 @@ class ApiKeyCreate(BaseModel):
     name: str = Field(default="API key", max_length=80)
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=300)
+    new_password: str = Field(min_length=12, max_length=300)
+
+
+class UserStatusUpdate(BaseModel):
+    disabled: bool
+
+
 class ProviderUpdate(BaseModel):
     api_key: str | None = Field(default=None, max_length=500)
     base_url: str | None = Field(default=None, max_length=300)

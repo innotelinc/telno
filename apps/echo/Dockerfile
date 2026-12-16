@@ -42,7 +42,8 @@ RUN pip install --no-cache-dir \
       "python-multipart>=0.0.9" \
       "soundfile>=0.12" \
       "scipy>=1.11" \
-      "librosa>=0.10"
+      "librosa>=0.10" \
+      "PyJWT[crypto]>=2.8,<3"
 
 ENV ECHO_DATA_DIR=/data \
     ECHO_HOST=0.0.0.0 \

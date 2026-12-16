@@ -432,7 +432,13 @@ export function SystemPage({ system, auth, onRefresh, onSystemChange, notify }: 
         </div>
       </div>
 
-      <AccessSettings canManage={auth?.auth_method === "session"} authMethod={auth?.auth_method ?? null} />
+      <AccessSettings
+        canManage={auth?.auth_method === "session"}
+        canManageUsers={Boolean(auth?.can_manage_users ?? auth?.user?.role === "owner")}
+        canChangePassword={Boolean(auth?.can_change_password ?? auth?.user?.has_password)}
+        authMethod={auth?.auth_method ?? null}
+        currentUserId={auth?.user?.id ?? null}
+      />
     </div>
   );
 }

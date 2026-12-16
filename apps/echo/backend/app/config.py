@@ -31,6 +31,9 @@ COOKIE_SECURE = PUBLIC_URL.startswith("https://")
 ADMIN_EMAIL = os.getenv("ECHO_ADMIN_EMAIL", "admin@echo.local").strip().lower()
 ADMIN_PASSWORD = os.getenv("ECHO_ADMIN_PASSWORD", "")
 SESSION_DAYS = int(os.getenv("ECHO_SESSION_DAYS", "7"))
+LOGIN_MAX_ATTEMPTS = int(os.getenv("ECHO_LOGIN_MAX_ATTEMPTS", "5"))
+LOGIN_WINDOW_SECONDS = int(os.getenv("ECHO_LOGIN_WINDOW_SECONDS", "900"))
+LOGIN_IP_MAX_ATTEMPTS = int(os.getenv("ECHO_LOGIN_IP_MAX_ATTEMPTS", "20"))
 SECRET_FILE = DATA_DIR / ".echo_secret"
 SECRET_KEY_ENV = os.getenv("ECHO_SECRET_KEY", os.getenv("ECHO_SESSION_SECRET", ""))
 
@@ -43,6 +46,8 @@ SSO_SCOPES = os.getenv("AUTHENTIK_SCOPES", "openid email profile")
 SSO_AUTHORIZE_URL = os.getenv("AUTHENTIK_AUTHORIZE_URL", "")
 SSO_TOKEN_URL = os.getenv("AUTHENTIK_TOKEN_URL", "")
 SSO_USERINFO_URL = os.getenv("AUTHENTIK_USERINFO_URL", "")
+SSO_JWKS_URL = os.getenv("AUTHENTIK_JWKS_URL", "")
+SSO_CLOCK_SKEW_SECONDS = int(os.getenv("AUTHENTIK_CLOCK_SKEW_SECONDS", "30"))
 SSO_ENABLED = _env_bool(
     "ECHO_SSO_ENABLED",
     bool(SSO_ISSUER_URL and SSO_CLIENT_ID and SSO_CLIENT_SECRET),
@@ -50,7 +55,7 @@ SSO_ENABLED = _env_bool(
 
 
 def secret_key() -> str:
-    """Stable key for signed SSO state and encrypted provider keys."""
+    """Stable key for signed SSO state and provider-key encryption."""
     if SECRET_KEY_ENV:
         return SECRET_KEY_ENV
     try:

@@ -55,6 +55,9 @@ export interface AuthUser {
   role: string;
   created_at: string | null;
   last_login_at: string | null;
+  disabled?: boolean;
+  disabled_at?: string | null;
+  has_password?: boolean;
 }
 
 export interface AuthState {
@@ -62,6 +65,8 @@ export interface AuthState {
   user: AuthUser | null;
   auth_method: "session" | "api_key" | null;
   api_key: { id: string; name: string; prefix: string } | null;
+  can_manage_users?: boolean;
+  can_change_password?: boolean;
   sso: { enabled: boolean; provider: string; login_url: string | null };
 }
 
