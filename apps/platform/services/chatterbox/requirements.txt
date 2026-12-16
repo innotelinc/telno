@@ -1,0 +1,5 @@
+# Nano support (ChatterboxTurboTTS.from_pretrained(..., nano=True)) landed after
+# the 0.1.7 PyPI release; pin the upstream commit that added it.
+chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox.git@5de7a54aa4e5e2baadb0182dde554908b48b85c2
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1

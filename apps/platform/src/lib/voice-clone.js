@@ -1,68 +1,100 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { db_, newId, now } from '../db/index.js';
+import { config } from '../config.js';
+import { badRequest, notFound } from './errors.js';
 import { getSecret } from './vault.js';
 
 /**
- * A voice cloned from one short recording.
+ * A voice cloned from a recording.
  *
- * The platform has always spoken a greeting in one of its own voices. A clone is
- * the exception: a customer's own voice, learned by a provider from a recording
- * they supplied, and used when that line greets a caller.
+ * The platform owns the row, the account, the consent record and the sample.
+ * Two providers can learn the voice:
  *
- * Two halves, and only one of them is ours:
+ *   chatterbox   a local Chatterbox service (MIT). It runs zero-shot TTS from
+ *                the stored reference clip and can convert audio with
+ *                ChatterboxVC. No sample leaves the deployment.
+ *   elevenlabs   the original hosted provider behind ELEVENLABS_API_KEY.
  *
- *   provider   learns the voice and synthesises speech in it. ElevenLabs is the
- *              only one configured here, behind ELEVENLABS_API_KEY in the vault
- *              or the environment. Nothing is cloned without a key.
- *   platform   owns the row, the account it belongs to, and the name shown in
- *              the panel. `clone:<id>` is what a line stores in greeting_voice,
- *              so deleting the row stops the clone being used even if the
- *              provider still keeps the voice.
- *
- * The audio is returned as the one format Asterisk plays: 8 kHz mono 16-bit WAV.
- * The provider is asked for 8 kHz raw PCM so no transcode is needed on the box.
+ * A clone is never created without an explicit consent record. A sample of
+ * someone other than the account holder needs that speaker's own recorded
+ * consent too; a checkbox cannot consent on their behalf.
  */
 
 const apiUrl = () => (process.env.ELEVENLABS_API_URL || 'https://api.elevenlabs.io/v1').replace(/\/+$/, '');
 const apiKey = () => getSecret('ELEVENLABS_API_KEY') || process.env.ELEVENLABS_API_KEY || '';
 const model = () => process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2';
 
-/** Whether a key is present. Nothing here reads the key out. */
-export const cloneConfigured = () => !!apiKey();
+const chatterboxUrl = () => String(process.env.CHATTERBOX_URL || process.env.VOICE_CLONE_URL || '').replace(/\/+$/, '');
+const chatterboxModel = () => process.env.CHATTERBOX_MODEL || 'nano';
+const chatterboxToken = () => process.env.CHATTERBOX_API_KEY || '';
 
-export const ECHOFORM_EXPORT_FORMAT = 'echoform.voice.v1';
+/** The WebSocket target for live chunked conversion, or null when unset. */
+export const chatterboxStreamTarget = () => {
+  const base = chatterboxUrl();
+  if (!base) return null;
+  return {
+    url: `${base.replace(/^http/i, 'ws')}/convert/stream`,
+    headers: chatterboxToken() ? { authorization: `Bearer ${chatterboxToken()}` } : {},
+  };
+};
+
+/** Which provider a new clone will use. Empty means cloning is off. */
+export const cloneProvider = () => {
+  const wanted = String(process.env.VOICE_CLONE_PROVIDER || '').trim().toLowerCase();
+  if (wanted === 'chatterbox') return chatterboxUrl() ? 'chatterbox' : '';
+  if (wanted === 'elevenlabs') return apiKey() ? 'elevenlabs' : '';
+  if (chatterboxUrl()) return 'chatterbox';
+  return apiKey() ? 'elevenlabs' : '';
+};
+
+/** Whether a key or local service is present. Never reads the key out. */
+export const cloneConfigured = () => !!cloneProvider();
+
+/* --------------------------------------------------------- Echo import -- */
+
+/** Echo (innotelinc/echo) is a local voice studio; import its voices here. */
+const echoUrl = () => String(process.env.ECHO_URL || '').replace(/\/+$/, '');
+export const echoConfigured = () => !!echoUrl();
+
+
+export const ECHO_EXPORT_FORMAT = 'echo.voice.v1';
+const ECHO_EXPORT_FORMATS = new Set([ECHO_EXPORT_FORMAT, 'echoform.voice.v1']);
 
 /**
- * Read a voice exported from Echoform (.echoform.json).
+ * Read a voice exported from Echo (.echo.json, or a legacy .echoform.json).
  *
- * Echoform cleans and scores a reference clip on the local machine, then
- * exports the clip with its consent note and the WAV in base64. This checks
- * the shape before anything reaches the provider, so a wrong file gets a
- * sentence instead of a failed provider call.
+ * Echo cleans and scores a reference clip on the local machine, then exports
+ * the clip with its consent note and the WAV in base64. This checks the shape
+ * before anything reaches the provider, so a wrong file gets a sentence
+ * instead of a failed provider call.
  */
-export function parseEchoformExport(input) {
+export function parseEchoExport(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('That file is not an Echoform voice export');
+    throw new Error('That file is not an Echo voice export');
   }
-  if (input.format !== ECHOFORM_EXPORT_FORMAT) {
-    throw new Error(`That file is not an Echoform voice export (expected format ${ECHOFORM_EXPORT_FORMAT})`);
+  if (!ECHO_EXPORT_FORMATS.has(input.format)) {
+    throw new Error(`That file is not an Echo voice export (expected format ${ECHO_EXPORT_FORMAT})`);
   }
   const voice = input.voice && typeof input.voice === 'object' ? input.voice : {};
   const sample = input.sample && typeof input.sample === 'object' ? input.sample : {};
   const raw = String(sample.base64 || '')
     .replace(/^data:[^;]+;base64,/, '')
     .replace(/\s+/g, '');
-  if (!raw) throw new Error('The Echoform export has no audio sample');
+  if (!raw) throw new Error('The Echo export has no audio sample');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw) || raw.length % 4 !== 0) {
-    throw new Error('The Echoform export audio sample is not valid base64');
+    throw new Error('The Echo export audio sample is not valid base64');
   }
   const buffer = Buffer.from(raw, 'base64');
-  if (!buffer.length) throw new Error('The Echoform export has no audio sample');
+  if (!buffer.length) throw new Error('The Echo export has no audio sample');
   if (buffer.length > 4 * 1024 * 1024) throw new Error('A voice sample must be 4 MB or smaller');
   if (
     buffer.subarray(0, 4).toString('ascii') !== 'RIFF' ||
     buffer.subarray(8, 12).toString('ascii') !== 'WAVE'
   ) {
-    throw new Error('The Echoform export audio sample is not a WAV file');
+    throw new Error('The Echo export audio sample is not a WAV file');
   }
   return {
     name: String(voice.name || '').trim().slice(0, 60) || 'Cloned voice',
@@ -73,6 +105,132 @@ export function parseEchoformExport(input) {
   };
 }
 
+const ECHO_CONSENT_TYPES = new Set(['self', 'permission', 'synthetic']);
+const echoConsentType = (value) => {
+  const type = String(value || 'self').trim().toLowerCase();
+  return ECHO_CONSENT_TYPES.has(type) ? type : 'self';
+};
+
+async function echoRequest(path, timeoutMs = 20_000) {
+  const base = echoUrl();
+  if (!base) throw badRequest('Echo is not configured: set ECHO_URL to the Echo server');
+  let response;
+  try {
+    response = await fetch(`${base}${path}`, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    throw new Error(`Echo could not be reached (${err.message})`);
+  }
+  if (!response.ok) {
+    const raw = await response.text().catch(() => '');
+    let detail = '';
+    try {
+      detail = JSON.parse(raw)?.detail || '';
+    } catch {
+      detail = raw;
+    }
+    throw new Error(`Echo answered ${response.status}${detail ? ` (${String(detail).slice(0, 200)})` : ''}`);
+  }
+  return response;
+}
+
+/** List the voices saved in Echo, marking any already imported by this account. */
+export async function listEchoVoices(accountId) {
+  if (!echoConfigured()) return [];
+  const response = await echoRequest('/api/voices');
+  const voices = await response.json().catch(() => null);
+  if (!Array.isArray(voices)) throw new Error('Echo returned an unexpected voice list');
+  const imported = new Map(
+    db_
+      .all(
+        "SELECT id, source_id FROM voice_clones WHERE account_id = ? AND source = 'echo' AND source_id <> ''",
+        [accountId]
+      )
+      .map((row) => [row.source_id, row.id])
+  );
+  return voices
+    .filter((voice) => voice && voice.id)
+    .map((voice) => ({
+      id: String(voice.id),
+      name: String(voice.name || 'Echo voice').slice(0, 60),
+      description: String(voice.description || '').slice(0, 240),
+      language: String(voice.language || 'en').slice(0, 12),
+      consentType: echoConsentType(voice.consent_type),
+      consentNote: String(voice.consent_note || '').slice(0, 240),
+      durationSeconds: Number(voice.duration_s) || 0,
+      qualityScore: Number.isFinite(Number(voice.quality_score)) ? Number(voice.quality_score) : null,
+      qualityLabel: String(voice.quality_label || ''),
+      createdAt: String(voice.created_at || ''),
+      importedCloneId: imported.get(String(voice.id)) || '',
+    }));
+}
+
+/**
+ * Import one Echo voice as a Telno clone. The reference clip and its
+ * Echo consent record are copied into the clone; a voice marked as someone
+ * else's also needs the speaker's own recorded consent, the same rule as any
+ * other clone on this platform.
+ */
+export async function importEchoVoice({ accountId, actor = '', voiceId, name = '', consentAudio = null }) {
+  const id = String(voiceId || '').trim();
+  if (!id) throw badRequest('Choose an Echo voice to import');
+  if (!echoConfigured()) throw badRequest('Echo is not configured: set ECHO_URL to the Echo server');
+  const existing = db_.get(
+    "SELECT * FROM voice_clones WHERE account_id = ? AND source = 'echo' AND source_id = ?",
+    [accountId, id]
+  );
+  if (existing) return { clone: view(existing), existing: true };
+
+  const listResponse = await echoRequest('/api/voices');
+  const voices = await listResponse.json().catch(() => null);
+  if (!Array.isArray(voices)) throw new Error('Echo returned an unexpected voice list');
+  const voice = voices.find((entry) => String(entry?.id || '') === id);
+  if (!voice) throw notFound('That voice is not in Echo');
+
+  const audioResponse = await echoRequest(`/api/voices/${encodeURIComponent(id)}/reference`, 30_000);
+  const buffer = Buffer.from(await audioResponse.arrayBuffer());
+  if (!buffer.length) throw new Error('Echo returned no audio for that voice');
+  if (buffer.length > 4 * 1024 * 1024) throw badRequest('That Echo voice sample is too large to import');
+
+  const type = echoConsentType(voice.consent_type);
+  const note = String(voice.consent_note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  let speaker = 'self';
+  let statement;
+  if (type === 'permission') {
+    speaker = 'other';
+    statement = `Echo permission record: the speaker gave this account permission to clone their voice.${note ? ` Note: ${note}` : ''}`;
+  } else if (type === 'synthetic') {
+    statement = `Synthetic voice from Echo. This is not a real person's voice and the account has the right to use it.${note ? ` Note: ${note}` : ''}`;
+  } else {
+    statement = `Echo permission record: this is the account holder's own voice, saved with their consent.${note ? ` Note: ${note}` : ''}`;
+  }
+  const cleanName =
+    String(name || voice.name || 'Echo voice')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60) || 'Echo voice';
+
+  const clone = await createClone({
+    accountId,
+    name: cleanName,
+    buffer,
+    mime: 'audio/wav',
+    actor,
+    consent: { confirmed: true, speaker, statement },
+    consentAudio: type === 'permission' ? consentAudio : null,
+    source: 'echo',
+    sourceId: id,
+  });
+  return { clone, existing: false };
+}
+
+const cloneRoot = () => resolve(config.dataDir, 'voice-clones');
+const cloneDir = (id) => join(cloneRoot(), String(id).replace(/[^A-Za-z0-9_-]/g, ''));
+const samplePath = (id) => join(cloneDir(id), 'sample.wav');
+const consentPath = (id) => join(cloneDir(id), 'consent.wav');
+
 const view = (row) => ({
   id: row.id,
   name: row.name,
@@ -80,6 +238,16 @@ const view = (row) => ({
   voice: `clone:${row.id}`,
   provider: row.provider,
   createdBy: row.created_by || '',
+  source: row.source || 'telno',
+  sourceId: row.source_id || '',
+  consent: {
+    recorded: !!row.consent_at,
+    speaker: row.consent_speaker || '',
+    statement: row.consent_statement || '',
+    by: row.consent_by || '',
+    at: row.consent_at || '',
+    evidence: !!row.consent_evidence,
+  },
   createdAt: row.created_at,
 });
 
@@ -104,66 +272,192 @@ async function failure(response, what) {
   return `${what}: the provider answered ${response.status}${text ? ` (${text})` : ''}`;
 }
 
+async function chatterboxFailure(response, what) {
+  const raw = await response.text().catch(() => '');
+  let message = '';
+  try {
+    const parsed = JSON.parse(raw);
+    message = parsed?.detail || parsed?.message || parsed?.error || '';
+  } catch {
+    message = raw;
+  }
+  return `${what}: the local voice service answered ${response.status}${message ? ` (${String(message).slice(0, 200)})` : ''}`;
+}
+
+/** Make a provider-neutral WAV sample. sox is optional; a WAV passes through. */
+/** Resample and mix a sample to the mono WAV the local provider expects. */
+export function prepareSample(buffer, rate = 24000) {
+  return toWav(buffer, rate);
+}
+
+function toWav(buffer, rate = 24000) {
+  const dir = mkdtempSync(join(tmpdir(), 'telno-clone-'));
+  const input = join(dir, 'in.wav');
+  const output = join(dir, 'out.wav');
+  try {
+    writeFileSync(input, buffer);
+    const sox = spawnSync('sox', [input, '-r', String(rate), '-c', '1', '-b', '16', output], { timeout: 20_000 });
+    if (sox.status === 0) {
+      const converted = readFileSync(output);
+      if (converted.length) return converted;
+    }
+    return buffer;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function consentFrom(raw, evidence) {
+  if (!raw || typeof raw !== 'object') throw badRequest('Consent is required before a voice can be cloned');
+  if (raw.confirmed !== true) throw badRequest('Confirm that the speaker consented before cloning');
+  const speaker = raw.speaker === 'other' ? 'other' : raw.speaker === 'self' ? 'self' : '';
+  if (!speaker) throw badRequest('Choose whether this is your own voice or someone else’s');
+  const statement = String(raw.statement || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
+  if (statement.length < 20) throw badRequest('A consent statement is required');
+  if (speaker === 'other' && !(Buffer.isBuffer(evidence) && evidence.length)) {
+    throw badRequest('Upload the speaker’s own recorded consent before cloning someone else’s voice');
+  }
+  return { speaker, statement };
+}
+
+async function chatterboxPost(path, payload, timeoutMs = 120_000) {
+  const base = chatterboxUrl();
+  if (!base) throw new Error('the local Chatterbox service is not configured');
+  let response;
+  try {
+    response = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(chatterboxToken() ? { authorization: `Bearer ${chatterboxToken()}` } : {}),
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    throw new Error(`the local voice service could not be reached (${err.message})`);
+  }
+  if (!response.ok) throw new Error(await chatterboxFailure(response, 'Voice cloning'));
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (!buffer.length) throw new Error('the local voice service returned no audio');
+  return buffer;
+}
+
 /**
  * Learn a voice from a recording and keep it against the account.
  *
- * `buffer` is a WAV. The provider accepts several formats; WAV is what the page
- * can produce from any browser's recorder, so that is the one it sends.
+ * `buffer` is the sample; WAV is what the page produces, and sox normalises
+ * other formats when it is installed. `consent` is required for every clone.
+ * When the speaker is someone other than the account holder, `consentAudio`
+ * must carry the speaker's own recorded permission.
  */
-export async function createClone({ accountId, name, buffer, mime = 'audio/wav', actor = '', consentNote = '' }) {
-  if (!cloneConfigured()) {
-    throw new Error('Voice cloning is not configured: store ELEVENLABS_API_KEY in the vault (Settings) or the environment');
+export async function createClone({
+  accountId,
+  name,
+  buffer,
+  mime = 'audio/wav',
+  actor = '',
+  consent,
+  consentAudio = null,
+  source = 'telno',
+  sourceId = '',
+}) {
+  const provider = cloneProvider();
+  if (!provider) {
+    throw new Error(
+      'Voice cloning is not configured: set CHATTERBOX_URL for the local Chatterbox service or store ELEVENLABS_API_KEY in the vault (Settings) or the environment'
+    );
   }
-  if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error('Record or choose a sample first');
-  if (buffer.length > 4 * 1024 * 1024) throw new Error('A voice sample must be 4 MB or smaller');
+  if (!Buffer.isBuffer(buffer) || !buffer.length) throw badRequest('Record or choose a sample first');
+  if (buffer.length > 4 * 1024 * 1024) throw badRequest('A voice sample must be 4 MB or smaller');
+  const accepted = consentFrom(consent, consentAudio);
   const clean = String(name || '').trim().slice(0, 60) || 'Cloned voice';
-
-  const form = new FormData();
-  form.append('name', clean);
-  form.append('files', new Blob([buffer], { type: mime }), 'sample.wav');
-  const note = String(consentNote || '').trim().slice(0, 200);
-  form.append(
-    'description',
-    `Cloned from a recording supplied by ${actor || 'the account'} on ${now().slice(0, 10)}.${note ? ` Consent: ${note}.` : ''}`
-  );
-
-  let response;
-  try {
-    response = await fetch(`${apiUrl()}/voices/add`, {
-      method: 'POST',
-      headers: { 'xi-api-key': apiKey() },
-      body: form,
-      signal: AbortSignal.timeout(120_000),
-    });
-  } catch (err) {
-    throw new Error(`Voice cloning: the provider could not be reached (${err.message})`);
-  }
-  if (!response.ok) throw new Error(await failure(response, 'Voice cloning'));
-  const body = await response.json().catch(() => null);
-  if (!body?.voice_id) throw new Error('Voice cloning: the provider returned no voice id');
-
   const id = newId('vc_');
-  db_.run(
-    `INSERT INTO voice_clones (id, account_id, name, provider, provider_voice, created_by, created_at)
-     VALUES (?, ?, ?, 'elevenlabs', ?, ?, ?)`,
-    [id, accountId, clean, String(body.voice_id), String(actor || '').slice(0, 120), now()]
-  );
-  return view(db_.get('SELECT * FROM voice_clones WHERE id = ?', [id]));
+  const dir = cloneDir(id);
+  mkdirSync(dir, { recursive: true });
+  const at = now();
+  let providerVoice = '';
+  let evidence = '';
+
+  try {
+    if (provider === 'chatterbox') {
+      writeFileSync(samplePath(id), toWav(buffer, 24000));
+      providerVoice = 'sample.wav';
+    } else {
+      const form = new FormData();
+      form.append('name', clean);
+      form.append('files', new Blob([buffer], { type: mime }), 'sample.wav');
+      form.append(
+        'description',
+        `Cloned from a recording supplied by ${actor || 'the account'} on ${at.slice(0, 10)} with recorded consent.`
+      );
+
+      let response;
+      try {
+        response = await fetch(`${apiUrl()}/voices/add`, {
+          method: 'POST',
+          headers: { 'xi-api-key': apiKey() },
+          body: form,
+          signal: AbortSignal.timeout(120_000),
+        });
+      } catch (err) {
+        throw new Error(`Voice cloning: the provider could not be reached (${err.message})`);
+      }
+      if (!response.ok) throw new Error(await failure(response, 'Voice cloning'));
+      const body = await response.json().catch(() => null);
+      if (!body?.voice_id) throw new Error('Voice cloning: the provider returned no voice id');
+      providerVoice = String(body.voice_id);
+    }
+
+    if (Buffer.isBuffer(consentAudio) && consentAudio.length) {
+      writeFileSync(consentPath(id), toWav(consentAudio, 16000));
+      evidence = 'consent.wav';
+    }
+
+    db_.run(
+      `INSERT INTO voice_clones
+        (id, account_id, name, provider, provider_voice, created_by,
+         consent_statement, consent_speaker, consent_by, consent_at, consent_evidence,
+         source, source_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        accountId,
+        clean,
+        provider,
+        providerVoice,
+        String(actor || '').slice(0, 120),
+        accepted.statement,
+        accepted.speaker,
+        String(actor || '').slice(0, 120),
+        at,
+        evidence,
+        String(source || 'telno').slice(0, 40),
+        String(sourceId || '').slice(0, 120),
+        at,
+      ]
+    );
+    return view(db_.get('SELECT * FROM voice_clones WHERE id = ?', [id]));
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 /**
  * Forget a clone.
  *
  * The row goes first: a provider that is unreachable must not leave a line
- * pointing at a voice nobody can delete. The provider delete is best effort and
- * its failure is reported to the caller, not hidden.
+ * pointing at a voice nobody can delete. Local samples are removed with the
+ * row; the hosted provider delete is best effort and its failure is reported.
  */
 export async function removeClone(accountId, id) {
   const row = db_.get('SELECT * FROM voice_clones WHERE id = ? AND account_id = ?', [String(id), accountId]);
   if (!row) return { removed: false, providerError: '' };
   db_.run('DELETE FROM voice_clones WHERE id = ?', [row.id]);
+  rmSync(cloneDir(row.id), { recursive: true, force: true });
   let providerError = '';
-  if (cloneConfigured()) {
+  if (row.provider === 'elevenlabs' && apiKey()) {
     try {
       const response = await fetch(`${apiUrl()}/voices/${encodeURIComponent(row.provider_voice)}`, {
         method: 'DELETE',
@@ -205,9 +499,30 @@ function pcmToWav(pcm, sampleRate = 8000, channels = 1) {
  * a greeting does when its voice has been deleted.
  */
 export async function speakClone(token, text) {
-  if (!cloneConfigured()) throw new Error('no provider key');
   const row = db_.get('SELECT * FROM voice_clones WHERE id = ?', [String(token)]);
   if (!row) throw new Error('that cloned voice no longer exists');
+
+  if (row.provider === 'chatterbox') {
+    if (!chatterboxUrl()) throw new Error('the local Chatterbox service is not configured');
+    let reference;
+    try {
+      reference = readFileSync(samplePath(row.id));
+    } catch {
+      throw new Error('the stored voice sample is missing');
+    }
+    return chatterboxPost(
+      '/synthesize',
+      {
+        text,
+        reference_base64: reference.toString('base64'),
+        model: chatterboxModel(),
+      },
+      120_000
+    );
+  }
+
+  if (row.provider !== 'elevenlabs') throw new Error(`that cloned voice uses an unsupported provider (${row.provider})`);
+  if (!apiKey()) throw new Error('no provider key');
   let response;
   try {
     response = await fetch(
@@ -226,4 +541,40 @@ export async function speakClone(token, text) {
   const pcm = Buffer.from(await response.arrayBuffer());
   if (!pcm.length) throw new Error('the provider returned no audio');
   return pcmToWav(pcm);
+}
+
+/**
+ * Convert one recording into a cloned voice.
+ *
+ * This is the same ChatterboxVC model used for speech-to-speech work, but it
+ * runs on a complete file. A live call needs the caller's consent recorded
+ * first; see docs/LIVE-CALL-VOICE-CLONE.md.
+ */
+/** Convert audio with a reference sample directly, without a saved voice row. */
+export async function convertWithSample(reference, source, { mime = 'audio/wav' } = {}) {
+  if (!Buffer.isBuffer(reference) || !reference.length) throw new Error('the caller voice sample is missing');
+  if (!Buffer.isBuffer(source) || !source.length) throw badRequest('Record or upload the audio to convert');
+  return chatterboxPost(
+    '/convert',
+    {
+      audio_base64: source.toString('base64'),
+      mime,
+      reference_base64: reference.toString('base64'),
+    },
+    180_000
+  );
+}
+
+export async function convertVoice(token, source, { mime = 'audio/wav' } = {}) {
+  if (!Buffer.isBuffer(source) || !source.length) throw badRequest('Record or upload the audio to convert');
+  const row = db_.get('SELECT * FROM voice_clones WHERE id = ?', [String(token)]);
+  if (!row) throw new Error('that cloned voice no longer exists');
+  if (row.provider !== 'chatterbox') throw new Error('voice conversion needs a local Chatterbox clone');
+  let reference;
+  try {
+    reference = readFileSync(samplePath(row.id));
+  } catch {
+    throw new Error('the stored voice sample is missing');
+  }
+  return convertWithSample(reference, source, { mime });
 }

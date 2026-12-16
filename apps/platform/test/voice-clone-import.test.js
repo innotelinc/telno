@@ -1,11 +1,11 @@
 /**
- * A voice exported from Echoform can be imported into the cloned voices panel.
+ * A voice exported from Echo can be imported into the cloned voices panel.
  *
- * Echoform cleans and scores a reference clip on the local machine and exports
- * it as .echoform.json. The phone platform still learns the voice through its
- * provider, but the sample and its details come from that export instead of a
- * fresh browser recording. Nothing reaches the provider until the file passes
- * the format checks.
+ * Echo cleans and scores a reference clip on the local machine and exports it
+ * as .echo.json (legacy .echoform.json is also accepted). The sample and its
+ * consent note come from that export, and the platform still requires a
+ * confirmed consent record before a clone is created. Nothing is stored until
+ * the file passes the format checks.
  *
  *   npm test
  */
@@ -19,12 +19,13 @@ const dataDir = mkdtempSync(join(tmpdir(), 'telno-clone-import-'));
 process.env.NODE_ENV = 'test';
 process.env.DATA_DIR = dataDir;
 process.env.SESSION_SECRET = 'test-only-session-secret';
-process.env.ONBOARDING_REQUIRED = 'false';
 process.env.ASTERISK_CONFIG_DIR = join(dataDir, 'asterisk');
-process.env.ELEVENLABS_API_KEY = 'test-elevenlabs-key';
-process.env.ELEVENLABS_API_URL = 'https://elevenlabs.test/v1';
-process.env.STALWART_ADMIN_USER = '';
-process.env.STALWART_ADMIN_PASSWORD = '';
+process.env.ASTERISK_SPOOL_DIR = join(dataDir, 'spool');
+process.env.ONBOARDING_REQUIRED = 'false';
+process.env.TTS_URL = '';
+process.env.ELEVENLABS_API_KEY = '';
+process.env.VOICE_CLONE_PROVIDER = 'chatterbox';
+process.env.CHATTERBOX_URL = 'http://127.0.0.1:1';
 
 const { db_ } = await import('../src/db/index.js');
 const Fastify = (await import('fastify')).default;
@@ -33,6 +34,7 @@ const { installAuth, SESSION_COOKIE } = await import('../src/plugins/auth.js');
 const { signSession } = await import('../src/lib/security.js');
 const { errorHandler } = await import('../src/lib/errors.js');
 const telephonyRoutes = (await import('../src/routes/telephony.js')).default;
+const { parseEchoExport } = await import('../src/lib/voice-clone.js');
 
 const accountId = 'acc_clone_import';
 db_.run(
@@ -49,9 +51,7 @@ await app.register(telephonyRoutes, { prefix: '/api' });
 const cookie = `${SESSION_COOKIE}=${signSession({ sub: accountId, role: 'owner', tv: 0 })}`;
 const headers = { cookie };
 
-const originalFetch = globalThis.fetch;
 after(async () => {
-  globalThis.fetch = originalFetch;
   await app.close();
 });
 
@@ -75,10 +75,10 @@ function sampleWav() {
   return Buffer.concat([header, pcm]);
 }
 
-function echoformExport(overrides = {}) {
+function echoExport(overrides = {}) {
   const wav = sampleWav();
   return {
-    format: 'echoform.voice.v1',
+    format: 'echo.voice.v1',
     exported_at: '2026-12-16T00:00:00Z',
     voice: {
       name: 'Maya — narrator',
@@ -102,53 +102,38 @@ function echoformExport(overrides = {}) {
   };
 }
 
-/** Stub the provider and record what was sent to it. */
-function stubProvider() {
-  const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: String(url), init });
-    const method = String(init.method || 'GET').toUpperCase();
-    if (method === 'POST' && String(url).endsWith('/voices/add')) {
-      return new Response(JSON.stringify({ voice_id: 'eleven_test_voice' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
-    if (method === 'DELETE') return new Response('{}', { status: 200 });
-    return new Response('{}', { status: 200 });
-  };
-  return calls;
-}
+const permissionConsent = {
+  consent: {
+    confirmed: true,
+    speaker: 'other',
+    statement: 'The speaker recorded explicit consent for this account to clone their voice from this sample.',
+  },
+  consentAudio: `data:audio/wav;base64,${sampleWav().toString('base64')}`,
+};
 
-test('importing an Echoform export creates a clone with its cleaned WAV and consent note', async () => {
-  const calls = stubProvider();
-  const exported = echoformExport();
+test('importing an Echo export creates a clone with its cleaned WAV and consent record', async () => {
+  const exported = echoExport();
 
   const created = await app.inject({
     method: 'POST',
     url: '/api/voice-clones',
     headers,
-    payload: { export: exported },
+    payload: { export: exported, ...permissionConsent },
   });
   assert.equal(created.statusCode, 201, created.payload);
   const clone = JSON.parse(created.payload).clone;
   assert.equal(clone.name, 'Maya — narrator');
   assert.match(clone.voice, /^clone:vc_/);
-  assert.equal(clone.provider, 'elevenlabs');
+  assert.equal(clone.provider, 'chatterbox');
+  assert.equal(clone.consent.speaker, 'other');
+  assert.equal(clone.consent.evidence, true);
+  assert.match(clone.consent.statement, /Echo consent note: Signed release, 16 Dec 2026/);
 
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://elevenlabs.test/v1/voices/add');
-  assert.equal(calls[0].init.headers['xi-api-key'], 'test-elevenlabs-key');
-  const form = calls[0].init.body;
-  assert.equal(form.get('name'), 'Maya — narrator');
-  assert.match(form.get('description'), /Consent: Signed release, 16 Dec 2026/);
-  const file = form.get('files');
-  assert.equal(file.size, sampleWav().length);
-  assert.equal(file.type, 'audio/wav');
-
-  const row = db_.get('SELECT * FROM voice_clones WHERE id = ?', [clone.id.replace('clone:', '')]);
-  assert.equal(row.provider_voice, 'eleven_test_voice');
+  const row = db_.get('SELECT * FROM voice_clones WHERE id = ?', [clone.id]);
+  assert.equal(row.provider, 'chatterbox');
   assert.equal(row.account_id, accountId);
+  assert.equal(row.source, 'telno');
+  assert.equal(row.consent_evidence, 'consent.wav');
 
   const listed = await app.inject({ method: 'GET', url: '/api/voice-clones', headers });
   assert.equal(listed.statusCode, 200);
@@ -161,37 +146,59 @@ test('importing an Echoform export creates a clone with its cleaned WAV and cons
   assert.equal(db_.get('SELECT id FROM voice_clones WHERE id = ?', [row.id]), undefined);
 });
 
+test('a legacy echoform.voice.v1 export is still accepted', () => {
+  const parsed = parseEchoExport(echoExport({ format: 'echoform.voice.v1' }));
+  assert.equal(parsed.name, 'Maya — narrator');
+  assert.equal(parsed.consentType, 'permission');
+  assert.equal(parsed.consentNote, 'Signed release, 16 Dec 2026');
+});
+
 test('a name typed in the panel overrides the name inside the export', async () => {
-  stubProvider();
   const created = await app.inject({
     method: 'POST',
     url: '/api/voice-clones',
     headers,
-    payload: { export: echoformExport(), name: 'Front desk' },
+    payload: { export: echoExport(), name: 'Front desk', ...permissionConsent },
   });
   assert.equal(created.statusCode, 201, created.payload);
-  assert.equal(JSON.parse(created.payload).clone.name, 'Front desk');
-  const row = db_.get('SELECT id FROM voice_clones WHERE name = ?', ['Front desk']);
-  await app.inject({ method: 'DELETE', url: `/api/voice-clones/${row.id}`, headers });
+  const clone = JSON.parse(created.payload).clone;
+  assert.equal(clone.name, 'Front desk');
+  await app.inject({ method: 'DELETE', url: `/api/voice-clones/${clone.id}`, headers });
 });
 
-test('bad Echoform exports are refused before the provider is called', async () => {
-  const calls = stubProvider();
+test('an export import still needs a confirmed consent record', async () => {
+  const before = db_.get('SELECT COUNT(*) AS n FROM voice_clones').n;
+  const created = await app.inject({
+    method: 'POST',
+    url: '/api/voice-clones',
+    headers,
+    payload: { export: echoExport() },
+  });
+  assert.equal(created.statusCode, 400);
+  assert.match(JSON.parse(created.payload).error.message, /Consent is required/);
+  const afterCount = db_.get('SELECT COUNT(*) AS n FROM voice_clones').n;
+  assert.equal(afterCount, before);
+});
 
+test('bad Echo exports are refused before anything is stored', async () => {
+  const before = db_.get('SELECT COUNT(*) AS n FROM voice_clones').n;
   const wrongFormat = await app.inject({
     method: 'POST',
     url: '/api/voice-clones',
     headers,
-    payload: { export: { format: 'something.else', voice: {}, sample: {} } },
+    payload: { export: { format: 'something.else', voice: {}, sample: {} }, ...permissionConsent },
   });
   assert.equal(wrongFormat.statusCode, 400);
-  assert.match(JSON.parse(wrongFormat.payload).error.message, /not an Echoform voice export/);
+  assert.match(JSON.parse(wrongFormat.payload).error.message, /not an Echo voice export/);
 
   const badBase64 = await app.inject({
     method: 'POST',
     url: '/api/voice-clones',
     headers,
-    payload: { export: echoformExport({ sample: { mime: 'audio/wav', base64: 'not base64!' } }) },
+    payload: {
+      export: echoExport({ sample: { mime: 'audio/wav', base64: 'not base64!' } }),
+      ...permissionConsent,
+    },
   });
   assert.equal(badBase64.statusCode, 400);
   assert.match(JSON.parse(badBase64.payload).error.message, /not valid base64/);
@@ -201,30 +208,39 @@ test('bad Echoform exports are refused before the provider is called', async () 
     url: '/api/voice-clones',
     headers,
     payload: {
-      export: echoformExport({
+      export: echoExport({
         sample: { mime: 'audio/wav', base64: Buffer.from('hello world').toString('base64') },
       }),
+      ...permissionConsent,
     },
   });
   assert.equal(notWav.statusCode, 400);
   assert.match(JSON.parse(notWav.payload).error.message, /not a WAV file/);
 
-  assert.equal(calls.length, 0, 'the provider must not be called for an invalid export');
+  const afterCount = db_.get('SELECT COUNT(*) AS n FROM voice_clones').n;
+  assert.equal(afterCount, before, 'nothing is stored for an invalid export');
 });
 
-test('a normal sample upload still clones the way it did', async () => {
-  const calls = stubProvider();
+test('a normal sample upload still clones with consent', async () => {
   const dataUrl = `data:audio/wav;base64,${sampleWav().toString('base64')}`;
   const created = await app.inject({
     method: 'POST',
     url: '/api/voice-clones',
     headers,
-    payload: { name: 'Recorded sample', base64: dataUrl, mime: 'audio/wav' },
+    payload: {
+      name: 'Recorded sample',
+      base64: dataUrl,
+      mime: 'audio/wav',
+      consent: {
+        confirmed: true,
+        speaker: 'self',
+        statement: 'I am the speaker and I consent to this account cloning my voice.',
+      },
+    },
   });
   assert.equal(created.statusCode, 201, created.payload);
   const clone = JSON.parse(created.payload).clone;
   assert.equal(clone.name, 'Recorded sample');
-  assert.equal(calls.length, 1);
-  const row = db_.get('SELECT * FROM voice_clones WHERE id = ?', [clone.id.replace('clone:', '')]);
-  await app.inject({ method: 'DELETE', url: `/api/voice-clones/${row.id}`, headers });
+  assert.equal(clone.provider, 'chatterbox');
+  await app.inject({ method: 'DELETE', url: `/api/voice-clones/${clone.id}`, headers });
 });

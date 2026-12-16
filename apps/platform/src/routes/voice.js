@@ -1,8 +1,24 @@
+import WebSocket from 'ws';
 import { db_, now } from '../db/index.js';
 import { config } from '../config.js';
 import { badRequest, forbidden, notFound } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
 import * as v from '../lib/validate.js';
+import {
+  callStreamAllowed,
+  callStreamReference,
+  convertCallAudio,
+  createCallConsent,
+  createOverrideConsent,
+  dtmfConsentStatus,
+  issueCallStreamTicket,
+  startDtmfConsent,
+  storeCallSample,
+  takeCallStreamTicket,
+  withdrawCallConsent,
+} from '../lib/call-voice.js';
+import { registerCallStream } from '../lib/call-streams.js';
+import { chatterboxStreamTarget } from '../lib/voice-clone.js';
 import {
   assertCanRequireVoice,
   deleteVoiceprint,
@@ -28,8 +44,9 @@ import {
  */
 
 const MAX_SAMPLE_BYTES = 512 * 1024;
+const MAX_CALL_AUDIO_BYTES = 6 * 1024 * 1024;
 
-function wavFrom(value, name = 'audio') {
+function wavFrom(value, name = 'audio', maxBytes = MAX_SAMPLE_BYTES) {
   const text = String(value || '').replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '');
   if (!text) throw badRequest(`Missing ${name}`);
   let buffer;
@@ -39,7 +56,7 @@ function wavFrom(value, name = 'audio') {
     throw badRequest(`${name} is not base64 audio`);
   }
   if (!buffer.length) throw badRequest(`${name} is empty`);
-  if (buffer.length > MAX_SAMPLE_BYTES) throw badRequest(`${name} is too large`);
+  if (buffer.length > maxBytes) throw badRequest(`${name} is too large`);
   return buffer;
 }
 
@@ -158,6 +175,325 @@ export default async function voiceRoutes(app) {
     if (!result.ok) return { ...result, ticket: null, expiresIn: 0 };
     const ticket = issueVoiceTicket(extension.account_id || account.id, extension.extension);
     return { ...result, ...ticket };
+  });
+
+  /* ------------------------------------------------- live-call consent -- */
+
+  /**
+   * The caller confirms on the call. The platform checks the answer before it
+   * accepts anything else; no sample is captured before this succeeds.
+   */
+  app.post('/voice/call-consent', { bodyLimit: 8 * 1024 * 1024 }, async (request) => {
+    const account = request.account;
+    const extension = extensionFor(request.body?.extension, account);
+    const callId = v.str(request.body?.callId, { name: 'callId', max: 120, required: true });
+    const audio = wavFrom(request.body?.audio, 'consent audio', MAX_CALL_AUDIO_BYTES);
+    const consent = await createCallConsent({
+      accountId: account.id,
+      extension,
+      callId,
+      buffer: audio,
+      actor: account.email,
+    });
+    logEvent({
+      actor: account.email,
+      action: 'voice.call_consent',
+      subject: extension.extension,
+      detail: `call ${callId} consent ${consent.id}`,
+      ip: request.ip,
+    });
+    return { consent };
+  });
+
+  /** Wait for the caller to press 1 on the phone keypad to confirm consent. */
+  app.post('/voice/call-consent/dtmf-request', async (request) => {
+    const account = request.account;
+    const extension = extensionFor(request.body?.extension, account);
+    const callId = v.str(request.body?.callId, { name: 'callId', max: 120, required: true });
+    const result = startDtmfConsent({
+      accountId: account.id,
+      extension,
+      callId,
+    });
+    logEvent({
+      actor: account.email,
+      action: 'voice.call_consent_dtmf_started',
+      subject: extension.extension,
+      detail: `call ${callId} touch-tone ${result.digit}`,
+      ip: request.ip,
+    });
+    return result;
+  });
+
+  /** Poll a touch-tone request until the caller has pressed 1 or it expires. */
+  app.get('/voice/call-consent/dtmf-request/:id', async (request) => {
+    return dtmfConsentStatus({ accountId: request.account.id, id: request.params.id });
+  });
+
+  /** Operator override: the operator confirms the caller consented on this call. */
+  app.post('/voice/call-consent/override', async (request) => {
+    const account = request.account;
+    const extension = extensionFor(request.body?.extension, account);
+    const callId = v.str(request.body?.callId, { name: 'callId', max: 120, required: true });
+    const consent = createOverrideConsent({
+      accountId: account.id,
+      extension,
+      callId,
+      actor: account.email,
+      reason: v.str(request.body?.reason, { name: 'reason', max: 300, required: false }),
+    });
+    logEvent({
+      actor: account.email,
+      action: 'voice.call_consent_override',
+      subject: extension.extension,
+      detail: `call ${callId} consent ${consent.id}: ${consent.transcript}`,
+      ip: request.ip,
+    });
+    return { consent };
+  });
+
+  /** Store a caller voice sample only after that call's consent is confirmed. */
+  app.post('/voice/call-consent/:id/sample', { bodyLimit: 8 * 1024 * 1024 }, async (request) => {
+    const account = request.account;
+    const audio = wavFrom(request.body?.audio, 'voice sample', MAX_CALL_AUDIO_BYTES);
+    const consent = storeCallSample({ accountId: account.id, id: request.params.id, buffer: audio });
+    logEvent({
+      actor: account.email,
+      action: 'voice.call_sample',
+      subject: consent.extension,
+      detail: `call ${consent.callId} consent ${consent.id}`,
+      ip: request.ip,
+    });
+    return { consent };
+  });
+
+  /** Convert a clip into the consented caller voice. */
+  app.post('/voice/call-consent/:id/convert', { bodyLimit: 8 * 1024 * 1024 }, async (request, reply) => {
+    const account = request.account;
+    const audio = wavFrom(request.body?.audio, 'audio to convert', MAX_CALL_AUDIO_BYTES);
+    const converted = await convertCallAudio({ accountId: account.id, id: request.params.id, buffer: audio });
+    logEvent({
+      actor: account.email,
+      action: 'voice.call_converted',
+      subject: request.params.id,
+      ip: request.ip,
+    });
+    reply.type('audio/wav');
+    return converted;
+  });
+
+  /** Withdraw consent and delete the audio immediately. */
+  app.post('/voice/call-consent/:id/withdraw', async (request) => {
+    const account = request.account;
+    const result = withdrawCallConsent({ accountId: account.id, id: request.params.id });
+    if (!result.removed) throw notFound('That call consent was not found');
+    logEvent({ actor: account.email, action: 'voice.call_consent_withdrawn', subject: result.id, ip: request.ip });
+    return result;
+  });
+
+  app.delete('/voice/call-consent/:id', async (request) => {
+    const account = request.account;
+    const result = withdrawCallConsent({ accountId: account.id, id: request.params.id });
+    if (!result.removed) throw notFound('That call consent was not found');
+    logEvent({ actor: account.email, action: 'voice.call_consent_deleted', subject: result.id, ip: request.ip });
+    return result;
+  });
+
+  /** Mint a short-lived, single-use ticket for the live voice stream. */
+  app.post('/voice/call-consent/:id/stream-ticket', async (request) => {
+    const account = request.account;
+    const result = issueCallStreamTicket({ accountId: account.id, id: request.params.id });
+    logEvent({
+      actor: account.email,
+      action: 'voice.call_stream_ticket',
+      subject: request.params.id,
+      ip: request.ip,
+    });
+    return result;
+  });
+
+  /**
+   * Live caller-voice stream: browser PCM in, Chatterbox PCM out.
+   *
+   * The browser records its microphone as 16 kHz mono int16 frames and sends
+   * them over this socket. The bridge forwards them to the local Chatterbox
+   * service's streaming endpoint, and sends converted frames back to the
+   * browser's outgoing call track. The ticket is tied to one account and one
+   * active consent row; the periodic check closes the socket on withdraw, hold
+   * or call end even if the client forgets to close it.
+   */
+  app.get('/voice/call-consent/stream', { websocket: true }, (socket, request) => {
+    const ticket = takeCallStreamTicket(request.query?.ticket);
+    if (!ticket) {
+      socket.close(4401, 'invalid or expired stream ticket');
+      return;
+    }
+    if (request.account && request.account.id !== ticket.accountId) {
+      socket.close(4403, 'stream ticket is for another account');
+      return;
+    }
+
+    let consent;
+    let reference;
+    try {
+      const context = callStreamReference({ accountId: ticket.accountId, id: ticket.id });
+      consent = context.consent;
+      reference = context.reference;
+    } catch (err) {
+      socket.close(4403, String(err.message || 'stream is not available').slice(0, 120));
+      return;
+    }
+    const target = chatterboxStreamTarget();
+    if (!target) {
+      socket.close(1011, 'Chatterbox streaming is not configured');
+      return;
+    }
+
+    let settled = false;
+    let started = false;
+    let upstream = null;
+    let pendingAudio = [];
+    let pendingBytes = 0;
+    const streamStart = Date.now();
+    let unregister = () => {};
+    let checkTimer = null;
+    let startTimer = null;
+
+    const closeBoth = (code = 1000, reason = '') => {
+      if (settled) return;
+      settled = true;
+      if (checkTimer) clearInterval(checkTimer);
+      if (startTimer) clearTimeout(startTimer);
+      unregister();
+      try {
+        socket.close(code, String(reason || '').slice(0, 120));
+      } catch {
+        /* already closed */
+      }
+      try {
+        upstream?.close();
+      } catch {
+        /* already closed */
+      }
+      pendingAudio = [];
+      pendingBytes = 0;
+      logEvent({
+        actor: request.account?.email || 'voice-stream',
+        action: 'voice.call_stream_stopped',
+        subject: consent.id,
+        detail: `${Date.now() - streamStart}ms${reason ? ` ${reason}` : ''}`,
+      });
+    };
+
+    unregister = registerCallStream(consent.id, (reason) => closeBoth(4403, reason));
+    socket.on('close', () => closeBoth(1000, ''));
+    socket.on('error', () => closeBoth(1011, 'socket error'));
+    startTimer = setTimeout(() => {
+      if (!started) closeBoth(4408, 'start message timeout');
+    }, 10_000);
+    if (startTimer.unref) startTimer.unref();
+    checkTimer = setInterval(() => {
+      if (!callStreamAllowed(ticket.accountId, ticket.id)) closeBoth(4403, 'consent or call ended');
+    }, 1500);
+    if (checkTimer.unref) checkTimer.unref();
+
+    const connectUpstream = (chunkSeconds) => {
+      started = true;
+      if (startTimer) clearTimeout(startTimer);
+      upstream = new WebSocket(target.url, { headers: target.headers || {}, handshakeTimeout: 10_000 });
+      upstream.binaryType = 'nodebuffer';
+      upstream.on('open', () => {
+        upstream.send(
+          JSON.stringify({
+            type: 'start',
+            reference_base64: reference.toString('base64'),
+            sample_rate: 16000,
+            chunk_seconds: chunkSeconds,
+          })
+        );
+        logEvent({
+          actor: request.account?.email || 'voice-stream',
+          action: 'voice.call_stream_started',
+          subject: consent.id,
+          detail: `call ${consent.callId} chunk ${chunkSeconds}s`,
+        });
+      });
+      upstream.on('message', (data, isBinary) => {
+        if (settled) return;
+        if (isBinary) {
+          if (socket.readyState === 1) socket.send(data, { binary: true });
+          return;
+        }
+        let message;
+        try {
+          message = JSON.parse(String(data));
+        } catch {
+          return;
+        }
+        if (message?.type === 'ready') {
+          if (socket.readyState === 1) socket.send(JSON.stringify(message));
+          for (const frame of pendingAudio) {
+            if (upstream?.readyState === 1) upstream.send(frame, { binary: true });
+          }
+          pendingAudio = [];
+          pendingBytes = 0;
+          return;
+        }
+        if (message?.type === 'error') {
+          if (socket.readyState === 1) socket.send(JSON.stringify(message));
+          closeBoth(1011, String(message.message || 'voice stream failed').slice(0, 100));
+          return;
+        }
+        if (socket.readyState === 1) socket.send(JSON.stringify(message));
+      });
+      upstream.on('error', (err) => {
+        if (socket.readyState === 1) {
+          socket.send(JSON.stringify({ type: 'error', message: `Chatterbox stream failed: ${err.message}` }));
+        }
+        closeBoth(1011, 'upstream error');
+      });
+      upstream.on('close', () => {
+        if (!settled) closeBoth(1011, 'upstream closed');
+      });
+    };
+
+    socket.on('message', (data, isBinary) => {
+      if (settled) return;
+      if (!isBinary) {
+        let message;
+        try {
+          message = JSON.parse(String(data));
+        } catch {
+          return;
+        }
+        if (!message || typeof message !== 'object') return;
+        if (message.type === 'start') {
+          if (started) return;
+          const seconds = Math.max(0.3, Math.min(3, Number(message.chunkSeconds) || 1));
+          connectUpstream(seconds);
+          return;
+        }
+        if (message.type === 'stop') {
+          closeBoth(1000, 'client stopped');
+          return;
+        }
+        if (message.type === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
+        return;
+      }
+      if (!started) return;
+      if (upstream?.readyState === 1) {
+        upstream.send(data, { binary: true });
+        return;
+      }
+      // The upstream connection is still opening: hold a little audio so the
+      // first words are not lost, but cap it so a slow connect cannot grow
+      // memory without bound.
+      pendingAudio.push(Buffer.from(data));
+      pendingBytes += data.length;
+      while (pendingBytes > 64_000 && pendingAudio.length > 1) {
+        pendingBytes -= pendingAudio.shift().length;
+      }
+    });
   });
 
   /** Require (or stop requiring) the check before this line gets a session. */

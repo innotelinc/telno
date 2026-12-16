@@ -331,7 +331,19 @@ the ICE servers and the operator presence channel.
 | POST | `/voice/verify` | session | `{ extension, audio, heard? }` → `{ ok, score, threshold, phraseMatch, margin, ticket? }`; a pass issues a single-use ticket for `voiceTicket` |
 | POST | `/voice/require` | session | `{ extension, enabled }`; turning it on needs an enrolled print, or the line would lock its owner out |
 | DELETE | `/voice?extension=` | session | forget the print and stop requiring it |
+| POST | `/voice/call-consent` | session | `{ extension, callId, audio }`; records the caller's spoken consent on an active call, transcribes and checks it; returns a consent id |
+| POST | `/voice/call-consent/:id/sample` | session | `{ audio }`; stores a 3–30 s caller voice sample after that call's consent is confirmed |
+| POST | `/voice/call-consent/:id/convert` | session | `{ audio }`; converts a clip into the consented caller voice (8 kHz WAV) |
+| POST | `/voice/call-consent/:id/stream-ticket` | session | returns a single-use, 30-second ticket for the live voice stream; requires an active connected call, saved sample, local Chatterbox, and no SCIF |
+| GET (WS) | `/voice/call-consent/stream?ticket=` | stream ticket | browser 16 kHz PCM frames in, converted 16 kHz PCM frames out; closes on withdraw, hold or call end |
+| POST | `/voice/call-consent/:id/withdraw` | session | stop any live stream and delete the consent audio and sample immediately |
+| DELETE | `/voice/call-consent/:id` | session | stop any live stream and delete the consent audio and sample immediately |
 | GET | `/softphone/ws?ticket=` | session + ticket | presence and call intents over WebSocket |
+| GET | `/voice-clones` | session | `{ configured, provider, items }`; each clone carries its consent summary |
+| POST | `/voice-clones` | session | `{ name, base64, mime?, consent: { confirmed: true, speaker: "self"\|"other", statement }, consentAudio? }`; `consentAudio` (base64 audio) is required when the speaker is `other` |
+| DELETE | `/voice-clones/:id` | session | remove the clone and its stored local sample |
+| GET | `/voice-clones/echo` | session | `{ configured, items }`; voices in the connected Echo library (`ECHO_URL`), each marked with `importedCloneId` when already imported |
+| POST | `/voice-clones/echo/import` | session | `{ voiceId, name?, consentAudio? }`; copy one Echo voice and its reference clip into a Telno clone. `consentAudio` (base64 audio) is required when the Echo voice is marked `permission` (someone else's voice) |
 
 `POST /softphone/session` takes `{ "extension": "101" }` and returns:
 

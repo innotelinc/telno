@@ -29,9 +29,13 @@ import {
 import { mailboxAddressForLine, staffMailboxAlias, syncMailboxNumbers } from '../lib/mail-accounts.js';
 import {
   cloneConfigured,
+  cloneProvider,
   clonesFor,
   createClone,
-  parseEchoformExport,
+  echoConfigured,
+  importEchoVoice,
+  listEchoVoices,
+  parseEchoExport,
   removeClone,
 } from '../lib/voice-clone.js';
 import { badRequest, forbidden, notFound, conflict } from '../lib/errors.js';
@@ -735,14 +739,15 @@ export default async function telephonyRoutes(app) {
    */
   app.get('/voice-clones', async (request) => ({
     configured: cloneConfigured(),
+    provider: cloneProvider() || null,
     items: clonesFor(request.account.id),
   }));
 
   /**
-   * Clone a voice from a recording or an Echoform voice export.
+   * Clone a voice from a recording or an Echo export file.
    *
    * The sample arrives as base64 like every other audio upload here, so the
-   * console needs no multipart client. An Echoform export (.echoform.json)
+   * console needs no multipart client. An Echo export (.echo.json, or a legacy .echoform.json)
    * carries the cleaned WAV and the voice's details, so its sample and name are
    * read from the export. The row is created only after the provider accepts
    * the sample, so a failed clone leaves nothing behind.
@@ -755,23 +760,32 @@ export default async function telephonyRoutes(app) {
       let name = v.str(body.name, { name: 'name', max: 60, required: false });
       let buffer;
       let mime = v.str(body.mime, { name: 'mime', max: 60, required: false }) || 'audio/wav';
-      let consentNote = '';
+      let consent = body.consent;
       if (body.export && typeof body.export === 'object') {
         let imported;
         try {
-          imported = parseEchoformExport(body.export);
+          imported = parseEchoExport(body.export);
         } catch (err) {
           throw badRequest(err.message);
         }
         buffer = imported.buffer;
         mime = imported.mime;
-        consentNote = imported.consentNote;
         if (!name) name = imported.name;
+        if (consent && typeof consent === 'object' && imported.consentNote) {
+          const statement = String(consent.statement || '').trim().slice(0, 900);
+          consent = { ...consent, statement: `${statement} Echo consent note: ${imported.consentNote}` };
+        }
       } else {
         const encoded = String(body.base64 || '').replace(/^data:[^;]+;base64,/, '');
         if (!encoded) throw badRequest('Record or choose a sample first');
         buffer = Buffer.from(encoded, 'base64');
         if (!buffer.length) throw badRequest('That sample had no audio in it');
+      }
+      let consentAudio = null;
+      const consentEncoded = String(body.consentAudio || '').replace(/^data:[^;]+;base64,/, '');
+      if (consentEncoded) {
+        consentAudio = Buffer.from(consentEncoded, 'base64');
+        if (!consentAudio.length) throw badRequest('That consent recording had no audio in it');
       }
       const clone = await createClone({
         accountId: request.account.id,
@@ -779,7 +793,8 @@ export default async function telephonyRoutes(app) {
         buffer,
         mime,
         actor: actorOf(request),
-        consentNote,
+        consent,
+        consentAudio,
       });
       logEvent({
         actor: actorOf(request),
@@ -792,6 +807,42 @@ export default async function telephonyRoutes(app) {
       return { clone };
     }
   );
+
+  /** Voices in the connected Echo library, with import state. */
+  app.get('/voice-clones/echo', async (request) => ({
+    configured: echoConfigured(),
+    items: await listEchoVoices(request.account.id),
+  }));
+
+  /** Import one Echo voice as a clone on this account. */
+  app.post('/voice-clones/echo/import', { preHandler: requireWrite }, async (request, reply) => {
+    const body = request.body || {};
+    const voiceId = v.str(body.voiceId, { name: 'voiceId', max: 120, required: true });
+    let consentAudio = null;
+    const consentEncoded = String(body.consentAudio || '').replace(/^data:[^;]+;base64,/, '');
+    if (consentEncoded) {
+      consentAudio = Buffer.from(consentEncoded, 'base64');
+      if (!consentAudio.length) throw badRequest('That consent recording had no audio in it');
+    }
+    const result = await importEchoVoice({
+      accountId: request.account.id,
+      voiceId,
+      name: v.str(body.name, { name: 'name', max: 60, required: false }),
+      actor: actorOf(request),
+      consentAudio,
+    });
+    if (!result.existing) {
+      logEvent({
+        actor: actorOf(request),
+        action: 'telephony.voice_clone_imported',
+        subject: result.clone.id,
+        detail: `echo ${voiceId}`,
+        ip: request.ip,
+      });
+    }
+    reply.status(result.existing ? 200 : 201);
+    return result;
+  });
 
   /** Forget a clone. Lines already pointing at it fall back to the platform voice. */
   app.delete('/voice-clones/:id', { preHandler: requireWrite }, async (request) => {

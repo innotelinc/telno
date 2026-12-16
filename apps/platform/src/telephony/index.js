@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { logEvent } from '../lib/audit.js';
 import { archiveCdr } from './cdr-archive.js';
 import { onFaxEvent } from '../lib/fax.js';
+import { noteCallerDtmf } from '../lib/call-voice.js';
 import { syncVoicemails } from '../lib/voicemail-sync.js';
 import {
   cdrFields,
@@ -324,6 +325,24 @@ export function ingestEvent(msg) {
           recording: recordings.get(msg.Uniqueid) || '',
         });
         channels.delete(msg.Uniqueid);
+        break;
+      }
+      case 'DTMFEnd': {
+        // A keypress from the far end is how the caller confirms touch-tone
+        // consent (press 1). The event arrives on the channel that received
+        // it; find the browser leg in the same call to name the extension,
+        // and ignore anything sent by or to that same browser leg.
+        const digit = String(msg.Digit || '').slice(0, 1);
+        const direction = String(msg.Direction || '').toLowerCase();
+        if (!digit || direction === 'sent') break;
+        const eventCall = callKey(msg);
+        const channel = String(msg.Channel || '');
+        for (const info of channels.values()) {
+          if (!info || info.call !== eventCall) continue;
+          const match = /webrtc-([A-Za-z0-9]+)-[0-9a-f]+/i.exec(String(info.channel || ''));
+          if (!match || channel === info.channel) continue;
+          noteCallerDtmf({ extension: match[1], digit });
+        }
         break;
       }
       case 'MixMonitorStart':

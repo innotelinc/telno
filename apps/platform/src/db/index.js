@@ -316,6 +316,19 @@ function migrate(db) {
     // what stops a completed campaign emailing its report on every sweep.
     ['campaigns', 'report_email', "TEXT NOT NULL DEFAULT ''"],
     ['campaigns', 'report_sent_at', 'TEXT'],
+    // Voice clones carry the consent statement, who gave it and when, plus the
+    // speaker's own recorded consent when the voice belongs to someone else.
+    ['voice_clones', 'consent_statement', "TEXT NOT NULL DEFAULT ''"],
+    ['voice_clones', 'consent_speaker', "TEXT NOT NULL DEFAULT ''"],
+    ['voice_clones', 'consent_by', "TEXT NOT NULL DEFAULT ''"],
+    ['voice_clones', 'consent_at', "TEXT NOT NULL DEFAULT ''"],
+    ['voice_clones', 'consent_evidence', "TEXT NOT NULL DEFAULT ''"],
+    // Where a clone came from: a recording on this platform or an Echo voice.
+    ['voice_clones', 'source', "TEXT NOT NULL DEFAULT 'telno'"],
+    ['voice_clones', 'source_id', "TEXT NOT NULL DEFAULT ''"],
+    // How the caller gave live-call consent: spoken codeword, touch-tone 1 or
+    // an operator override. The audit trail keeps which one was used.
+    ['voice_call_consents', 'consent_method', "TEXT NOT NULL DEFAULT 'spoken'"],
   ];
   for (const [table, column, type] of additions) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((existing) => existing.name === column)) {

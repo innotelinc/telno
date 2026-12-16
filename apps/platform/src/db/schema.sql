@@ -1283,8 +1283,44 @@ CREATE TABLE IF NOT EXISTS voice_clones (
   provider         TEXT NOT NULL DEFAULT 'elevenlabs',
   provider_voice   TEXT NOT NULL DEFAULT '',
   created_by       TEXT NOT NULL DEFAULT '',
+  -- Consent is part of the clone, not a note beside it. A clone made without a
+  -- recorded statement is refused, and an "other" speaker also needs their own
+  -- recorded consent before the sample is sent to a provider.
+  consent_statement TEXT NOT NULL DEFAULT '',
+  consent_speaker  TEXT NOT NULL DEFAULT '',
+  consent_by       TEXT NOT NULL DEFAULT '',
+  consent_at       TEXT NOT NULL DEFAULT '',
+  consent_evidence TEXT NOT NULL DEFAULT '',
+  -- Where the clone came from: a recording on this platform (telno) or a voice
+  -- imported from an Echo library (echo, with its voice id).
+  source           TEXT NOT NULL DEFAULT 'telno',
+  source_id        TEXT NOT NULL DEFAULT '',
   created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+
+-- Live-call voice consent. A caller confirms on the call before any sample is
+-- captured; the audio and sample are deleted when the caller withdraws or the
+-- call ends. The row is kept as the audit trail without the audio paths.
+CREATE TABLE IF NOT EXISTS voice_call_consents (
+  id                  TEXT PRIMARY KEY,
+  account_id          TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+  extension           TEXT NOT NULL,
+  call_id             TEXT NOT NULL,
+  consent_statement   TEXT NOT NULL DEFAULT '',
+  consent_audio_path  TEXT NOT NULL DEFAULT '',
+  transcript          TEXT NOT NULL DEFAULT '',
+  consent_method      TEXT NOT NULL DEFAULT 'spoken',
+  status              TEXT NOT NULL DEFAULT 'confirmed'
+                      CHECK (status IN ('pending', 'confirmed', 'withdrawn', 'deleted')),
+  sample_path         TEXT NOT NULL DEFAULT '',
+  created_by          TEXT NOT NULL DEFAULT '',
+  created_at          TEXT NOT NULL,
+  confirmed_at        TEXT NOT NULL DEFAULT '',
+  deleted_at          TEXT NOT NULL DEFAULT '',
+  updated_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_voice_call_consents_call
+  ON voice_call_consents (account_id, extension, call_id);
 
 CREATE TABLE IF NOT EXISTS mail_aliases (
   address         TEXT PRIMARY KEY,

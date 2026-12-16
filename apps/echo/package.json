@@ -1,0 +1,15 @@
+{
+  "name": "echo",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Echo: a local-first voice cloning studio powered by Chatterbox.",
+  "scripts": {
+    "postinstall": "cd frontend && bun install",
+    "setup": "bun scripts/setup.mjs",
+    "dev": "bun scripts/dev.mjs",
+    "build": "cd frontend && bun run build",
+    "start": "bun scripts/start.mjs",
+    "typecheck": "cd frontend && bun run typecheck"
+  }
+}

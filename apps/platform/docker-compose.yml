@@ -93,6 +93,12 @@ services:
       APNS_BUNDLE_ID: ${APNS_BUNDLE_ID:-us.innotel.scif}
       APNS_ENVIRONMENT: ${APNS_ENVIRONMENT:-development}
       APNS_RING_ON_DIAL: ${APNS_RING_ON_DIAL:-true}
+      # Voice cloning: local Chatterbox service or ElevenLabs from the vault.
+      CHATTERBOX_URL: ${CHATTERBOX_URL:-}
+      VOICE_CLONE_PROVIDER: ${VOICE_CLONE_PROVIDER:-}
+      CHATTERBOX_API_KEY: ${CHATTERBOX_API_KEY:-}
+      # Echo (innotelinc/echo) voice library for importing voices as clones.
+      ECHO_URL: ${ECHO_URL:-}
       # Parking: an unanswered call waits in a numbered space so a phone that was
       # asleep can dial it and join. Only a line with a registered phone parks.
       PARKING_ENABLED: ${PARKING_ENABLED:-true}
@@ -212,6 +218,34 @@ services:
       retries: 3
       start_period: 30s
 
+  # Optional local voice-cloning engine (Chatterbox, MIT). Enable it with the
+  # voice-clone profile, then set CHATTERBOX_URL=http://127.0.0.1:8060 in .env.
+  telno-chatterbox:
+    build:
+      context: ./services/chatterbox
+    image: ${CHATTERBOX_IMAGE:-telno-chatterbox:local}
+    container_name: telno-chatterbox
+    restart: unless-stopped
+    profiles: ['voice-clone']
+    network_mode: host
+    environment:
+      TZ: ${TZ:-UTC}
+      CHATTERBOX_MODEL: ${CHATTERBOX_MODEL:-nano}
+      CHATTERBOX_DEVICE: ${CHATTERBOX_DEVICE:-auto}
+      CHATTERBOX_HOST: ${CHATTERBOX_HOST:-127.0.0.1}
+      CHATTERBOX_PORT: ${CHATTERBOX_PORT:-8060}
+      CHATTERBOX_API_KEY: ${CHATTERBOX_API_KEY:-}
+      CHATTERBOX_PRELOAD: ${CHATTERBOX_PRELOAD:-true}
+      CHATTERBOX_THREADS: ${CHATTERBOX_THREADS:-0}
+    volumes:
+      - chatterbox-cache:/root/.cache
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${CHATTERBOX_PORT}/health >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+
   # TURN relay for clients behind symmetric NAT.
   #
   # The softphone's ICE list carries whatever TURN_URLS names, and this is the
@@ -261,3 +295,4 @@ volumes:
   telno-data:
   telno-asterisk:
   telno-spool:
+  chatterbox-cache:

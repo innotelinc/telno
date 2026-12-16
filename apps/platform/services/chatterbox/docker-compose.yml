@@ -1,0 +1,23 @@
+# Standalone deployment for a host that runs Chatterbox outside the Telno
+# stack. Put CHATTERBOX_IMAGE, CHATTERBOX_API_KEY and (for cross-host use)
+# CHATTERBOX_HOST=0.0.0.0 in a .env file beside this file.
+services:
+  chatterbox:
+    image: ${CHATTERBOX_IMAGE:-telno-chatterbox:local}
+    container_name: telno-chatterbox
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      CHATTERBOX_MODEL: ${CHATTERBOX_MODEL:-nano}
+      CHATTERBOX_DEVICE: ${CHATTERBOX_DEVICE:-cpu}
+      CHATTERBOX_HOST: ${CHATTERBOX_HOST:-127.0.0.1}
+      CHATTERBOX_PORT: ${CHATTERBOX_PORT:-8060}
+      CHATTERBOX_API_KEY: ${CHATTERBOX_API_KEY:-}
+      CHATTERBOX_PRELOAD: ${CHATTERBOX_PRELOAD:-true}
+      CHATTERBOX_THREADS: ${CHATTERBOX_THREADS:-0}
+    volumes:
+      - chatterbox-cache:/root/.cache
+
+volumes:
+  chatterbox-cache:
+    name: telno-chatterbox-cache

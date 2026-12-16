@@ -13,6 +13,8 @@ import { logEvent } from '../lib/audit.js';
 import { tlsFingerprint, tlsPaths } from '../telephony/provision.js';
 import { ami } from '../telephony/ami.js';
 import { relayUrlFor } from '../telephony/wssRelay.js';
+import { rememberCall, clearCall } from '../lib/live-calls.js';
+import { cleanupCallConsents } from '../lib/call-voice.js';
 import * as v from '../lib/validate.js';
 
 /**
@@ -644,10 +646,17 @@ export default async function softphoneRoutes(app) {
           const state = ['idle', 'ringing', 'dialing', 'incall', 'hold', 'away'].includes(message.state)
             ? message.state
             : operator.state;
+          const callId = String(message.callId || '').slice(0, 120);
           const changed = state !== operator.state;
           operator.state = state;
           operator.peer = String(message.peer || '').slice(0, 40);
           operator.since = changed ? Date.now() : operator.since;
+          if (['ringing', 'dialing', 'incall', 'hold'].includes(state)) {
+            rememberCall({ accountId: account.id, extension: operator.extension, callId, state, peer: operator.peer });
+          } else {
+            clearCall(account.id, operator.extension, callId);
+            if (changed) cleanupCallConsents(account.id, operator.extension);
+          }
           broadcast(presence());
           if (changed) {
             logEvent({
@@ -688,6 +697,8 @@ export default async function softphoneRoutes(app) {
           operator.state = 'idle';
           operator.peer = '';
           operator.since = Date.now();
+          clearCall(account.id, operator.extension);
+          cleanupCallConsents(account.id, operator.extension);
           broadcast(presence());
           logEvent({ actor: operator.email, action: 'softphone.hangup', subject: operator.extension });
           break;
@@ -702,6 +713,8 @@ export default async function softphoneRoutes(app) {
       // already replaced it, and the newer session must not be dropped.
       if (operators.get(account.id)?.socket === socket) {
         operators.delete(account.id);
+        clearCall(account.id, ticket.extension);
+        cleanupCallConsents(account.id, ticket.extension);
         broadcast(presence());
         logEvent({ actor: account.email, action: 'softphone.offline', subject: ticket.extension });
       }

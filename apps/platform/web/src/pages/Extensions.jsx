@@ -745,22 +745,51 @@ function EditExtension({ row, onClose, onSaved }) {
   // voice is the account's own recording, learned by the provider behind
   // ELEVENLABS_API_KEY. Clones belong to the account, not the line.
   const [voice, setVoice] = useState(row.greetingVoice || '');
-  const [clones, setClones] = useState({ configured: false, items: [] });
+  const [clones, setClones] = useState({ configured: false, provider: null, items: [] });
   const [cloneOpen, setCloneOpen] = useState(false);
   const [cloneName, setCloneName] = useState('');
   const [cloneSample, setCloneSample] = useState(null);
   const [cloneImport, setCloneImport] = useState(null);
+  const [cloneSpeaker, setCloneSpeaker] = useState('self');
+  const [cloneConsent, setCloneConsent] = useState(false);
+  const [cloneConsentAudio, setCloneConsentAudio] = useState(null);
   const [cloneBusy, setCloneBusy] = useState('');
   const [cloneError, setCloneError] = useState('');
+  const [echo, setEcho] = useState({ configured: false, loading: false, items: [], error: '' });
+  const [echoConsent, setEchoConsent] = useState({});
+  const [echoBusy, setEchoBusy] = useState('');
 
   useEffect(() => {
     api
       .get('/voice-clones')
-      .then((data) => setClones({ configured: !!data.configured, items: data.items || [] }))
+      .then((data) =>
+        setClones({ configured: !!data.configured, provider: data.provider || null, items: data.items || [] })
+      )
       .catch(() => {
         /* the greeting still saves with the platform voice */
       });
   }, []);
+
+  // Echo voices are read when the clone panel opens, so an Echo server
+  // that is down or unset never blocks the rest of the extension form.
+  useEffect(() => {
+    if (!cloneOpen) return undefined;
+    let cancelled = false;
+    setEcho((current) => ({ ...current, loading: true, error: '' }));
+    api
+      .get('/voice-clones/echo')
+      .then((data) => {
+        if (cancelled) return;
+        setEcho({ configured: !!data.configured, loading: false, items: data.items || [], error: '' });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setEcho({ configured: true, loading: false, items: [], error: err.message });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cloneOpen]);
 
   /** A sample from the microphone, decoded by this page like the voiceprint one. */
   const recordCloneSample = async () => {
@@ -816,7 +845,7 @@ function EditExtension({ row, onClose, onSaved }) {
     }
   };
 
-  /** A voice exported from Echoform: already cleaned, scored and paired with its consent note. */
+  /** A voice exported from Echo: already cleaned, scored and paired with its consent note. */
   const chooseCloneImport = async (file) => {
     if (!file) return;
     setCloneError('');
@@ -827,10 +856,11 @@ function EditExtension({ row, onClose, onSaved }) {
       } catch {
         throw new Error('That file is not valid JSON');
       }
-      if (parsed?.format !== 'echoform.voice.v1' || !parsed?.sample?.base64) {
-        throw new Error('That file is not an Echoform voice export');
+      if (!['echo.voice.v1', 'echoform.voice.v1'].includes(parsed?.format) || !parsed?.sample?.base64) {
+        throw new Error('That file is not an Echo voice export');
       }
       const name = String(parsed.voice?.name || '').trim().slice(0, 60);
+      const type = String(parsed.voice?.consent_type || '').trim().toLowerCase();
       setCloneSample(null);
       setCloneImport({
         export: parsed,
@@ -839,8 +869,76 @@ function EditExtension({ row, onClose, onSaved }) {
         seconds: Number(parsed.voice?.duration_s || parsed.sample?.duration_s || 0),
       });
       if (name && !cloneName.trim()) setCloneName(name);
+      setCloneSpeaker(type === 'permission' || type === 'other' ? 'other' : 'self');
+      setCloneConsent(false);
+      setCloneConsentAudio(null);
     } catch (err) {
       setCloneError(err.message);
+    }
+  };
+
+  const chooseConsentAudio = async (file) => {
+    if (!file) return;
+    setCloneError('');
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('That consent recording could not be read'));
+        reader.readAsDataURL(file);
+      });
+      setCloneConsentAudio({ base64: dataUrl, name: file.name || 'Consent recording' });
+    } catch (err) {
+      setCloneError(err.message);
+    }
+  };
+
+  const chooseEchoConsent = async (voiceId, file) => {
+    if (!file) return;
+    setCloneError('');
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('That consent recording could not be read'));
+        reader.readAsDataURL(file);
+      });
+      setEchoConsent((current) => ({
+        ...current,
+        [voiceId]: { base64: dataUrl, name: file.name || 'Consent recording' },
+      }));
+    } catch (err) {
+      setCloneError(err.message);
+    }
+  };
+
+  const importEcho = async (item) => {
+    setEchoBusy(item.id);
+    setCloneError('');
+    try {
+      const result = await api.post('/voice-clones/echo/import', {
+        voiceId: item.id,
+        consentAudio: echoConsent[item.id]?.base64,
+      });
+      const data = await api.get('/voice-clones');
+      setClones({ configured: !!data.configured, provider: data.provider || null, items: data.items || [] });
+      setVoice(result.clone.voice);
+      setEcho((current) => ({
+        ...current,
+        items: current.items.map((entry) =>
+          entry.id === item.id ? { ...entry, importedCloneId: result.clone.id } : entry
+        ),
+      }));
+      toast.success(
+        result.existing ? 'Already imported' : 'Voice imported from Echo',
+        result.existing
+          ? `“${result.clone.name}” is selected for the greeting.`
+          : `“${result.clone.name}” is now a clone on this account and is selected for the greeting.`
+      );
+    } catch (err) {
+      setCloneError(err.message);
+    } finally {
+      setEchoBusy('');
     }
   };
 
@@ -850,20 +948,33 @@ function EditExtension({ row, onClose, onSaved }) {
     setCloneBusy('create');
     setCloneError('');
     try {
-      const result = await api.post(
-        '/voice-clones',
-        cloneImport
-          ? { name: cloneName.trim() || cloneImport.name, export: cloneImport.export }
-          : { name: cloneName, base64: cloneSample.base64, mime: 'audio/wav' }
-      );
+      const payload = cloneImport
+        ? { name: cloneName.trim() || cloneImport.name, export: cloneImport.export }
+        : { name: cloneName, base64: cloneSample.base64, mime: 'audio/wav' };
+      payload.consent = {
+        confirmed: true,
+        speaker: cloneSpeaker,
+        statement:
+          cloneSpeaker === 'self'
+            ? 'I am the speaker and I consent to this account cloning my voice.'
+            : 'The speaker recorded explicit consent for this account to clone their voice from this sample.',
+      };
+      if (cloneSpeaker === 'other' && cloneConsentAudio) payload.consentAudio = cloneConsentAudio.base64;
+      const result = await api.post('/voice-clones', payload);
       const data = await api.get('/voice-clones');
-      setClones({ configured: !!data.configured, items: data.items || [] });
+      setClones({ configured: !!data.configured, provider: data.provider || null, items: data.items || [] });
       setVoice(result.clone.voice);
       setCloneOpen(false);
       setCloneName('');
       setCloneSample(null);
       setCloneImport(null);
-      toast.success(imported ? 'Echoform voice imported' : 'Voice cloned', 'Save the greeting to hear it on the next call.');
+      setCloneSpeaker('self');
+      setCloneConsent(false);
+      setCloneConsentAudio(null);
+      toast.success(
+        imported ? 'Voice imported from Echo' : 'Voice cloned',
+        'The consent record is saved with the voice. Save the greeting to hear it on the next call.'
+      );
     } catch (err) {
       setCloneError(err.message);
     } finally {
@@ -1141,14 +1252,114 @@ function EditExtension({ row, onClose, onSaved }) {
           </div>
           <p className="tiny dim" style={{ margin: 0 }}>
             {clones.configured
-              ? 'A cloned voice speaks the greeting in that voice. Saving the greeting re-records it.'
+              ? `Voice cloning is ready${clones.provider === 'chatterbox' ? ' with local Chatterbox' : clones.provider === 'elevenlabs' ? ' with ElevenLabs' : ''}. A cloned voice speaks the greeting in that voice. Saving the greeting re-records it.`
               : voice
                 ? 'Voice cloning is not configured on this platform; saving this line falls back to the platform voice.'
-                : 'Store ELEVENLABS_API_KEY in the vault (Settings) to clone a voice from a recording.'}
+                : 'Set CHATTERBOX_URL for the local Chatterbox service, or store ELEVENLABS_API_KEY in the vault (Settings), to clone a voice from a recording.'}
           </p>
           {cloneOpen ? (
             <div className="panel" style={{ padding: 12 }}>
               <div className="stack">
+                <div className="panel" style={{ padding: 12 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <strong>Import from Echo</strong>
+                    <Badge tone={echo.configured ? 'success' : 'neutral'}>
+                      {echo.loading ? 'Reading…' : echo.configured ? 'Connected' : 'Not configured'}
+                    </Badge>
+                  </div>
+                  {echo.error ? (
+                    <p className="tiny" style={{ color: 'var(--danger)', margin: '6px 0 0' }}>
+                      {echo.error}
+                    </p>
+                  ) : !echo.configured && !echo.loading ? (
+                    <p className="tiny dim" style={{ margin: '6px 0 0' }}>
+                      Set ECHO_URL on the platform to import voices from Echo.
+                    </p>
+                  ) : null}
+                  {echo.configured && !echo.loading && !echo.error && !echo.items.length ? (
+                    <p className="tiny dim" style={{ margin: '6px 0 0' }}>
+                      No voices in Echo yet.
+                    </p>
+                  ) : null}
+                  {echo.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="row"
+                      style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, marginTop: 8 }}
+                    >
+                      <div>
+                        <strong>{item.name}</strong>
+                        <p className="tiny dim" style={{ margin: '2px 0 0' }}>
+                          {[
+                            item.description,
+                            item.consentType === 'permission'
+                              ? 'someone else — permission'
+                              : item.consentType === 'synthetic'
+                                ? 'synthetic voice'
+                                : 'own voice',
+                            item.durationSeconds ? `${Number(item.durationSeconds).toFixed(1)}s` : '',
+                            item.qualityScore != null ? `score ${item.qualityScore}` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                        {item.consentNote ? (
+                          <p className="tiny dim" style={{ margin: '2px 0 0' }}>
+                            Note: {item.consentNote}
+                          </p>
+                        ) : null}
+                      </div>
+                      <div className="row wrap" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                        {item.importedCloneId ? (
+                          <>
+                            <Badge tone="success">Imported</Badge>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setVoice(`clone:${item.importedCloneId}`)}
+                            >
+                              Use
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            {item.consentType === 'permission' ? (
+                              <label className="btn ghost sm" style={{ cursor: 'pointer' }}>
+                                {echoConsent[item.id] ? 'Consent ready' : 'Consent recording'}
+                                <input
+                                  type="file"
+                                  accept="audio/*"
+                                  style={{ display: 'none' }}
+                                  onChange={(event) => {
+                                    chooseEchoConsent(item.id, event.target.files?.[0]);
+                                    event.target.value = '';
+                                  }}
+                                />
+                              </label>
+                            ) : null}
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              loading={echoBusy === item.id}
+                              disabled={
+                                echoBusy === item.id ||
+                                (item.consentType === 'permission' && !echoConsent[item.id])
+                              }
+                              title={
+                                item.consentType === 'permission' && !echoConsent[item.id]
+                                  ? 'Upload the speaker’s own consent recording first'
+                                  : 'Copy this voice and its reference clip into Telno'
+                              }
+                              onClick={() => importEcho(item)}
+                            >
+                              Import
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
                 <Input
                   label="Name this voice"
                   value={cloneName}
@@ -1179,10 +1390,10 @@ function EditExtension({ row, onClose, onSaved }) {
                     />
                   </label>
                   <label className="btn ghost sm" style={{ cursor: 'pointer' }}>
-                    Import Echoform export
+                    Import Echo export
                     <input
                       type="file"
-                      accept=".json,.echoform.json,application/json"
+                      accept=".json,.echo.json,.echoform.json,application/json"
                       style={{ display: 'none' }}
                       onChange={(event) => {
                         chooseCloneImport(event.target.files?.[0]);
@@ -1192,7 +1403,7 @@ function EditExtension({ row, onClose, onSaved }) {
                   </label>
                   {cloneImport ? (
                     <span className="tiny dim">
-                      Echoform export ready: {cloneImport.name || cloneImport.filename}
+                      Echo export ready: {cloneImport.name || cloneImport.filename}
                       {cloneImport.seconds ? ` · ${cloneImport.seconds}s` : ''}
                     </span>
                   ) : cloneSample ? (
@@ -1202,17 +1413,67 @@ function EditExtension({ row, onClose, onSaved }) {
                   ) : null}
                 </div>
                 <p className="tiny dim" style={{ margin: 0 }}>
-                  One person speaking clearly, no music, no second voice, or a .echoform.json voice exported from
-                  Echoform. The sample goes to the voice provider and the clone is kept on this account; use only a
-                  voice you have the right to use.
+                  One person speaking clearly, no music, no second voice, or an Echo voice exported as a
+                  .echo.json file. The sample is stored with a consent record; do not clone a voice without
+                  the speaker's permission.
                 </p>
+                <Select
+                  label="Whose voice is this?"
+                  value={cloneSpeaker}
+                  onChange={(event) => {
+                    setCloneSpeaker(event.target.value);
+                    setCloneConsent(false);
+                    setCloneConsentAudio(null);
+                    setCloneError('');
+                  }}
+                >
+                  <option value="self">My own voice</option>
+                  <option value="other">Someone else — with their recorded consent</option>
+                </Select>
+                {cloneSpeaker === 'other' ? (
+                  <div className="stack" style={{ gap: 6 }}>
+                    <label className="btn ghost sm" style={{ cursor: 'pointer', alignSelf: 'flex-start' }}>
+                      {cloneConsentAudio ? 'Replace consent recording' : 'Upload consent recording'}
+                      <input
+                        type="file"
+                        accept="audio/*"
+                        style={{ display: 'none' }}
+                        onChange={(event) => {
+                          chooseConsentAudio(event.target.files?.[0]);
+                          event.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {cloneConsentAudio ? (
+                      <span className="tiny dim">{cloneConsentAudio.name} ready</span>
+                    ) : null}
+                    <p className="tiny dim" style={{ margin: 0 }}>
+                      The speaker must record themselves saying they consent to this account cloning their voice.
+                      Without that recording, the clone cannot start.
+                    </p>
+                  </div>
+                ) : null}
+                <Switch
+                  checked={cloneConsent}
+                  onChange={setCloneConsent}
+                  label={
+                    cloneSpeaker === 'self'
+                      ? 'I am the speaker and I consent to cloning this voice'
+                      : 'I confirm the speaker gave the consent recording above'
+                  }
+                />
                 {cloneError ? <p className="tiny" style={{ color: 'var(--danger)' }}>{cloneError}</p> : null}
                 <div className="row" style={{ gap: 6 }}>
                   <Button
                     size="sm"
                     variant="primary"
                     loading={cloneBusy === 'create'}
-                    disabled={(!cloneSample && !cloneImport) || cloneBusy === 'record'}
+                    disabled={
+                      (!cloneSample && !cloneImport) ||
+                      cloneBusy === 'record' ||
+                      !cloneConsent ||
+                      (cloneSpeaker === 'other' && !cloneConsentAudio)
+                    }
                     onClick={createClone}
                   >
                     Create the clone
@@ -1225,6 +1486,9 @@ function EditExtension({ row, onClose, onSaved }) {
                       setCloneError('');
                       setCloneSample(null);
                       setCloneImport(null);
+                      setCloneSpeaker('self');
+                      setCloneConsent(false);
+                      setCloneConsentAudio(null);
                     }}
                   >
                     Cancel

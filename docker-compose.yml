@@ -45,6 +45,13 @@ services:
       # The switch this console reports and powers. The engine is a sibling
       # container, so Start/Stop/Restart go through the Docker socket below.
       ENGINE_CONTAINER: ${ENGINE_CONTAINER:-telno-engine}
+      # Optional local voice cloning (Chatterbox). Leave empty to use ElevenLabs
+      # from the vault, or run `docker compose --profile voice-clone up -d`.
+      CHATTERBOX_URL: ${CHATTERBOX_URL:-}
+      VOICE_CLONE_PROVIDER: ${VOICE_CLONE_PROVIDER:-}
+      CHATTERBOX_API_KEY: ${CHATTERBOX_API_KEY:-}
+      # Echo (innotelinc/echo) voice library for importing voices as clones.
+      ECHO_URL: ${ECHO_URL:-}
     group_add:
       # The platform runs as an unprivileged user; the socket is root:docker.
       - "${DOCKER_GID:-107}"
@@ -94,6 +101,37 @@ services:
       resources:
         limits: { memory: 512M }
         reservations: { memory: 128M }
+    <<: *logging
+
+  # Optional local voice-cloning engine (Chatterbox, MIT). It stays behind the
+  # voice-clone profile so a normal deploy does not pull a Python ML image.
+  # Start it with `docker compose --profile voice-clone up -d` and set
+  # CHATTERBOX_URL=http://127.0.0.1:8060 in .env.
+  telno-chatterbox:
+    build:
+      context: ./apps/platform/services/chatterbox
+    image: ${CHATTERBOX_IMAGE:-telno-chatterbox:local}
+    container_name: telno-chatterbox
+    restart: unless-stopped
+    profiles: ['voice-clone']
+    network_mode: host
+    environment:
+      TZ: ${TZ:-America/New_York}
+      CHATTERBOX_MODEL: ${CHATTERBOX_MODEL:-nano}
+      CHATTERBOX_DEVICE: ${CHATTERBOX_DEVICE:-auto}
+      CHATTERBOX_HOST: ${CHATTERBOX_HOST:-127.0.0.1}
+      CHATTERBOX_PORT: ${CHATTERBOX_PORT:-8060}
+      CHATTERBOX_API_KEY: ${CHATTERBOX_API_KEY:-}
+      CHATTERBOX_PRELOAD: ${CHATTERBOX_PRELOAD:-true}
+      CHATTERBOX_THREADS: ${CHATTERBOX_THREADS:-0}
+    volumes:
+      - chatterbox-cache:/root/.cache
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${CHATTERBOX_PORT}/health >/dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
     <<: *logging
 
   # TURN relay for clients behind a symmetric NAT.
@@ -193,6 +231,7 @@ services:
   # there when you want the AI voice plane.
 
 volumes:
+  chatterbox-cache:
   # Adopted, not created: the volume already holds the database, faxes and
   # recordings, and declaring it external keeps compose from prefixing or
   # recreating it.

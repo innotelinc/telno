@@ -5,11 +5,13 @@ import { Badge, Button, Card, Empty, Icon, Input, Loading, PageHeader, Select, S
 import { isSoftphoneWindow, openSoftphoneWindow } from '../softphoneWindow.js';
 import { readLine, saveLine } from '../softphoneLine.js';
 import { MASK_MODES, createVoiceMask, previewMaskedVoice } from '../voiceMask.js';
+import { startCallerVoiceStream } from '../callerVoice.js';
 import VoicePanel from '../VoicePanel.jsx';
 import { digitsFromSpeech, recognitionSupported, startDictation } from '../speech.js';
 import { primeRingtone, startRingtone, stopRingtone } from '../ringtone.js';
 import { watchCalls } from '../native.js';
 import { useAuth } from '../auth.jsx';
+import { recordedWav } from '../wav.js';
 import {
   biometry,
   biometricsInApp,
@@ -139,6 +141,10 @@ const fmtDuration = (ms) => {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 };
 
+/** One id per call, so a consent and a sample cannot move to a later call. */
+const newCallId = () =>
+  globalThis.crypto?.randomUUID?.() || `call-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
 export default function Softphone() {
   const toast = useToast();
   const { logout } = useAuth();
@@ -239,6 +245,29 @@ export default function Softphone() {
   const attemptsRef = useRef(0);
   const keepRef = useRef(keep);
   const callRef = useRef(null);
+  const callIdRef = useRef('');
+  // Live-call voice cloning: ask the caller on the call, check the recorded
+  // answer, then capture a sample. Every phase is visible so consent is never
+  // skipped silently.
+  const [callerClone, setCallerClone] = useState({
+    phase: 'idle',
+    consentId: '',
+    transcript: '',
+    sampleReady: false,
+    error: '',
+    left: 0,
+  });
+  const callerCloneRef = useRef({ consentId: '' });
+  useEffect(() => {
+    callerCloneRef.current.consentId = callerClone.consentId;
+  }, [callerClone.consentId]);
+  // A touch-tone consent poll is cancelled when the operator closes the panel
+  // or ends the call; the token makes sure an old poll cannot overwrite a new one.
+  const dtmfPollRef = useRef(0);
+  // Live caller-voice streaming: the converted track currently replacing the
+  // outgoing microphone track, and the UI state for it.
+  const [callerLive, setCallerLive] = useState({ phase: 'off', error: '' });
+  const callerLiveRef = useRef(null);
   const [elapsed, setElapsed] = useState(0);
   // Call progress and audio routing. A dial that says only "dialing" until it
   // connects leaves the operator unable to tell ringing from a dead line, so the
@@ -413,7 +442,9 @@ export default function Softphone() {
 
   const sendPresence = useCallback((state, peer) => {
     const ws = wsRef.current;
-    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'state', state, peer }));
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'state', state, peer, callId: callIdRef.current || '' }));
+    }
   }, []);
 
   const openSocket = useCallback(
@@ -490,8 +521,29 @@ export default function Softphone() {
     if (stream) stream.getTracks().forEach((track) => track.stop());
   }, []);
 
+  const stopCallerLive = useCallback((restore = true) => {
+    const live = callerLiveRef.current;
+    callerLiveRef.current = null;
+    if (!live) {
+      setCallerLive({ phase: 'off', error: '' });
+      return;
+    }
+    try {
+      if (restore && live.sender) live.sender.replaceTrack(live.original).catch(() => {});
+    } catch {
+      /* the peer connection is already closed */
+    }
+    try {
+      live.stream?.stop?.();
+    } catch {
+      /* the stream is already stopped */
+    }
+    setCallerLive({ phase: 'off', error: '' });
+  }, []);
+
   const stopMedia = useCallback(() => {
     releaseWarmMicrophone();
+    stopCallerLive(false);
     // A call that ended is not on hold. Without this the next call would start
     // with the far end muted and the hold button already pressed.
     heldRef.current = false;
@@ -520,7 +572,7 @@ export default function Softphone() {
     cameraTrackRef.current = null;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-  }, [releaseWarmMicrophone]);
+  }, [releaseWarmMicrophone, stopCallerLive]);
 
   // The caller's voice must not wait for the dialog to be confirmed: the ACK can
   // land seconds after media is already flowing, and a play() the browser refuses
@@ -554,6 +606,272 @@ export default function Softphone() {
   }, []);
 
 
+  const withdrawCallerClone = useCallback(() => {
+    const consentId = callerCloneRef.current.consentId;
+    dtmfPollRef.current += 1;
+    stopCallerLive(true);
+    callerCloneRef.current.consentId = '';
+    setCallerClone({ phase: 'idle', consentId: '', transcript: '', sampleReady: false, error: '', left: 0 });
+    if (consentId) api.post(`/voice/call-consent/${consentId}/withdraw`).catch(() => {});
+  }, [stopCallerLive]);
+
+  const recordCallerClip = async (seconds, onTick) => {
+    const stream = remoteAudioRef.current?.srcObject;
+    const track = stream instanceof MediaStream ? stream.getAudioTracks()[0] : null;
+    if (!track || track.readyState === 'ended') throw new Error('The caller audio is not available yet');
+    if (typeof window.MediaRecorder !== 'function') throw new Error('This browser cannot record audio');
+    const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((candidate) =>
+      window.MediaRecorder?.isTypeSupported?.(candidate)
+    );
+    const recorder = new MediaRecorder(new MediaStream([track]), type ? { mimeType: type } : undefined);
+    const chunks = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data?.size) chunks.push(event.data);
+    };
+    const done = new Promise((resolve) => {
+      recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }));
+    });
+    recorder.start();
+    let left = seconds;
+    onTick?.(left);
+    const timer = setInterval(() => {
+      left = Math.max(0, left - 1);
+      onTick?.(left);
+    }, 1000);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+    } finally {
+      clearInterval(timer);
+    }
+    recorder.stop();
+    const wav = await recordedWav(await done, { maxSeconds: seconds + 5 });
+    if (!wav.base64) throw new Error('Nothing was recorded from the caller');
+    return wav;
+  };
+
+  const startCallerConsent = () => {
+    if (call?.state !== 'incall' || held) {
+      toast.error('Not available on hold', 'Resume the call before asking the caller for consent.');
+      return;
+    }
+    if (scif.enabled) {
+      toast.error('SCIF is on', 'SCIF lines never record audio. Turn SCIF off before cloning a caller voice.');
+      return;
+    }
+    setCallerClone({ phase: 'ask', consentId: '', transcript: '', sampleReady: false, error: '', left: 0 });
+  };
+
+  const acceptCallerConsent = (consent) => {
+    callerCloneRef.current.consentId = consent.id;
+    setCallerClone({
+      phase: 'confirmed',
+      consentId: consent.id,
+      transcript: consent.transcript || '',
+      sampleReady: false,
+      error: '',
+      left: 0,
+    });
+    const how = consent.method === 'override' ? 'override' : consent.method === 'dtmf' ? 'touch-tone' : 'spoken';
+    toast.success(
+      'Caller consent recorded',
+      `Consent by ${how}. You can record the caller voice sample now.`
+    );
+  };
+
+  const recordCallerConsent = async () => {
+    try {
+      setCallerClone((current) => ({ ...current, phase: 'consentRecording', error: '', left: 5 }));
+      const wav = await recordCallerClip(5, (left) =>
+        setCallerClone((current) => ({ ...current, left }))
+      );
+      setCallerClone((current) => ({ ...current, phase: 'uploading', left: 0 }));
+      const data = await api.post('/voice/call-consent', {
+        extension,
+        callId: callIdRef.current,
+        audio: wav.base64,
+      });
+      acceptCallerConsent(data.consent);
+    } catch (err) {
+      setCallerClone((current) => ({ ...current, phase: 'error', error: err.message, left: 0 }));
+      toast.error('Consent was not accepted', err.message);
+    }
+  };
+
+  const startDtmfConsent = async () => {
+    if (call?.state !== 'incall' || held) {
+      toast.error('Not available on hold', 'Resume the call before asking the caller for consent.');
+      return;
+    }
+    if (scif.enabled) {
+      toast.error('SCIF is on', 'SCIF lines never record audio. Turn SCIF off before cloning a caller voice.');
+      return;
+    }
+    const token = ++dtmfPollRef.current;
+    try {
+      setCallerClone((current) => ({ ...current, phase: 'dtmfWaiting', error: '', left: 60 }));
+      const data = await api.post('/voice/call-consent/dtmf-request', {
+        extension,
+        callId: callIdRef.current,
+      });
+      if (dtmfPollRef.current !== token) return;
+      let left = Math.max(5, Number(data.expiresIn) || 60);
+      while (dtmfPollRef.current === token && left > 0) {
+        setCallerClone((current) => (current.phase === 'dtmfWaiting' ? { ...current, left } : current));
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (dtmfPollRef.current !== token) return;
+        left -= 1;
+        let result;
+        try {
+          result = await api.get(`/voice/call-consent/dtmf-request/${encodeURIComponent(data.requestId)}`);
+        } catch {
+          continue;
+        }
+        if (result?.status === 'confirmed' && result.consent) {
+          if (dtmfPollRef.current !== token) return;
+          dtmfPollRef.current = 0;
+          acceptCallerConsent(result.consent);
+          return;
+        }
+        if (result?.status === 'expired' || result?.status === 'not_found') break;
+      }
+      if (dtmfPollRef.current !== token) return;
+      dtmfPollRef.current = 0;
+      setCallerClone((current) => ({
+        ...current,
+        phase: 'error',
+        error: 'No touch-tone was received. Ask the caller to press 1, then try again, or record “I consent”.',
+        left: 0,
+      }));
+      toast.error('No touch-tone received', 'Ask the caller to press 1 on the phone keypad.');
+    } catch (err) {
+      if (dtmfPollRef.current !== token) return;
+      dtmfPollRef.current = 0;
+      setCallerClone((current) => ({ ...current, phase: 'error', error: err.message, left: 0 }));
+      toast.error('Touch-tone consent did not start', err.message);
+    }
+  };
+
+  const overrideCallerConsent = async () => {
+    if (call?.state !== 'incall' || held) {
+      toast.error('Not available on hold', 'Resume the call before using consent override.');
+      return;
+    }
+    if (scif.enabled) {
+      toast.error('SCIF is on', 'SCIF lines never record audio. Turn SCIF off before cloning a caller voice.');
+      return;
+    }
+    const ok = window.confirm(
+      'Override the caller consent check?\n\nUse this only when the caller confirmed on this call that Telno may clone their voice. The override is recorded in the audit log with your account.'
+    );
+    if (!ok) return;
+    try {
+      dtmfPollRef.current += 1;
+      setCallerClone((current) => ({ ...current, phase: 'uploading', error: '', left: 0 }));
+      const data = await api.post('/voice/call-consent/override', {
+        extension,
+        callId: callIdRef.current,
+      });
+      acceptCallerConsent(data.consent);
+    } catch (err) {
+      setCallerClone((current) => ({ ...current, phase: 'error', error: err.message, left: 0 }));
+      toast.error('Consent override failed', err.message);
+    }
+  };
+
+  const recordCallerSample = async () => {
+    const consentId = callerClone.consentId;
+    if (!consentId) return;
+    try {
+      setCallerClone((current) => ({ ...current, phase: 'sampleRecording', error: '', left: 12 }));
+      const wav = await recordCallerClip(12, (left) =>
+        setCallerClone((current) => ({ ...current, left }))
+      );
+      setCallerClone((current) => ({ ...current, phase: 'sampleUploading', left: 0 }));
+      const data = await api.post(`/voice/call-consent/${consentId}/sample`, { audio: wav.base64 });
+      setCallerClone((current) => ({
+        ...current,
+        phase: 'ready',
+        sampleReady: data.consent?.sampleStored !== false,
+        error: '',
+        left: 0,
+      }));
+      toast.success('Caller voice sample saved', 'Consent is recorded for this call. The sample is deleted when the call ends.');
+    } catch (err) {
+      setCallerClone((current) => ({ ...current, phase: 'confirmed', error: err.message, left: 0 }));
+      toast.error('Could not save the caller sample', err.message);
+    }
+  };
+
+  const startCallerLive = async () => {
+    const consentId = callerClone.consentId;
+    if (!consentId || !callerClone.sampleReady) {
+      toast.error('The caller voice is not ready', 'Record the consent answer and the caller voice sample first.');
+      return;
+    }
+    if (call?.state !== 'incall' || held) {
+      toast.error('Not available now', 'Resume the call before switching to the caller voice.');
+      return;
+    }
+    if (scif.enabled) {
+      toast.error('SCIF is on', 'SCIF lines never send a cloned caller voice. Turn SCIF off first.');
+      return;
+    }
+    if (callerLiveRef.current) return;
+    const pc = pcRef.current;
+    const sender =
+      maskRef.current?.sender || pc?.getSenders().find((entry) => entry.track?.kind === 'audio');
+    if (!pc || !sender || !sender.track) {
+      toast.error('No microphone track', 'Start the call with a microphone before using the caller voice.');
+      return;
+    }
+    const original = sender.track;
+    setCallerLive({ phase: 'connecting', error: '' });
+    let stream = null;
+    try {
+      const ticketData = await api.post(`/voice/call-consent/${consentId}/stream-ticket`, {});
+      stream = await startCallerVoiceStream({
+        track: original,
+        ticket: ticketData.ticket,
+        chunkSeconds: 1.0,
+        onEnd: (message) => {
+          if (!stream || callerLiveRef.current?.stream !== stream) return;
+          stopCallerLive(true);
+          setCallerLive({ phase: 'off', error: message });
+          toast.error('Caller voice stream stopped', message);
+        },
+      });
+      // Keep the real microphone in the call until the first converted chunk
+      // arrives: dead air while the model warms up is worse than the operator's
+      // own voice for a second.
+      await stream.firstAudio;
+      if (
+        callerLiveRef.current ||
+        pcRef.current !== pc ||
+        callRef.current?.state !== 'incall' ||
+        callerCloneRef.current.consentId !== consentId ||
+        scif.enabled
+      ) {
+        stream.stop();
+        throw new Error('The call or consent changed before the voice stream could start');
+      }
+      await sender.replaceTrack(stream.track);
+      callerLiveRef.current = { sender, original, stream };
+      setCallerLive({ phase: 'on', error: '' });
+      toast.success(
+        'Caller voice is live',
+        'Your microphone goes out in the caller’s cloned voice. Press Stop to return to your own voice.'
+      );
+    } catch (err) {
+      try {
+        stream?.stop();
+      } catch {
+        /* already stopped */
+      }
+      setCallerLive({ phase: 'off', error: err.message });
+      toast.error('Live caller voice did not start', err.message);
+    }
+  };
+
   const hangup = useCallback(async () => {
     const session = sessionRef.current;
     try {
@@ -565,6 +883,7 @@ export default function Softphone() {
     sessionRef.current = null;
     pcRef.current = null;
     stopMedia();
+    withdrawCallerClone();
     // Hanging up while it rings is a cancel; the tone must stop with the call.
     stopRingtone();
     setIncoming(false);
@@ -578,8 +897,9 @@ export default function Softphone() {
     // like it was answered, or the refusal would never be reported.
     startedAtRef.current = 0;
     sendPresence('idle', '');
+    callIdRef.current = '';
     wsRef.current?.send(JSON.stringify({ type: 'bye' }));
-  }, [sendPresence, stopMedia]);
+  }, [sendPresence, stopMedia, withdrawCallerClone]);
 
   const disconnect = useCallback(async () => {
     await hangup();
@@ -604,6 +924,8 @@ export default function Softphone() {
     uaRef.current?.stop?.();
     maskRef.current?.mask.stop();
     maskRef.current = null;
+    callerLiveRef.current?.stream?.stop?.();
+    callerLiveRef.current = null;
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     wsRef.current?.close();
   }, []);
@@ -744,7 +1066,9 @@ export default function Softphone() {
             setSecure(null);
             setSharing(false);
             setMuted(false);
+            withdrawCallerClone();
             sendPresence('idle', '');
+            callIdRef.current = '';
             // Hand the record over: a call that ended is the only moment this
             // is worth anything to anyone.
             const timeline = callTimeline.finish();
@@ -799,6 +1123,7 @@ export default function Softphone() {
             // The dialplan asserts the caller's name alongside the number, so a
             // handoff reads as the reason it was passed over — not as a bare
             // number the operator has to guess at.
+            callIdRef.current = newCallId();
             setCall({
               state: 'ringing',
               direction: 'inbound',
@@ -1044,6 +1369,7 @@ export default function Softphone() {
       onReject: (response) => reportOutcome(response?.message?.statusCode),
       onRedirect: () => reportOutcome(302, 'The number has been redirected'),
     };
+    callIdRef.current = newCallId();
     setCall({ state: 'dialing', direction: 'outbound', peer: target });
     setOutcome(null);
     setSecure(null);
@@ -1089,7 +1415,9 @@ export default function Softphone() {
         setSecure(null);
         setSharing(false);
         setMuted(false);
+        withdrawCallerClone();
         sendPresence('idle', '');
+        callIdRef.current = '';
       }
     });
     sessionRef.current = inviter;
@@ -1102,7 +1430,9 @@ export default function Softphone() {
       } else {
         toast.error('Call failed', err.message);
       }
+      withdrawCallerClone();
       sendPresence('idle', '');
+      callIdRef.current = '';
       await inviter.dispose?.();
     });
   };
@@ -1162,7 +1492,9 @@ export default function Softphone() {
     }
     setCall(null);
     sessionRef.current = null;
+    withdrawCallerClone();
     sendPresence('idle', '');
+    callIdRef.current = '';
   };
 
   const toggleMute = () => {
@@ -1189,6 +1521,7 @@ export default function Softphone() {
     const session = sessionRef.current;
     if (!session || call?.state !== 'incall') return;
     const next = !heldRef.current;
+    if (next && callerLiveRef.current) stopCallerLive(true);
     const pc = pcRef.current;
     const setLocal = (on) => {
       pc?.getSenders()
@@ -1424,6 +1757,37 @@ export default function Softphone() {
     }, 7000);
     return () => clearTimeout(timer);
   }, [scif.enabled, call?.state, secure, hangup, toast]);
+
+  const clonePhaseText = (() => {
+    switch (callerClone.phase) {
+      case 'ask':
+        return 'Ask the caller to press 1 on their phone keypad, or to say “I consent”. Then record the answer or wait for the keypress.';
+      case 'consentRecording':
+        return `Recording the caller’s answer… ${callerClone.left}s`;
+      case 'uploading':
+        return 'Checking the caller’s consent…';
+      case 'dtmfWaiting':
+        return `Waiting for the caller to press 1 on the phone keypad… ${callerClone.left}s`;
+      case 'confirmed':
+        return callerClone.transcript
+          ? `Consent checked: “${callerClone.transcript}” Record a 12-second sample of the caller speaking.`
+          : 'Consent recorded. Record a 12-second sample of the caller speaking.';
+      case 'sampleRecording':
+        return `Recording the caller voice sample… ${callerClone.left}s`;
+      case 'sampleUploading':
+        return 'Saving the caller voice sample…';
+      case 'ready':
+        return callerLive.phase === 'on'
+          ? 'Caller voice is live on your microphone. The consent recording and sample are deleted when the call ends.'
+          : callerLive.phase === 'connecting'
+            ? 'Warming up the caller voice stream… keep talking while the first chunk converts.'
+            : 'Caller voice is ready. Press Speak in caller voice to send your microphone in the caller’s cloned voice. The consent recording and sample are deleted when the call ends.';
+      case 'error':
+        return callerClone.error || 'Consent was not accepted.';
+      default:
+        return '';
+    }
+  })();
 
   if (!status) return <Loading rows={4} />;
 
@@ -1724,10 +2088,132 @@ export default function Softphone() {
                 <Button variant="ghost" icon="screen" onClick={shareScreen} disabled={!inCall}>
                   {sharing ? 'Stop share' : 'Share screen'}
                 </Button>
+                <Button
+                  variant="ghost"
+                  icon="wave"
+                  onClick={startCallerConsent}
+                  disabled={call?.state !== 'incall' || held || scif.enabled || callerClone.phase !== 'idle'}
+                  title={
+                    scif.enabled
+                      ? 'SCIF lines never record caller audio'
+                      : 'Ask the caller for consent, then capture a voice sample'
+                  }
+                >
+                  Clone caller voice
+                </Button>
                 <Button variant="danger" icon="x" onClick={hangup} disabled={!call}>
                   Hang up
                 </Button>
               </div>
+
+              {call?.state === 'incall' && callerClone.phase !== 'idle' ? (
+                <div className="panel" style={{ padding: 12, borderColor: 'var(--accent)' }}>
+                  <div
+                    className="row"
+                    style={{ justifyContent: 'space-between', gap: 8, alignItems: 'flex-start' }}
+                  >
+                    <div>
+                      <strong>Clone caller voice</strong>
+                      <p className="tiny dim" style={{ margin: '4px 0 0' }}>
+                        {clonePhaseText}
+                      </p>
+                    </div>
+                    <Button size="sm" variant="ghost" onClick={withdrawCallerClone}>
+                      Close
+                    </Button>
+                  </div>
+                  <div className="row wrap" style={{ gap: 8, marginTop: 8 }}>
+                    {callerClone.phase === 'ask' ? (
+                      <>
+                        <Button size="sm" variant="primary" icon="phone" onClick={startDtmfConsent}>
+                          Caller presses 1
+                        </Button>
+                        <Button size="sm" variant="primary" icon="mic" onClick={recordCallerConsent}>
+                          Record “I consent” (5 s)
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={overrideCallerConsent}>
+                          Override consent
+                        </Button>
+                      </>
+                    ) : null}
+                    {callerClone.phase === 'consentRecording' || callerClone.phase === 'uploading' ? (
+                      <Badge tone="warning" dot="warn">
+                        {callerClone.phase === 'uploading'
+                          ? 'Checking consent…'
+                          : `Listening… ${callerClone.left}s`}
+                      </Badge>
+                    ) : null}
+                    {callerClone.phase === 'dtmfWaiting' ? (
+                      <Badge tone="warning" dot="warn">
+                        Waiting for 1… {callerClone.left}s
+                      </Badge>
+                    ) : null}
+                    {callerClone.phase === 'confirmed' ? (
+                      <Button size="sm" variant="primary" icon="mic" onClick={recordCallerSample}>
+                        Record caller voice sample (12 s)
+                      </Button>
+                    ) : null}
+                    {callerClone.phase === 'sampleRecording' || callerClone.phase === 'sampleUploading' ? (
+                      <Badge tone="warning" dot="warn">
+                        {callerClone.phase === 'sampleUploading'
+                          ? 'Saving sample…'
+                          : `Recording sample… ${callerClone.left}s`}
+                      </Badge>
+                    ) : null}
+                    {callerClone.phase === 'error' ? (
+                      <>
+                        <Button size="sm" variant="primary" icon="phone" onClick={startDtmfConsent}>
+                          Caller presses 1
+                        </Button>
+                        <Button size="sm" variant="primary" icon="mic" onClick={recordCallerConsent}>
+                          Record “I consent” again
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={overrideCallerConsent}>
+                          Override consent
+                        </Button>
+                      </>
+                    ) : null}
+                    {callerClone.phase === 'ready' ? (
+                      <>
+                        <Badge tone="success">Clone ready</Badge>
+                        <Button
+                          size="sm"
+                          variant={callerLive.phase === 'on' ? 'danger' : 'primary'}
+                          icon="wave"
+                          onClick={() => (callerLiveRef.current ? stopCallerLive(true) : startCallerLive())}
+                          disabled={callerLive.phase === 'connecting' || call?.state !== 'incall' || held || scif.enabled}
+                          title={
+                            scif.enabled
+                              ? 'SCIF lines never send a cloned caller voice'
+                              : 'Send your microphone in the caller’s cloned voice'
+                          }
+                        >
+                          {callerLive.phase === 'connecting'
+                            ? 'Starting…'
+                            : callerLive.phase === 'on'
+                              ? 'Stop caller voice'
+                              : 'Speak in caller voice'}
+                        </Button>
+                        {callerLive.phase === 'on' ? (
+                          <Badge tone="success" dot="live">
+                            live on mic
+                          </Badge>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                  {callerClone.phase === 'confirmed' && callerClone.error ? (
+                    <p className="tiny" style={{ color: 'var(--danger)', margin: '6px 0 0' }}>
+                      {callerClone.error}
+                    </p>
+                  ) : null}
+                  {callerLive.phase === 'off' && callerLive.error ? (
+                    <p className="tiny" style={{ color: 'var(--danger)', margin: '6px 0 0' }}>
+                      {callerLive.error}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
                 </>
               )}
 
