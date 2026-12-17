@@ -51,31 +51,22 @@ export function LoginScreen({ sso, onAuthenticated }: LoginScreenProps) {
     }
   };
 
-  const provider = sso?.provider || "Authentik";
-
   return (
     <div className="boot-screen">
       <div className="boot-card login-card">
         <LogoMark size={54} />
-        <span className="eyebrow eyebrow--accent">Protected voice studio</span>
-        <h1>{sso?.enabled ? `Sign in to ${provider}` : "Sign in to Echo"}</h1>
-        <p className="boot-text">
-          {sso?.enabled
-            ? `Use your ${provider} account to continue.`
-            : "Sign in with your Echo account."}
-        </p>
+        <h1>Echo Voice Studio</h1>
 
         {sso?.enabled && sso.login_url && (
-          <a className="btn btn--accent btn--wide login-sso" href={sso.login_url}>
-            <ShieldCheck size={16} aria-hidden="true" />
-            Sign in with {provider}
-          </a>
-        )}
-
-        {sso?.enabled && sso.login_url && (
-          <div className="login-divider">
-            <span>or use an Echo password</span>
-          </div>
+          <>
+            <a className="btn btn--accent btn--wide login-sso" href={sso.login_url}>
+              <ShieldCheck size={16} aria-hidden="true" />
+              Sign in with Authentik
+            </a>
+            <div className="login-divider">
+              <span>or</span>
+            </div>
+          </>
         )}
 
         <form className="login-form" onSubmit={(event) => void handleSubmit(event)}>
@@ -116,22 +107,11 @@ export function LoginScreen({ sso, onAuthenticated }: LoginScreenProps) {
             </div>
           )}
 
-          <button
-            type="submit"
-            className={sso?.enabled ? "btn btn--dark btn--wide" : "btn btn--accent btn--wide"}
-            disabled={busy}
-          >
+          <button type="submit" className="btn btn--dark btn--wide" disabled={busy}>
             {busy ? <Loader2 size={16} className="spin" aria-hidden="true" /> : <LogIn size={16} aria-hidden="true" />}
             {busy ? "Signing in…" : "Sign in with password"}
           </button>
         </form>
-
-        {sso?.enabled && sso.login_url && (
-          <p className="boot-note">
-            {provider} manages this sign-in. Echo never sees your {provider} password. Use the Echo password
-            only for the local owner account.
-          </p>
-        )}
       </div>
     </div>
   );

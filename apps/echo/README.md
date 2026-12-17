@@ -87,7 +87,7 @@ Set these environment variables in the Echo service:
 | `AUTHENTIK_USERINFO_URL` | Optional explicit userinfo endpoint. |
 | `AUTHENTIK_JWKS_URL` | Optional explicit signing-key (JWKS) URL when discovery is not used. |
 | `AUTHENTIK_CLOCK_SKEW_SECONDS` | Allowed clock skew for ID-token time checks. Default: `30`. |
-| `SSO_PROVIDER` | Label shown on the sign-in page and SSO button. Default: `Authentik`. |
+| `SSO_PROVIDER` | Name of the SSO provider shown in Echo. Default: `Authentik`. |
 
 In Authentik, create an OIDC provider and application for Echo with the redirect URI `https://echo.innotel.tech/api/auth/sso/callback` and scopes `openid email profile`. Authentik SSO is used for login only: Echo validates the ID token signature against the provider JWKS, plus `iss`, `aud`, `exp`, `iat` and the request `nonce`. Echo then creates or updates a local user with source `authentik`, and does not map Authentik groups or roles. All signed-in users have access to the shared Echo library. Password management, API key management and provider key settings require a password session; an API key cannot change those settings.
 

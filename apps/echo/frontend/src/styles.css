@@ -4755,7 +4755,12 @@ svg {
 }
 
 .login-sso {
+  margin-top: 22px;
   text-decoration: none;
+}
+
+.login-divider + .login-form {
+  margin-top: 0;
 }
 
 .account-card {
