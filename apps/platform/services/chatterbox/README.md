@@ -84,13 +84,15 @@ The first text message starts a session:
 }
 ```
 
-The service embeds the reference once and answers:
+The service answers immediately and embeds the reference in the background:
 
 ```json
 { "type": "ready", "sampleRate": 16000, "chunkSeconds": 1.0, "device": "cpu" }
 ```
 
-Then each binary message is a PCM frame. The service accumulates frames into
+Embedding a reference is a model pass over the whole clip and can take from a
+couple of seconds to well over a minute on a busy CPU host, so `ready` does not
+wait for it. Each binary message is a PCM frame. The service accumulates frames into
 roughly `chunk_seconds` chunks (0.3–3 s), skips chunks below a silence
 threshold, runs `ChatterboxVC` on each speech chunk in a worker thread, and
 sends converted 16 kHz PCM binary frames back as they finish. A bounded queue

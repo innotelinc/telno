@@ -338,6 +338,7 @@ async def convert_stream(ws: WebSocket):
         await ws.close(code=4401)
         return
     await ws.accept()
+    embed_task = None
     try:
         first = await asyncio.wait_for(ws.receive_text(), timeout=15)
         start = json.loads(first)
@@ -349,7 +350,12 @@ async def convert_stream(ws: WebSocket):
         except (TypeError, ValueError):
             chunk_seconds = 1.0
         chunk_seconds = max(0.3, min(3.0, chunk_seconds))
-        ref_key = await asyncio.to_thread(_prepare_stream_voice, reference)
+        # Answer ready before the reference is embedded. Embedding is a model
+        # pass over the whole clip, and on a busy CPU host it can take far
+        # longer than a client's ready timeout (measured from 2 s to over 140 s
+        # for the same 15 s clip). Audio that arrives while it runs waits in the
+        # inbox; the first converted chunk goes out as soon as embedding ends.
+        embed_task = asyncio.create_task(asyncio.to_thread(_prepare_stream_voice, reference))
         await ws.send_json(
             {
                 "type": "ready",
@@ -359,6 +365,8 @@ async def convert_stream(ws: WebSocket):
             }
         )
     except Exception as exc:  # noqa: BLE001 - report a clean error to the caller
+        if embed_task is not None and not embed_task.done():
+            embed_task.cancel()
         detail = getattr(exc, "detail", None) or str(exc)
         await _safe_send_json(ws, {"type": "error", "message": str(detail)})
         try:
@@ -414,6 +422,11 @@ async def convert_stream(ws: WebSocket):
     async def processor() -> None:
         nonlocal dropped
         try:
+            try:
+                ref_key = await embed_task
+            except Exception as exc:  # noqa: BLE001 - the reference could not be embedded
+                await _safe_send_json(ws, {"type": "error", "message": f"conversion failed: {exc}"})
+                return
             while True:
                 chunk = await inbox.get()
                 if chunk is None:
@@ -437,6 +450,8 @@ async def convert_stream(ws: WebSocket):
     _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for task in pending:
         task.cancel()
+    if embed_task is not None and not embed_task.done():
+        embed_task.cancel()
     await asyncio.gather(*pending, return_exceptions=True)
     try:
         await ws.close()
