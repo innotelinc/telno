@@ -158,7 +158,7 @@ async function echoRequest(path, timeoutMs = 20_000) {
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
-    throw new Error(`Echo could not be reached (${err.message})`);
+    throw new HttpError(502, 'echo_unreachable', `Echo could not be reached (${err.message})`);
   }
   if (!response.ok) {
     const raw = await response.text().catch(() => '');
@@ -168,7 +168,18 @@ async function echoRequest(path, timeoutMs = 20_000) {
     } catch {
       detail = raw;
     }
-    throw new Error(`Echo answered ${response.status}${detail ? ` (${String(detail).slice(0, 200)})` : ''}`);
+    if (response.status === 401 || response.status === 403) {
+      throw new HttpError(
+        502,
+        'echo_unauthorized',
+        'Echo rejected the API key. Set ECHO_API_KEY on the platform to a valid Echo key.'
+      );
+    }
+    throw new HttpError(
+      502,
+      'echo_error',
+      `Echo answered ${response.status}${detail ? ` (${String(detail).slice(0, 200)})` : ''}`
+    );
   }
   return response;
 }

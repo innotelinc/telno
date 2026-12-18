@@ -804,7 +804,7 @@ function EditExtension({ row, onClose, onSaved }) {
       })
       .catch((err) => {
         if (cancelled) return;
-        setEcho({ configured: true, loading: false, items: [], error: err.message });
+        setEcho({ configured: false, loading: false, items: [], error: err.message });
       });
     return () => {
       cancelled = true;
@@ -1293,7 +1293,7 @@ function EditExtension({ row, onClose, onSaved }) {
                     </p>
                   ) : !echo.configured && !echo.loading ? (
                     <p className="tiny dim" style={{ margin: '6px 0 0' }}>
-                      Set ECHO_URL on the platform to import voices from Echo.
+                      Set ECHO_URL and ECHO_API_KEY on the platform to import voices from Echo.
                     </p>
                   ) : null}
                   {echo.configured && !echo.loading && !echo.error && !echo.items.length ? (
