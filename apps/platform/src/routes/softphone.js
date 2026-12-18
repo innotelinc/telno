@@ -13,7 +13,7 @@ import { logEvent } from '../lib/audit.js';
 import { tlsFingerprint, tlsPaths } from '../telephony/provision.js';
 import { ami } from '../telephony/ami.js';
 import { relayUrlFor } from '../telephony/wssRelay.js';
-import { rememberCall, clearCall } from '../lib/live-calls.js';
+import { rememberCall, clearCall, activeCall } from '../lib/live-calls.js';
 import { cleanupCallConsents } from '../lib/call-voice.js';
 import * as v from '../lib/validate.js';
 
@@ -149,6 +149,43 @@ function extensionFor(value, account) {
 
 /** account id -> live socket binding. One operator, one softphone session. */
 const operators = new Map();
+
+/**
+ * A dropped presence socket is not the end of the call.
+ *
+ * The SIP dialog lives on the browser's media path, not on this socket. A phone
+ * that loses the socket for a moment (screen locked, a Wi-Fi handoff) is still
+ * on the call and must still be able to use a cloned voice. So a socket that
+ * goes away mid-call leaves its call binding in place for a few minutes; the
+ * browser re-asserts its state as soon as it has a socket again, and the grace
+ * timer clears a call that really ended while the socket was gone.
+ */
+const CALL_GRACE_MS = 3 * 60 * 1000;
+const callGrace = new Map();
+const graceKey = (accountId, extension) => `${accountId || ''}:${extension || ''}`;
+
+function cancelCallGrace(accountId, extension) {
+  const key = graceKey(accountId, extension);
+  const timer = callGrace.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    callGrace.delete(key);
+  }
+}
+
+function holdCallForGrace(accountId, extension, callId) {
+  const key = graceKey(accountId, extension);
+  cancelCallGrace(accountId, extension);
+  const timer = setTimeout(() => {
+    callGrace.delete(key);
+    if (operators.get(accountId)) return;
+    clearCall(accountId, extension, callId || '');
+    cleanupCallConsents(accountId, extension);
+    broadcast(presence());
+  }, CALL_GRACE_MS);
+  if (timer.unref) timer.unref();
+  callGrace.set(key, timer);
+}
 
 const publicOperator = (op) => ({
   email: op.email,
@@ -400,6 +437,21 @@ export default async function softphoneRoutes(app) {
    * rather than waiting for the next unrelated change.
    */
   /**
+   * Mint a fresh ticket for the presence socket only.
+   *
+   * The browser reopens its presence socket with this when the network drops
+   * mid-call. It deliberately does not mint a new SIP session, so the call in
+   * progress is untouched.
+   */
+  app.post('/softphone/presence-ticket', async (request, reply) => {
+    const account = request.account;
+    const extension = extensionFor(request.body?.extension, account);
+    const ticket = issueTicket(account, extension);
+    reply.status(201);
+    return { ticket: ticket.value, expiresIn: ticket.expiresIn };
+  });
+
+  /**
    * The browser's own call timeline.
    *
    * Written next to the database so `scripts/call-readout.py` can print the
@@ -647,6 +699,9 @@ export default async function softphoneRoutes(app) {
             ? message.state
             : operator.state;
           const callId = String(message.callId || '').slice(0, 120);
+          // A live socket just spoke for this line: whatever grace timer an
+          // earlier socket left behind is no longer the truth.
+          cancelCallGrace(account.id, operator.extension);
           const changed = state !== operator.state;
           operator.state = state;
           operator.peer = String(message.peer || '').slice(0, 40);
@@ -713,8 +768,15 @@ export default async function softphoneRoutes(app) {
       // already replaced it, and the newer session must not be dropped.
       if (operators.get(account.id)?.socket === socket) {
         operators.delete(account.id);
-        clearCall(account.id, ticket.extension);
-        cleanupCallConsents(account.id, ticket.extension);
+        if (['ringing', 'dialing', 'incall', 'hold'].includes(operator.state)) {
+          // The phone may still be on the call after the socket dropped: keep
+          // the binding for a short grace period instead of ending it here.
+          const live = activeCall(account.id, ticket.extension);
+          holdCallForGrace(account.id, ticket.extension, live?.callId || '');
+        } else {
+          clearCall(account.id, ticket.extension);
+          cleanupCallConsents(account.id, ticket.extension);
+        }
         broadcast(presence());
         logEvent({ actor: account.email, action: 'softphone.offline', subject: ticket.extension });
       }

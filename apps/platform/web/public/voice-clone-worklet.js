@@ -65,7 +65,12 @@ class VoiceClonePlaybackProcessor extends AudioWorkletProcessor {
     this.available = 0;
     this.phase = 0;
     this.step = this.sourceRate / sampleRate;
-    this.maxBuffer = Math.floor(this.sourceRate * 2);
+    // Three seconds of slack, and playback waits for a small prebuffer before
+    // it starts again after an underrun. Converted chunks arrive in bursts, so
+    // playing the first packet the moment it lands is heard as choppy gaps.
+    this.maxBuffer = Math.floor(this.sourceRate * 3);
+    this.prebuffer = Math.floor(this.sourceRate * 0.8);
+    this.playing = false;
     this.port.onmessage = (event) => this.append(event.data && event.data.pcm);
   }
 
@@ -91,10 +96,18 @@ class VoiceClonePlaybackProcessor extends AudioWorkletProcessor {
   process(inputs, outputs) {
     const output = outputs[0] && outputs[0][0];
     if (!output) return true;
+    if (!this.playing) {
+      if (this.available < this.prebuffer) {
+        output.fill(0);
+        return true;
+      }
+      this.playing = true;
+    }
     for (let i = 0; i < output.length; i += 1) {
       if (this.available <= 0) {
         output[i] = 0;
         this.phase = 0;
+        this.playing = false;
         continue;
       }
       const s0 = this.ring[this.read];

@@ -9,6 +9,7 @@ import Softphone from './Softphone.jsx';
 import {
   AgentsTab,
   CallsTab,
+  RecordingsTab,
   ExtensionsTab,
   FaxTab,
   MessagesTab,
@@ -53,6 +54,7 @@ const TELEPHONY_TABS = [
   { id: 'home', label: 'Dashboard', icon: 'dashboard' },
   { id: 'softphone', label: 'Softphone', icon: 'phone' },
   { id: 'calls', label: 'Call history', icon: 'calls' },
+  { id: 'recordings', label: 'Recordings', icon: 'mic' },
   { id: 'extensions', label: 'Extensions', icon: 'users' },
   { id: 'trunks', label: 'Trunks', icon: 'server' },
   { id: 'routing', label: 'Call routing', icon: 'branch' },
@@ -765,6 +767,7 @@ export default function Customer() {
         ) : null}
 
         {tab === 'calls' ? <CallsTab /> : null}
+        {tab === 'recordings' ? <RecordingsTab /> : null}
 
         {tab === 'extensions' ? (
           <ExtensionsTab

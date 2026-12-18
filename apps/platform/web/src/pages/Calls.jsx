@@ -90,7 +90,9 @@ function CallLegs({ detail, agent }) {
   );
 }
 
-export default function Calls({ embedded = false }) {
+export default function Calls({ embedded = false, recordedOnly = false }) {
+  // The Recordings panel is the same call log narrowed to rows with audio:
+  // one reader, one player, one retention rule.
   const [items, setItems] = useState([]);
   const [stats, setStats] = useState(null);
   const [direction, setDirection] = useState('');
@@ -102,13 +104,14 @@ export default function Calls({ embedded = false }) {
   const [openId, setOpenId] = useState('');
   const [details, setDetails] = useState({});
   const debounce = useRef();
-  const filters = `limit=60${direction ? `&direction=${direction}` : ''}${query ? `&q=${encodeURIComponent(query)}` : ''}`;
+  const recordedParam = recordedOnly ? '&recorded=1' : '';
+  const filters = `limit=60${direction ? `&direction=${direction}` : ''}${recordedOnly ? '&recorded=1' : ''}${query ? `&q=${encodeURIComponent(query)}` : ''}`;
 
   useEffect(() => {
     const load = async () => {
       try {
         const [calls, statsData] = await Promise.all([
-          api.get(`/calls?limit=60${direction ? `&direction=${direction}` : ''}${query ? `&q=${encodeURIComponent(query)}` : ''}`),
+          api.get(`/calls?limit=60${direction ? `&direction=${direction}` : ''}${recordedParam}${query ? `&q=${encodeURIComponent(query)}` : ''}`),
           api.get('/calls/stats'),
         ]);
         setItems(calls.items);
@@ -128,7 +131,7 @@ export default function Calls({ embedded = false }) {
       clearTimeout(debounce.current);
       clearInterval(timer);
     };
-  }, [direction, query]);
+  }, [direction, query, recordedParam]);
 
   const loadOlder = async () => {
     setLoadingMore(true);
@@ -173,7 +176,11 @@ export default function Calls({ embedded = false }) {
 
   return (
     <>
-      {embedded ? null : <PageHeader title="Call history" subtitle="Ingested from the switch over AMI; idempotent on call id" />}
+      {embedded ? null : recordedOnly ? (
+        <PageHeader title="Recordings" subtitle="Calls with saved audio, newest first" />
+      ) : (
+        <PageHeader title="Call history" subtitle="Ingested from the switch over AMI; idempotent on call id" />
+      )}
 
       {retention ? (
         <div className="inline-notice" style={{ marginBottom: 14, alignItems: 'flex-start' }}>
@@ -316,8 +323,10 @@ export default function Calls({ embedded = false }) {
             </table>
           </div>
         ) : (
-          <Empty icon="calls" title="No calls recorded">
-            The platform writes a row per leg from AMI events. Place a test call, or run the seed for demo data.
+          <Empty icon={recordedOnly ? 'mic' : 'calls'} title={error ? error : recordedOnly ? 'No recordings yet' : 'No calls recorded'}>
+            {recordedOnly
+              ? 'A call appears here with its audio when it was recorded. A line records only when its voice agent asks for recording; SCIF lines never record.'
+              : 'The platform writes a row per leg from AMI events. Place a test call, or run the seed for demo data.'}
           </Empty>
         )}
         {hasMore ? (

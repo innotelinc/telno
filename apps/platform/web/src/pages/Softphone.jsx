@@ -242,6 +242,9 @@ export default function Softphone() {
   // Reconnection state: one timer, an attempt count and the latest connect.
   const connectRef = useRef(null);
   const reconnectTimer = useRef(null);
+  const presenceRetryRef = useRef(null);
+  const presenceAttemptsRef = useRef(0);
+  const openSocketRef = useRef(null);
   const attemptsRef = useRef(0);
   const keepRef = useRef(keep);
   const callRef = useRef(null);
@@ -480,6 +483,16 @@ export default function Softphone() {
       const scheme = platform.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${scheme}://${platform.host}/api/softphone/ws?ticket=${encodeURIComponent(ticket)}`);
       wsRef.current = ws;
+      ws.onopen = () => {
+        presenceAttemptsRef.current = 0;
+        // A new socket says nothing about the call itself. Tell the platform
+        // where this line is, so a socket that dropped mid-call does not leave
+        // the call looking absent while the phone is still on it.
+        const current = callRef.current;
+        if (current && ['ringing', 'dialing', 'incall', 'hold'].includes(current.state)) {
+          sendPresence(heldRef.current ? 'hold' : current.state, current.peer || '');
+        }
+      };
       ws.onmessage = (event) => {
         let message;
         try {
@@ -498,12 +511,29 @@ export default function Softphone() {
           ].slice(0, 4));
         }
       };
-      ws.onclose = () => {
-        wsRef.current = null;
+      ws.onclose = (event) => {
+        if (wsRef.current === ws) wsRef.current = null;
+        // A replaced session (4409) or a spent ticket (4401) must not fight the
+        // newer session. A mid-call network drop gets a fresh presence-only
+        // ticket and re-asserts the call state when the new socket opens.
+        if (!sessionRef.current || event?.code === 4409 || event?.code === 4401 || !keepRef.current) return;
+        if (presenceAttemptsRef.current >= 5) return;
+        presenceAttemptsRef.current += 1;
+        clearTimeout(presenceRetryRef.current);
+        presenceRetryRef.current = setTimeout(async () => {
+          if (!sessionRef.current) return;
+          try {
+            const data = await api.post('/softphone/presence-ticket', { extension });
+            if (sessionRef.current) openSocketRef.current?.(data.ticket);
+          } catch {
+            /* the line stays up; the next connect mints a fresh ticket */
+          }
+        }, 2000);
       };
     },
-    [status?.webSocket]
+    [status?.webSocket, sendPresence, extension]
   );
+  openSocketRef.current = openSocket;
 
   /* ------------------------------------------------------------- teardown -- */
 
@@ -877,7 +907,9 @@ export default function Softphone() {
       stream = await startCallerVoiceStream({
         track: original,
         ticket: ticketData.ticket,
-        chunkSeconds: 1.0,
+        // Two-second chunks: the CPU converter has a fixed cost per call, so
+        // larger chunks keep up with speech far better than one-second ones.
+        chunkSeconds: 2.0,
         onEnd: (message) => {
           if (!stream || callerLiveRef.current?.stream !== stream) return;
           stopCallerLive(true);
@@ -945,7 +977,9 @@ export default function Softphone() {
       stream = await startCallerVoiceStream({
         track: original,
         ticket: ticketData.ticket,
-        chunkSeconds: 1.0,
+        // Two-second chunks: the CPU converter has a fixed cost per call, so
+        // larger chunks keep up with speech far better than one-second ones.
+        chunkSeconds: 2.0,
         streamPath: '/api/voice/clones/stream',
         onEnd: (message) => {
           if (!stream || savedLiveRef.current?.stream !== stream) return;
@@ -1024,6 +1058,7 @@ export default function Softphone() {
     setSession(null);
     setRegState('off');
     setConnectError('');
+    clearTimeout(presenceRetryRef.current);
     wsRef.current?.close();
     wsRef.current = null;
   }, [hangup]);
@@ -1039,6 +1074,7 @@ export default function Softphone() {
     savedLiveRef.current?.stream?.stop?.();
     savedLiveRef.current = null;
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
+    clearTimeout(presenceRetryRef.current);
     wsRef.current?.close();
   }, []);
 

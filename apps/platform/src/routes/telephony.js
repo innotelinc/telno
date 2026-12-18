@@ -1143,8 +1143,12 @@ export default async function telephonyRoutes(app) {
     const offset = v.integer(request.query?.offset, { name: 'offset', min: 0, max: 1_000_000, required: false, fallback: 0 });
     const direction = v.str(request.query?.direction, { name: 'direction', max: 12, required: false });
     const search = v.str(request.query?.q, { name: 'q', max: 60, required: false });
+    // `recorded=1` narrows the list to the calls that have audio attached, so
+    // the Recordings panel reads the same table as the call log.
+    const recordedOnly = ['1', 'true', 'yes'].includes(String(request.query?.recorded || '').toLowerCase());
     const where = [];
     const params = [];
+    if (recordedOnly) where.push("COALESCE(recording, '') <> ''");
     if (direction) {
       where.push('direction = ?');
       params.push(direction);

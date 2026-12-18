@@ -370,8 +370,11 @@ export default async function meRoutes(app) {
     // them by a row id would be a column that does not exist.
     const filter = scopeFilter(scope, { extension: true, numberId: false, from: 'from_number', to: 'to_number' });
     if (!filter) return { items: [] };
+    // `recorded=1` feeds My Telno's Recordings panel: the same rows, limited to
+    // the ones that have audio to play.
+    const recordedOnly = ['1', 'true', 'yes'].includes(String(request.query?.recorded || '').toLowerCase());
     const rows = db_.all(
-      `SELECT * FROM calls WHERE ${filter.sql} ORDER BY started_at DESC LIMIT 100`,
+      `SELECT * FROM calls WHERE (${filter.sql})${recordedOnly ? " AND COALESCE(recording, '') <> ''" : ''} ORDER BY started_at DESC LIMIT 100`,
       filter.params
     );
     // The same rule the dialplan is built from, so a call a voice agent took

@@ -39,6 +39,7 @@ import Customers from './pages/Customers.jsx';
 import Mailboxes from './pages/Mailboxes.jsx';
 import Setup, { useSetupStatus } from './pages/Setup.jsx';
 import Onboarding from './pages/Onboarding.jsx';
+import Recordings from './pages/Recordings.jsx';
 import { productName } from './product.js';
 import { isNativeApp } from './native.js';
 
@@ -52,6 +53,7 @@ const PAGES = [
   { path: '/voicemail', title: 'Communications', subtitle: 'Voicemail', Component: Communications },
   { path: '/fax', title: 'Communications', subtitle: 'Fax', Component: Communications },
   { path: '/messages', title: 'Communications', subtitle: 'Messages', Component: Communications },
+  { path: '/recordings', title: 'Recordings', subtitle: 'Recorded calls with audio playback, newest first', Component: Recordings },
   { path: '/softphone', title: 'Softphone', subtitle: 'Encrypted audio and video in the browser', Component: Softphone },
   { path: '/extensions', title: 'Extensions', subtitle: 'Devices and voicemail boxes', Component: Extensions },
   { path: '/trunks', title: 'Trunks', subtitle: 'Carrier and SIP connectivity', Component: Trunks },

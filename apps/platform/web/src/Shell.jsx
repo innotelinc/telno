@@ -19,6 +19,7 @@ const GROUPS = [
       // Calls, voicemail, fax and messages are one managed inbox. Their old
       // routes still work, but the sidebar has one door instead of four.
       { path: '/communications', label: 'Communications', icon: 'inbox' },
+      { path: '/recordings', label: 'Recordings', icon: 'mic' },
       { path: '/extensions', label: 'Extensions', icon: 'users' },
       { path: '/trunks', label: 'Trunks', icon: 'server' },
       { path: '/ivr', label: 'Call routing', icon: 'branch' },

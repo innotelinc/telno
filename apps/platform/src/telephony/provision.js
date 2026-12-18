@@ -499,7 +499,13 @@ function pjsip(extensions, trunks, tls = tlsPaths()) {
       // to fall back on; offering a codec nothing here can reach is a trap.
       'allow=ulaw',
       'allow=alaw',
-      ...(config.softphone.video ? ['allow=vp8', 'allow=h264', 'max_video_streams=1'] : ['max_video_streams=0']),
+      // H.264 before VP8: iPhone Safari cannot offer or answer VP8 in WebRTC.
+      // With VP8 listed first, a video call an iPhone answered was accepted by
+      // Safari and then dropped at once with SIP 488 (shown as "Bearer
+      // capability not available"), while the same call placed from the iPhone
+      // worked. Both Safari and Chrome support H.264, so it wins in both
+      // directions.
+      ...(config.softphone.video ? ['allow=h264', 'allow=vp8', 'max_video_streams=1'] : ['max_video_streams=0']),
       // `webrtc=yes` is the supported preset: ICE, AVPF, rtcp_mux and a
       // self-signed DTLS certificate. The explicit lines below are the parts we
       // never want a future Asterisk to default differently.

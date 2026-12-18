@@ -191,12 +191,23 @@ export async function startCallerVoiceStream({
       const buffer = event.data instanceof ArrayBuffer ? event.data : null;
       if (buffer && buffer.byteLength) playback.port.postMessage({ pcm: buffer }, [buffer]);
     };
-    socket.onerror = () => fail('The live voice connection failed');
+    // Safari reports a broken connection as an error before the close event
+    // that carries the code and the reason; wait for onclose so the message is
+    // about what actually happened instead of a bare "connection failed".
+    socket.onerror = () => {};
     socket.onclose = (event) => {
       if (stopped) return;
       const reason =
         event.reason ||
-        (event.code === 4403 ? 'Consent or call ended' : 'The live voice connection closed');
+        (event.code === 4403
+          ? 'Consent or call ended'
+          : event.code === 4401
+            ? 'The voice stream ticket expired. Try again.'
+            : event.code === 4408
+              ? 'The voice service did not start in time. Try again.'
+              : !started
+                ? 'Could not connect to the voice service. Try again.'
+                : 'The live voice connection closed');
       fail(reason);
     };
 

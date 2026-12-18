@@ -35,7 +35,7 @@ import torchaudio
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
 
-app = FastAPI(title="Telno Chatterbox voice service", version="1.1.0")
+app = FastAPI(title="Telno Chatterbox voice service", version="1.1.1")
 
 MODEL = os.environ.get("CHATTERBOX_MODEL", "nano").strip().lower()
 CONFIGURED_DEVICE = os.environ.get("CHATTERBOX_DEVICE", "").strip()
@@ -45,6 +45,10 @@ THREADS = int(os.environ.get("CHATTERBOX_THREADS", "0") or "0")
 STREAM_RATE = 16000
 MAX_BYTES = 8 * 1024 * 1024
 LOCK = threading.Lock()
+# Reference embeddings persist under the cache volume: an embedding costs one
+# model pass over the whole clip (tens of seconds on a busy CPU), so a stream
+# must not pay for it again after a service restart.
+REF_CACHE_DIR = Path(os.environ.get("CHATTERBOX_REF_CACHE", str(Path.home() / ".cache" / "chatterbox-vc")))
 _tts_model = None
 _vc_model = None
 _vc_ref_cache: dict[str, dict] = {}
@@ -213,19 +217,47 @@ def _wav8k(wav, sample_rate: int) -> bytes:
     return _wav_bytes(_pcm16(wav, sample_rate, 8000), 8000)
 
 
-def _vc_ref(model, reference: bytes) -> str:
-    """Embed one reference clip and keep it for every chunk of that stream."""
-    key = hashlib.sha256(reference).hexdigest()
-    if key in _vc_ref_cache:
-        return key
-    with tempfile.TemporaryDirectory(prefix="chatterbox-vc-ref-") as tmp:
-        reference_path = _write_temp(reference, tmp, "reference")
-        model.set_target_voice(reference_path)
-        _vc_ref_cache[key] = model.ref_dict
+def _remember_ref(key: str, ref) -> None:
+    _vc_ref_cache[key] = ref
+    if key in _vc_ref_order:
+        _vc_ref_order.remove(key)
     _vc_ref_order.append(key)
     while len(_vc_ref_order) > 8:
         stale = _vc_ref_order.pop(0)
         _vc_ref_cache.pop(stale, None)
+
+
+def _vc_ref(model, reference: bytes) -> str:
+    """Embed one reference clip and keep it for every chunk of that stream."""
+    key = hashlib.sha256(reference).hexdigest()
+    if key in _vc_ref_cache:
+        _remember_ref(key, _vc_ref_cache[key])
+        return key
+    cached = REF_CACHE_DIR / f"{key}.pt"
+    if cached.exists():
+        try:
+            ref = torch.load(str(cached), map_location=DEVICE, weights_only=False)
+            if isinstance(ref, dict) and "prompt_token" in ref:
+                model.ref_dict = ref
+                _remember_ref(key, ref)
+                return key
+        except Exception as exc:  # noqa: BLE001 - a damaged entry is re-embedded
+            print(f"[chatterbox] reference cache read failed: {exc}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="chatterbox-vc-ref-") as tmp:
+        reference_path = _write_temp(reference, tmp, "reference")
+        with torch.inference_mode():
+            model.set_target_voice(reference_path)
+    _remember_ref(key, model.ref_dict)
+    try:
+        REF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp_path = cached.with_suffix(".tmp")
+        torch.save(
+            {name: (value.detach().cpu() if torch.is_tensor(value) else value) for name, value in model.ref_dict.items()},
+            str(tmp_path),
+        )
+        tmp_path.replace(cached)
+    except Exception as exc:  # noqa: BLE001 - caching is best effort
+        print(f"[chatterbox] reference cache write failed: {exc}", flush=True)
     return key
 
 
@@ -245,18 +277,26 @@ def _convert_stream_chunk(ref_key: str, pcm: bytes) -> bytes:
     # costs CPU and can invent a sound where the speaker made none.
     if rms < 0.004:
         return np.zeros(samples.size, dtype="<i2").tobytes()
-    wave_bytes = _wav_bytes(pcm, STREAM_RATE)
     with LOCK:
         model = _get_vc()
         ref = _vc_ref_cache.get(ref_key)
         if ref is None:
             raise HTTPException(status_code=400, detail="the stream reference is no longer loaded")
-        model.ref_dict = ref
-        with tempfile.TemporaryDirectory(prefix="chatterbox-vc-chunk-") as tmp:
-            source_path = _write_temp(wave_bytes, tmp, "source")
-            with torch.inference_mode():
-                wav = model.generate(audio=source_path)
-        return _pcm16(wav, model.sr, STREAM_RATE, fade_ms=5)
+        s3gen = model.s3gen
+        # Straight into the model: no temp WAV, no librosa reload, no Perth
+        # watermark. The batch endpoints keep the watermark; on a live call the
+        # watermarker and the file round-trip cost more than the conversion
+        # itself and every second of that is latency the caller hears.
+        with torch.inference_mode():
+            audio = torch.from_numpy(floats).float().to(model.device)[None, :]
+            speech_tokens, _ = s3gen.tokenizer(audio)
+            # One meanflow step: the nano/turbo flow decoder is trained for
+            # one-step sampling, and the default of two costs twice the flow
+            # time for no gain. Measured on the 4-core CPU this brings a 2 s
+            # chunk to about real time instead of 1.5x slower.
+            wav, _ = s3gen.inference(speech_tokens=speech_tokens, ref_dict=ref, n_cfm_timesteps=1)
+            wav = wav.squeeze(0).detach().cpu().numpy()
+    return _pcm16(torch.from_numpy(wav).unsqueeze(0), model.sr, STREAM_RATE, fade_ms=5)
 
 
 async def _safe_send_json(ws: WebSocket, payload: dict) -> None:
@@ -271,7 +311,7 @@ def health():
     return {
         "ok": True,
         "service": "chatterbox",
-        "version": "1.1.0",
+        "version": "1.1.1",
         "model": MODEL,
         "device": DEVICE,
         "ttsLoaded": _tts_model is not None,

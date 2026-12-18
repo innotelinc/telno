@@ -132,6 +132,59 @@ export function CallsTab() {
   );
 }
 
+export function RecordingsTab() {
+  const { items, error } = useList('/me/calls?recorded=1');
+  if (!items) return <Loading rows={4} />;
+  if (!items.length) {
+    return (
+      <Card title="Recordings" subtitle="Calls on your lines that were recorded">
+        <Empty icon="mic" title={error || 'No recordings yet'}>
+          A call appears here with its audio when it was recorded. Recordings depend on your plan and your
+          line settings; private (SCIF) lines never record.
+        </Empty>
+      </Card>
+    );
+  }
+  return (
+    <Card title="Recordings" subtitle="Recorded calls on your lines, newest first">
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Direction</th>
+              <th>Number</th>
+              <th>Line</th>
+              <th>Length</th>
+              <th>Recording</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((call) => (
+              <tr key={call.id}>
+                <td className="tiny dim">{when(call.startedAt)}</td>
+                <td>
+                  <Badge tone="neutral">{call.direction}</Badge>
+                </td>
+                <td className="mono">{sender(call) || '—'}</td>
+                <td className="tiny dim">{call.extension ? `ext. ${call.extension}` : '—'}</td>
+                <td className="mono">{call.duration ? clock(call.duration) : '—'}</td>
+                <td>
+                  {call.audioUrl ? (
+                    <audio controls preload="none" src={call.audioUrl} style={{ height: 30, maxWidth: 220 }} />
+                  ) : (
+                    <span className="tiny dim">—</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
 export function MessagesTab() {
   const { items, error, reload } = useList('/me/messages');
   const toast = useToast();
