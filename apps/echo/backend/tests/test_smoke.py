@@ -464,6 +464,81 @@ class ApiFlowTests(unittest.TestCase):
             for gen_id in ids:
                 db.delete_generation(gen_id)
 
+    def test_generations_library_filters(self) -> None:
+        client = self.client
+        before = client.get("/api/generations/library").json()["counts"]
+        rows = [
+            ("lm-alpha-done", "Alpha", "done", "Hello library take", "2026-01-01T00:00:00Z"),
+            ("lm-beta-failed", "Beta", "failed", "Zebrafish archive take", "2026-01-02T00:00:00Z"),
+            ("lm-alpha-queued", "Alpha", "queued", "Another script take", "2026-01-03T00:00:00Z"),
+        ]
+        for gen_id, voice_name, status, text, created_at in rows:
+            db.insert_generation(
+                {
+                    "id": gen_id,
+                    "voice_id": None,
+                    "voice_name": voice_name,
+                    "engine": "nano",
+                    "language": "en",
+                    "text": text,
+                    "settings": {"seed": 1},
+                    "seed": 1,
+                    "status": status,
+                    "char_count": len(text),
+                    "created_at": created_at,
+                }
+            )
+        try:
+            everything = client.get("/api/generations/library").json()
+            self.assertEqual(everything["counts"]["all"], before["all"] + 3)
+            self.assertEqual(everything["counts"]["done"], before["done"] + 1)
+            self.assertEqual(everything["counts"]["active"], before["active"] + 1)
+            self.assertEqual(everything["counts"]["problem"], before["problem"] + 1)
+            self.assertIn("Alpha", everything["voices"])
+            self.assertIn("Beta", everything["voices"])
+
+            done = client.get("/api/generations/library?status=done").json()
+            self.assertTrue(all(item["status"] == "done" for item in done["items"]))
+            self.assertIn("lm-alpha-done", [item["id"] for item in done["items"]])
+            self.assertNotIn("lm-beta-failed", [item["id"] for item in done["items"]])
+
+            problem = client.get("/api/generations/library?status=problem").json()
+            self.assertEqual([item["id"] for item in problem["items"]], ["lm-beta-failed"])
+            self.assertEqual(problem["total"], 1)
+
+            active = client.get("/api/generations/library?status=active").json()
+            self.assertEqual([item["id"] for item in active["items"]], ["lm-alpha-queued"])
+
+            alpha = client.get("/api/generations/library?voice=Alpha").json()
+            self.assertEqual(
+                [item["id"] for item in alpha["items"]],
+                ["lm-alpha-queued", "lm-alpha-done"],
+            )
+            self.assertEqual(alpha["total"], 2)
+
+            searched = client.get("/api/generations/library?q=ZEBRAFISH").json()
+            self.assertEqual([item["id"] for item in searched["items"]], ["lm-beta-failed"])
+            by_voice = client.get("/api/generations/library?q=beta").json()
+            self.assertEqual(by_voice["total"], 1)
+
+            combined = client.get(
+                "/api/generations/library?status=done&voice=Alpha&q=hello"
+            ).json()
+            self.assertEqual([item["id"] for item in combined["items"]], ["lm-alpha-done"])
+
+            paged = client.get(
+                "/api/generations/library?voice=Alpha&limit=1&offset=1"
+            ).json()
+            self.assertEqual(paged["total"], 2)
+            self.assertEqual([item["id"] for item in paged["items"]], ["lm-alpha-done"])
+
+            self.assertEqual(client.get("/api/generations/library?status=bogus").status_code, 422)
+            self.assertEqual(client.get("/api/generations/library?limit=0").status_code, 422)
+            self.assertEqual(client.get("/api/generations/library?offset=-1").status_code, 422)
+        finally:
+            for gen_id, _, _, _, _ in rows:
+                db.delete_generation(gen_id)
+
     def test_edit_voice_profile_and_replace_reference(self) -> None:
         client = self.client
         draft = self._analyze(9.0)

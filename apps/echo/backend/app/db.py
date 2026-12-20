@@ -480,6 +480,67 @@ def list_generations(limit: int = 60, offset: int = 0) -> list[dict[str, Any]]:
     return [_generation_public(row) for row in rows]
 
 
+def query_generations(
+    *,
+    status: str = "all",
+    voice: str = "",
+    query: str = "",
+    limit: int = 60,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Filtered, paged generations with tab counts and voice names."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status == "done":
+        clauses.append("status = 'done'")
+    elif status == "active":
+        clauses.append("status IN ('queued', 'running')")
+    elif status == "problem":
+        clauses.append("status IN ('failed', 'cancelled')")
+    if voice:
+        clauses.append("voice_name = ?")
+        params.append(voice)
+    needle = query.strip().lower()
+    if needle:
+        clauses.append("(instr(casefold(text), ?) > 0 OR instr(casefold(voice_name), ?) > 0)")
+        params.extend([needle, needle])
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with connect() as conn:
+        # SQLite LOWER() only folds ASCII. casefold() uses Python's Unicode lower().
+        conn.create_function("casefold", 1, lambda value: str(value or "").lower())
+        total = conn.execute(
+            f"SELECT COUNT(*) AS n FROM generations {where}", params
+        ).fetchone()["n"]
+        rows = conn.execute(
+            f"SELECT * FROM generations {where} "
+            "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            [*params, limit, max(0, offset)],
+        ).fetchall()
+        summary = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS all_count,
+                COALESCE(SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END), 0) AS done_count,
+                COALESCE(SUM(CASE WHEN status IN ('queued', 'running') THEN 1 ELSE 0 END), 0) AS active_count,
+                COALESCE(SUM(CASE WHEN status IN ('failed', 'cancelled') THEN 1 ELSE 0 END), 0) AS problem_count
+            FROM generations
+            """
+        ).fetchone()
+        voice_rows = conn.execute("SELECT DISTINCT voice_name FROM generations").fetchall()
+    voices = sorted((str(row["voice_name"]) for row in voice_rows), key=lambda name: name.lower())
+    return {
+        "items": [_generation_public(row) for row in rows],
+        "total": int(total),
+        "counts": {
+            "all": int(summary["all_count"]),
+            "done": int(summary["done_count"]),
+            "active": int(summary["active_count"]),
+            "problem": int(summary["problem_count"]),
+        },
+        "voices": voices,
+    }
+
+
 def list_done_generations_raw() -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(

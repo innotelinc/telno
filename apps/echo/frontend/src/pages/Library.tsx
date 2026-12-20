@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -20,27 +20,38 @@ import { AudioPlayer } from "../components/AudioPlayer";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { engineLabel, languageName } from "../lib/constants";
 import { cls, formatDate, formatSeconds, initials, truncate } from "../lib/format";
-import type { Generation, RouteName, SystemInfo, ToastTone } from "../types";
+import type {
+  Generation,
+  LibraryFilter,
+  LibraryPage,
+  RouteName,
+  SystemInfo,
+  ToastTone,
+} from "../types";
 
 interface LibraryProps {
   system: SystemInfo;
-  generations: Generation[];
   onRefresh: () => Promise<unknown> | void;
   onReuse: (generation: Generation) => void;
   notify: (message: string, tone?: ToastTone) => void;
   navigate: (route: RouteName) => void;
 }
 
-type Filter = "all" | "done" | "active" | "problem";
-
 const PAGE_SIZE = 60;
 
-const FILTERS: { id: Filter; label: string }[] = [
+const FILTERS: { id: LibraryFilter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "done", label: "Ready" },
   { id: "active", label: "In progress" },
   { id: "problem", label: "Needs attention" },
 ];
+
+const EMPTY_PAGE: LibraryPage = {
+  items: [],
+  total: 0,
+  counts: { all: 0, done: 0, active: 0, problem: 0 },
+  voices: [],
+};
 
 function isActive(generation: Generation): boolean {
   return generation.status === "queued" || generation.status === "running";
@@ -52,63 +63,94 @@ function formatElapsed(seconds: number | null): string | null {
   return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
 }
 
-export function Library({ system, generations, onRefresh, onReuse, notify, navigate }: LibraryProps) {
-  const [filter, setFilter] = useState<Filter>("all");
+export function Library({ system, onRefresh, onReuse, notify, navigate }: LibraryProps) {
+  const [filter, setFilter] = useState<LibraryFilter>("all");
   const [query, setQuery] = useState("");
+  const [needle, setNeedle] = useState("");
   const [voiceFilter, setVoiceFilter] = useState("all");
-  const [shown, setShown] = useState(PAGE_SIZE);
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [page, setPage] = useState<LibraryPage>(EMPTY_PAGE);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Generation | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const requestSeq = useRef(0);
 
-  const counts = useMemo(() => {
-    return {
-      all: generations.length,
-      done: generations.filter((item) => item.status === "done").length,
-      active: generations.filter(isActive).length,
-      problem: generations.filter((item) => item.status === "failed" || item.status === "cancelled").length,
-    };
-  }, [generations]);
-
-  const voiceOptions = useMemo(() => {
-    const names = new Set(generations.map((item) => item.voice_name));
-    return [...names].sort((a, b) => a.localeCompare(b));
-  }, [generations]);
-
-  const needle = query.trim().toLowerCase();
-  const hasNarrowing = Boolean(needle) || voiceFilter !== "all";
-
-  const visible = useMemo(() => {
-    const byStatus =
-      filter === "all"
-        ? generations
-        : filter === "done"
-          ? generations.filter((item) => item.status === "done")
-          : filter === "active"
-            ? generations.filter(isActive)
-            : generations.filter((item) => item.status === "failed" || item.status === "cancelled");
-    return byStatus.filter((item) => {
-      if (voiceFilter !== "all" && item.voice_name !== voiceFilter) return false;
-      if (!needle) return true;
-      return (
-        item.text.toLowerCase().includes(needle) || item.voice_name.toLowerCase().includes(needle)
-      );
-    });
-  }, [filter, generations, needle, voiceFilter]);
+  // Wait for short pauses in typing before asking the server.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setNeedle(query.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [query]);
 
   // Start each new view from the newest 60 takes.
   useEffect(() => {
-    setShown(PAGE_SIZE);
+    setLimit(PAGE_SIZE);
   }, [filter, needle, voiceFilter]);
 
-  const displayed = visible.slice(0, shown);
-  const hiddenCount = visible.length - displayed.length;
+  const load = useCallback(
+    async (silent = false): Promise<void> => {
+      const seq = ++requestSeq.current;
+      if (!silent) setLoading(true);
+      try {
+        const next = await api.library({
+          status: filter,
+          voice: voiceFilter,
+          q: needle,
+          limit,
+          offset: 0,
+        });
+        if (seq !== requestSeq.current) return;
+        setPage(next);
+        setLoadError(null);
+      } catch (error) {
+        if (seq !== requestSeq.current) return;
+        if (!silent) setLoadError(errorMessage(error));
+      } finally {
+        if (!silent && seq === requestSeq.current) setLoading(false);
+      }
+    },
+    [filter, needle, voiceFilter, limit],
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // If the selected voice no longer has takes, show every voice again.
+  useEffect(() => {
+    if (!loading && voiceFilter !== "all" && !page.voices.includes(voiceFilter)) {
+      setVoiceFilter("all");
+    }
+  }, [loading, page.voices, voiceFilter]);
+
+  // While any job runs, keep the Library cards moving.
+  useEffect(() => {
+    if (page.counts.active === 0 || loading) return undefined;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void load(true);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [page.counts.active, loading, load]);
+
+  // Background tabs slow down timers, so catch up when the tab returns.
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (!document.hidden) void load(true);
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [load]);
+
+  const hasNarrowing = Boolean(needle) || voiceFilter !== "all";
+  const hiddenCount = Math.max(0, page.total - page.items.length);
 
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await onRefresh();
+      await Promise.all([Promise.resolve(onRefresh()), load()]);
     } finally {
       setRefreshing(false);
     }
@@ -118,7 +160,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
     setCancellingId(generation.id);
     try {
       const job = await api.cancelGeneration(generation.id);
-      await onRefresh();
+      await Promise.all([Promise.resolve(onRefresh()), load(true)]);
       if (job.status === "done") notify("That take finished before the cancel arrived.", "info");
       else notify("Recording cancelled.", "info");
     } catch (error) {
@@ -133,7 +175,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
     setDeleting(true);
     try {
       await api.deleteGeneration(pendingDelete.id);
-      await onRefresh();
+      await Promise.all([Promise.resolve(onRefresh()), load(true)]);
       notify("Recording deleted.", "success");
       setPendingDelete(null);
     } catch (error) {
@@ -143,6 +185,8 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
       setDeleting(false);
     }
   };
+
+  const firstLoad = loading && page.counts.all === 0 && page.items.length === 0;
 
   return (
     <div className="library-page">
@@ -158,7 +202,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
           </p>
         </div>
         <div className="page-head__actions">
-          {counts.done > 0 && (
+          {page.counts.done > 0 && (
             <a className="btn btn--outline" href="/api/generations/export" download>
               <Archive size={15} aria-hidden="true" />
               Download all (ZIP)
@@ -179,7 +223,21 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
         </div>
       </header>
 
-      {generations.length === 0 ? (
+      {firstLoad ? (
+        <section className="card empty-library" role="status">
+          <Loader2 size={20} className="spin" aria-hidden="true" />
+          <p>Loading recordings…</p>
+        </section>
+      ) : loadError && page.counts.all === 0 && page.items.length === 0 ? (
+        <section className="card empty-library" role="alert">
+          <AlertTriangle size={20} aria-hidden="true" />
+          <h2>Could not load your recordings.</h2>
+          <p>{loadError}</p>
+          <button type="button" className="btn btn--outline" onClick={() => void load()}>
+            <RefreshCw size={15} aria-hidden="true" /> Try again
+          </button>
+        </section>
+      ) : page.counts.all === 0 ? (
         <section className="card empty-library">
           <div className="empty-library__art" aria-hidden="true">
             <AudioLines size={28} className="empty-library__badge" />
@@ -216,7 +274,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
                   onClick={() => setFilter(item.id)}
                 >
                   {item.label}
-                  <span className="filter-tab__count">{counts[item.id]}</span>
+                  <span className="filter-tab__count">{page.counts[item.id]}</span>
                 </button>
               ))}
             </div>
@@ -231,7 +289,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
                   aria-label="Search recordings"
                 />
               </label>
-              {voiceOptions.length > 1 && (
+              {page.voices.length > 1 && (
                 <div className="select-wrap library-voice-filter">
                   <select
                     value={voiceFilter}
@@ -239,7 +297,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
                     aria-label="Filter by voice"
                   >
                     <option value="all">All voices</option>
-                    {voiceOptions.map((name) => (
+                    {page.voices.map((name) => (
                       <option key={name} value={name}>
                         {name}
                       </option>
@@ -251,7 +309,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
             </div>
           </div>
 
-          {visible.length === 0 ? (
+          {page.items.length === 0 ? (
             <div className="card empty-filter">
               <strong>{hasNarrowing ? "No recordings match your search." : "Nothing in this view."}</strong>
               <p>
@@ -265,6 +323,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
                 onClick={() => {
                   if (hasNarrowing) {
                     setQuery("");
+                    setNeedle("");
                     setVoiceFilter("all");
                   }
                   setFilter("all");
@@ -275,7 +334,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
             </div>
           ) : (
             <div className="recording-list">
-              {displayed.map((generation, index) => {
+              {page.items.map((generation, index) => {
                 const active = isActive(generation);
                 const elapsed = formatElapsed(generation.elapsed_s);
                 return (
@@ -441,13 +500,13 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
           {hiddenCount > 0 && (
             <div className="library-more">
               <span>
-                Showing {displayed.length.toLocaleString()} of {visible.length.toLocaleString()}
+                Showing {page.items.length.toLocaleString()} of {page.total.toLocaleString()}
                 {hasNarrowing ? " matching " : " "}takes
               </span>
               <button
                 type="button"
                 className="btn btn--outline"
-                onClick={() => setShown((current) => current + PAGE_SIZE)}
+                onClick={() => setLimit((current) => current + PAGE_SIZE)}
               >
                 Load {Math.min(PAGE_SIZE, hiddenCount)} more
               </button>

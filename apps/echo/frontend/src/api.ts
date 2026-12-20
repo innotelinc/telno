@@ -5,6 +5,8 @@ import type {
   EngineId,
   Generation,
   GenerationSettings,
+  LibraryFilter,
+  LibraryPage,
   ProviderInfo,
   SystemInfo,
   Voice,
@@ -227,6 +229,18 @@ export const api = {
     if (params?.offset) query.set("offset", String(params.offset));
     const search = query.toString();
     return request<Generation[]>(`/api/generations${search ? `?${search}` : ""}`);
+  },
+
+  library: (params: { status?: LibraryFilter; voice?: string; q?: string; limit?: number; offset?: number }) => {
+    const query = new URLSearchParams();
+    if (params.status && params.status !== "all") query.set("status", params.status);
+    if (params.voice && params.voice !== "all") query.set("voice", params.voice);
+    const needle = params.q?.trim();
+    if (needle) query.set("q", needle);
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.offset) query.set("offset", String(params.offset));
+    const search = query.toString();
+    return request<LibraryPage>(`/api/generations/library${search ? `?${search}` : ""}`);
   },
 
   generation: (generationId: string) =>

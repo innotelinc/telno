@@ -129,7 +129,7 @@ Choose **Import** on another Echo instance or the same one to restore that file.
 
 On **Library**, choose **Download all (ZIP)** to save every finished recording as `echo-recordings-<date>-<time>.zip`. Each WAV is stored under `recordings/` in the archive. The archive also holds `recordings.json` with the script, voice, engine, language, settings, seed, duration and dates for each take. The endpoint is `GET /api/generations/export`.
 
-The recording list loads every page into the Library. `GET /api/generations` accepts `limit` (1 to 200) and `offset` (starting at 0) to page through takes.
+The Library asks the server for one page at a time. `GET /api/generations/library` accepts `status` (`all`, `done`, `active` or `problem`), `voice` (a voice name), `q` (search text for scripts and voices), `limit` (1 to 200) and `offset` (starting at 0). It returns `items`, `total` for the current filters, `counts` for the status tabs and `voices` for the voice filter. `GET /api/generations` still returns a plain list and accepts `limit` and `offset`.
 
 ## Provider API keys
 

@@ -49,21 +49,6 @@ function readStoredVoiceId(): string | null {
   }
 }
 
-const GENERATIONS_PAGE_SIZE = 200;
-
-// Load every page so Library search, filters and counts cover all recordings.
-async function fetchAllGenerations(): Promise<Generation[]> {
-  const all: Generation[] = [];
-  let offset = 0;
-  for (let page = 0; page < 100; page += 1) {
-    const batch = await api.generations({ limit: GENERATIONS_PAGE_SIZE, offset });
-    all.push(...batch);
-    if (batch.length < GENERATIONS_PAGE_SIZE) break;
-    offset += batch.length;
-  }
-  return all;
-}
-
 export default function App() {
   const [route, setRoute] = useState<RouteName>(() => readRoute());
   const [auth, setAuth] = useState<AuthState | null>(null);
@@ -72,7 +57,6 @@ export default function App() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [voices, setVoices] = useState<Voice[]>([]);
-  const [generations, setGenerations] = useState<Generation[]>([]);
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
   const [voiceId, setVoiceId] = useState<string | null>(() => readStoredVoiceId());
@@ -118,14 +102,9 @@ export default function App() {
     setLoading(true);
     setBootError(null);
     try {
-      const [nextSystem, nextVoices, nextGenerations] = await Promise.all([
-        api.system(),
-        api.voices(),
-        fetchAllGenerations(),
-      ]);
+      const [nextSystem, nextVoices] = await Promise.all([api.system(), api.voices()]);
       setSystem(nextSystem);
       setVoices(nextVoices);
-      setGenerations(nextGenerations);
     } catch (error) {
       setBootError(errorMessage(error));
     } finally {
@@ -152,7 +131,6 @@ export default function App() {
       );
       setSystem(null);
       setVoices([]);
-      setGenerations([]);
       setBootError(null);
       setEditingVoice(null);
       setReplacingVoice(null);
@@ -170,7 +148,6 @@ export default function App() {
     }
     setSystem(null);
     setVoices([]);
-    setGenerations([]);
     setEditingVoice(null);
     setReplacingVoice(null);
     setAddOpen(false);
@@ -236,42 +213,15 @@ export default function App() {
     }
   }, []);
 
-  const refreshGenerations = useCallback(async (): Promise<Generation[] | null> => {
-    try {
-      const fresh = await fetchAllGenerations();
-      setGenerations(fresh);
-      return fresh;
-    } catch {
-      return null;
-    }
-  }, []);
-
   // Background tabs slow down timers, so refresh the server state on return.
   useEffect(() => {
     const handleVisibility = () => {
       if (document.hidden) return;
       void refreshSystem();
-      void refreshGenerations();
     };
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);
-  }, [refreshSystem, refreshGenerations]);
-
-  const hasActive = generations.some(
-    (generation) => generation.status === "queued" || generation.status === "running",
-  );
-
-  // While any job runs, keep the Library cards moving even if Studio is closed.
-  useEffect(() => {
-    if (!hasActive) return undefined;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      fetchAllGenerations()
-        .then((fresh) => setGenerations(fresh))
-        .catch(() => undefined);
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [hasActive]);
+  }, [refreshSystem]);
 
   const handleVoiceCreated = useCallback(
     (voice: Voice) => {
@@ -399,7 +349,6 @@ export default function App() {
       setReplacingVoice((current) => (current?.id === target.id ? null : current));
       notify(`“${target.name}” was deleted.`, "success");
       void refreshSystem();
-      void refreshGenerations();
     } catch (error) {
       notify(errorMessage(error), "error");
       setPendingVoiceDelete(null);
@@ -532,8 +481,6 @@ export default function App() {
     );
   }
 
-  const completedCount = generations.filter((generation) => generation.status === "done").length;
-
   return (
     <div className="app-shell">
       <Sidebar
@@ -541,7 +488,7 @@ export default function App() {
         onNavigate={navigate}
         system={system}
         voiceCount={voices.length}
-        recordingCount={completedCount}
+        recordingCount={system.stats.recordings}
         userEmail={auth.user?.email ?? null}
         authMethod={auth.auth_method}
         onLogout={() => void handleLogout()}
@@ -556,7 +503,7 @@ export default function App() {
               voiceId={voiceId}
               onVoiceChange={setVoiceId}
               onAddVoice={() => setAddOpen(true)}
-              onGenerationsChanged={refreshGenerations}
+              onGenerationsChanged={refreshSystem}
               notify={notify}
               prefill={prefill}
               navigate={navigate}
@@ -582,8 +529,7 @@ export default function App() {
           {route === "library" && (
             <Library
               system={system}
-              generations={generations}
-              onRefresh={refreshGenerations}
+              onRefresh={refreshSystem}
               onReuse={handleReuse}
               notify={notify}
               navigate={navigate}

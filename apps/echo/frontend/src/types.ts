@@ -185,6 +185,22 @@ export interface Generation {
   audio_url: string | null;
 }
 
+export type LibraryFilter = "all" | "done" | "active" | "problem";
+
+export interface GenerationCounts {
+  all: number;
+  done: number;
+  active: number;
+  problem: number;
+}
+
+export interface LibraryPage {
+  items: Generation[];
+  total: number;
+  counts: GenerationCounts;
+  voices: string[];
+}
+
 export interface StudioPrefill {
   nonce: number;
   text: string;

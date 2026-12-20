@@ -16,7 +16,7 @@ import uuid
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -1456,6 +1456,23 @@ def list_generations(
     offset: int = Query(default=0, ge=0),
 ) -> list[dict[str, Any]]:
     return db.list_generations(limit, offset)
+
+
+@app.get("/api/generations/library")
+def library_generations(
+    status: Literal["all", "done", "active", "problem"] = Query(default="all"),
+    voice: str = Query(default="", max_length=200),
+    q: str = Query(default="", max_length=200),
+    limit: int = Query(default=60, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    return db.query_generations(
+        status=status,
+        voice=voice.strip(),
+        query=q,
+        limit=limit,
+        offset=offset,
+    )
 
 
 def _safe_name_part(value: str, fallback: str) -> str:
