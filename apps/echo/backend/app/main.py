@@ -10,8 +10,10 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import time
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from starlette.background import BackgroundTask
 
 from . import __version__, audio, auth, config, db, oidc, providers
 from .chunking import strip_event_tags
@@ -1450,6 +1453,79 @@ def create_generation(payload: GenerationCreate) -> dict[str, Any]:
 @app.get("/api/generations")
 def list_generations(limit: int = Query(default=60, ge=1, le=200)) -> list[dict[str, Any]]:
     return db.list_generations(limit)
+
+
+def _safe_name_part(value: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-.")[:40]
+    return cleaned or fallback
+
+
+@app.get("/api/generations/export")
+def export_generations() -> FileResponse:
+    rows = db.list_done_generations_raw()
+    if not rows:
+        raise HTTPException(status_code=409, detail="No finished recordings to export yet.")
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    fd, temp_name = tempfile.mkstemp(prefix="echo-recordings-", suffix=".zip", dir=TMP_DIR)
+    os.close(fd)
+    temp_path = Path(temp_name)
+    manifest: list[dict[str, Any]] = []
+    try:
+        with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_STORED) as archive:
+            for row in rows:
+                rel = str(row.get("output_file") or "")
+                if not rel:
+                    continue
+                source = (DATA_DIR / rel).resolve()
+                if DATA_DIR.resolve() not in source.parents or not source.is_file():
+                    continue
+                arcname = (
+                    f"recordings/{_safe_name_part(str(row['voice_name']), 'voice')}-{row['id']}.wav"
+                )
+                archive.write(source, arcname)
+                manifest.append(
+                    {
+                        "id": row["id"],
+                        "file": arcname,
+                        "voice_name": row["voice_name"],
+                        "engine": row["engine"],
+                        "language": row["language"],
+                        "text": row["text"],
+                        "settings": db._loads(row.get("settings_json"), {}),
+                        "seed": row["seed"],
+                        "duration_s": row.get("duration_s"),
+                        "created_at": row["created_at"],
+                        "completed_at": row.get("completed_at"),
+                    }
+                )
+            if not manifest:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The audio files for your finished recordings are missing.",
+                )
+            archive.writestr(
+                "recordings.json",
+                json.dumps(
+                    {
+                        "format": "echo.recordings.v1",
+                        "exported_at": db.now_iso(),
+                        "recording_count": len(manifest),
+                        "recordings": manifest,
+                    },
+                    indent=2,
+                ),
+            )
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
+    logger.info("Exported %d recordings as a ZIP archive", len(manifest))
+    return FileResponse(
+        temp_path,
+        media_type="application/zip",
+        filename=f"echo-recordings-{stamp}.zip",
+        background=BackgroundTask(temp_path.unlink, missing_ok=True),
+    )
 
 
 @app.get("/api/generations/{generation_id}")

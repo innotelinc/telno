@@ -2,12 +2,15 @@ import { useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  Archive,
   AudioLines,
   CheckCircle2,
+  ChevronDown,
   Download,
   Loader2,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   Square,
   Trash2,
@@ -49,6 +52,8 @@ function formatElapsed(seconds: number | null): string | null {
 
 export function Library({ system, generations, onRefresh, onReuse, notify, navigate }: LibraryProps) {
   const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const [voiceFilter, setVoiceFilter] = useState("all");
   const [refreshing, setRefreshing] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Generation | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -63,12 +68,31 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
     };
   }, [generations]);
 
+  const voiceOptions = useMemo(() => {
+    const names = new Set(generations.map((item) => item.voice_name));
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [generations]);
+
+  const needle = query.trim().toLowerCase();
+  const hasNarrowing = Boolean(needle) || voiceFilter !== "all";
+
   const visible = useMemo(() => {
-    if (filter === "all") return generations;
-    if (filter === "done") return generations.filter((item) => item.status === "done");
-    if (filter === "active") return generations.filter(isActive);
-    return generations.filter((item) => item.status === "failed" || item.status === "cancelled");
-  }, [filter, generations]);
+    const byStatus =
+      filter === "all"
+        ? generations
+        : filter === "done"
+          ? generations.filter((item) => item.status === "done")
+          : filter === "active"
+            ? generations.filter(isActive)
+            : generations.filter((item) => item.status === "failed" || item.status === "cancelled");
+    return byStatus.filter((item) => {
+      if (voiceFilter !== "all" && item.voice_name !== voiceFilter) return false;
+      if (!needle) return true;
+      return (
+        item.text.toLowerCase().includes(needle) || item.voice_name.toLowerCase().includes(needle)
+      );
+    });
+  }, [filter, generations, needle, voiceFilter]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -123,6 +147,12 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
           </p>
         </div>
         <div className="page-head__actions">
+          {counts.done > 0 && (
+            <a className="btn btn--outline" href="/api/generations/export" download>
+              <Archive size={15} aria-hidden="true" />
+              Download all (ZIP)
+            </a>
+          )}
           <button
             type="button"
             className="btn btn--outline"
@@ -163,28 +193,73 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
         </section>
       ) : (
         <>
-          <div className="filter-bar" role="tablist" aria-label="Filter recordings">
-            {FILTERS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={filter === item.id}
-                className={cls("filter-tab", filter === item.id && "is-active")}
-                onClick={() => setFilter(item.id)}
-              >
-                {item.label}
-                <span className="filter-tab__count">{counts[item.id]}</span>
-              </button>
-            ))}
+          <div className="library-toolbar">
+            <div className="filter-bar" role="tablist" aria-label="Filter recordings">
+              {FILTERS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === item.id}
+                  className={cls("filter-tab", filter === item.id && "is-active")}
+                  onClick={() => setFilter(item.id)}
+                >
+                  {item.label}
+                  <span className="filter-tab__count">{counts[item.id]}</span>
+                </button>
+              ))}
+            </div>
+            <div className="library-tools">
+              <label className="search-field">
+                <Search size={15} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Search scripts and voices"
+                  aria-label="Search recordings"
+                />
+              </label>
+              {voiceOptions.length > 1 && (
+                <div className="select-wrap library-voice-filter">
+                  <select
+                    value={voiceFilter}
+                    onChange={(event) => setVoiceFilter(event.target.value)}
+                    aria-label="Filter by voice"
+                  >
+                    <option value="all">All voices</option>
+                    {voiceOptions.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={15} aria-hidden="true" />
+                </div>
+              )}
+            </div>
           </div>
 
           {visible.length === 0 ? (
             <div className="card empty-filter">
-              <strong>Nothing in this view.</strong>
-              <p>Try another filter to see your other recordings.</p>
-              <button type="button" className="btn btn--outline btn--small" onClick={() => setFilter("all")}>
-                Show all
+              <strong>{hasNarrowing ? "No recordings match your search." : "Nothing in this view."}</strong>
+              <p>
+                {hasNarrowing
+                  ? "Try another word or voice, or clear the search to see every take."
+                  : "Try another filter to see your other recordings."}
+              </p>
+              <button
+                type="button"
+                className="btn btn--outline btn--small"
+                onClick={() => {
+                  if (hasNarrowing) {
+                    setQuery("");
+                    setVoiceFilter("all");
+                  }
+                  setFilter("all");
+                }}
+              >
+                {hasNarrowing ? "Clear search" : "Show all"}
               </button>
             </div>
           ) : (

@@ -102,9 +102,9 @@ When Echo runs behind a reverse proxy, keep HTTPS at the proxy and set `ECHO_PUB
 1. Choose **Sign in with Authentik** when SSO is configured, or sign in with your Echo email and password.
 2. Open **Voices** and choose **Add voice**. Upload an audio file or record 5 to 15 seconds of clear speech, then review the quality score and warnings.
 3. Name the voice, describe your consent, optionally upload a consent recording, and save it. You can later edit the name, description or consent note, replace the reference clip, or add, replace and remove the consent recording without deleting the voice or its recordings.
-4. Go to **Studio**, select the voice, pick an engine, and type or paste your script. Long scripts split automatically at sentence breaks.
+4. Go to **Studio**, select the voice, pick an engine, and type or paste your script. Long scripts split automatically at sentence breaks. Press **Ctrl + Enter** (or **⌘ + Enter** on a Mac) inside the script box to generate.
 5. Press **Generate**. You can follow progress, cancel, and play or download the result when it finishes.
-6. Find past recordings in **Library**, where you can replay, download, reuse the script and settings, or delete them.
+6. Find past recordings in **Library**, where you can search by script or voice, filter by catch, replay, download, reuse the script and settings, or delete them. **Download all (ZIP)** saves every finished recording in one archive.
 7. **System** shows hardware, memory, installed engines, lets you prepare an engine before generating, and holds **Access & API keys** for your password, the owner's user controls, Echo API keys and provider keys.
 
 ## Consent recordings
@@ -121,7 +121,13 @@ Each voice card has an export button (a download arrow). It downloads a `.echo.j
 
 On **Voices**, choose **Export all** to download one `echo-library-YYYY-MM-DD.echo.library.json` file (`format: "echo.library.v1"`). It contains every voice's profile, consent note, cleaned reference clip as base64, and consent recording as base64 when present.
 
+You can also search the **Voices** page by name, description or consent note, and search **Library** scripts and voices.
+
 Choose **Import** on another Echo instance or the same one to restore that file. Import keeps each voice's original ID, imports its reference clip and consent recording, and skips IDs that already exist. Files are limited to 500 voices. The import endpoint is `POST /api/voices/import`; the bulk export endpoint is `GET /api/voices/export`.
+
+## Export recordings as a ZIP
+
+On **Library**, choose **Download all (ZIP)** to save every finished recording as `echo-recordings-<date>-<time>.zip`. Each WAV is stored under `recordings/` in the archive. The archive also holds `recordings.json` with the script, voice, engine, language, settings, seed, duration and dates for each take. The endpoint is `GET /api/generations/export`.
 
 ## Provider API keys
 

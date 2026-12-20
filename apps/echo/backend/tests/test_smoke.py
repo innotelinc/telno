@@ -20,6 +20,7 @@ import tempfile
 import time
 import unittest
 import wave
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -369,6 +370,59 @@ class ApiFlowTests(unittest.TestCase):
         created = self.client.post("/api/voices", json=payload)
         self.assertEqual(created.status_code, 201, created.text)
         return created.json()
+
+    def test_export_all_recordings_as_zip(self) -> None:
+        client = self.client
+        draft = self._analyze(9.0)
+        voice = self._create_voice(draft["draft_id"], name="Archive Voice")
+
+        def fake_generate(engine_id, text, language, settings, seed):
+            return (np.ones(4800, dtype=np.float32) * 0.05), 24000
+
+        with (
+            mock.patch.object(engine_manager, "load", return_value=None),
+            mock.patch.object(engine_manager, "prepare_conditionals", return_value=None),
+            mock.patch.object(engine_manager, "generate_chunk", side_effect=fake_generate),
+        ):
+            queued = client.post(
+                "/api/generations",
+                json={
+                    "voice_id": voice["id"],
+                    "engine": "nano",
+                    "text": "Archive this take.",
+                    "language": "en",
+                    "settings": {"seed": 7},
+                },
+            )
+            self.assertEqual(queued.status_code, 201, queued.text)
+            job_id = queued.json()["id"]
+            deadline = time.time() + 15
+            job = None
+            while time.time() < deadline:
+                job = client.get(f"/api/generations/{job_id}").json()
+                if job["status"] in ("done", "failed", "cancelled"):
+                    break
+                time.sleep(0.1)
+        self.assertIsNotNone(job)
+        self.assertEqual(job["status"], "done", job)
+
+        exported = client.get("/api/generations/export")
+        self.assertEqual(exported.status_code, 200, exported.text)
+        self.assertEqual(exported.headers["content-type"], "application/zip")
+        self.assertIn("attachment", exported.headers["content-disposition"])
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+            names = archive.namelist()
+            manifest = json.loads(archive.read("recordings.json"))
+            entry = next(item for item in manifest["recordings"] if item["id"] == job_id)
+            self.assertIn(entry["file"], names)
+            self.assertEqual(entry["voice_name"], "Archive Voice")
+            self.assertEqual(entry["text"], "Archive this take.")
+            self.assertEqual(entry["seed"], 7)
+            self.assertEqual(manifest["format"], "echo.recordings.v1")
+            self.assertEqual(archive.read(entry["file"])[:4], b"RIFF")
+
+        self.assertEqual(client.delete(f"/api/generations/{job_id}").status_code, 204)
+        self.assertEqual(client.delete(f"/api/voices/{voice['id']}").status_code, 204)
 
     def test_edit_voice_profile_and_replace_reference(self) -> None:
         client = self.client

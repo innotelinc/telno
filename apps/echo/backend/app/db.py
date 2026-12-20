@@ -479,6 +479,18 @@ def list_generations(limit: int = 60) -> list[dict[str, Any]]:
     return [_generation_public(row) for row in rows]
 
 
+def list_done_generations_raw() -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM generations
+            WHERE status = 'done' AND output_file IS NOT NULL AND output_file != ''
+            ORDER BY created_at DESC
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def update_generation(
     generation_id: str,
     *,

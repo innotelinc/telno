@@ -1,5 +1,5 @@
-import { useRef } from "react";
-import { AudioLines, Calendar, Clock, Download, Fingerprint, Loader2, Lock, Pencil, Plus, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { AudioLines, Calendar, Clock, Download, Fingerprint, Loader2, Lock, Pencil, Plus, Search, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { AudioPlayer } from "../components/AudioPlayer";
 import { Waveform } from "../components/Waveform";
 import { cls, formatDate, formatSeconds, initials, qualityTone } from "../lib/format";
@@ -39,6 +39,16 @@ export function Voices({
   bulkBusy = false,
 }: VoicesProps) {
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const visibleVoices = useMemo(() => {
+    if (!needle) return voices;
+    return voices.filter((voice) =>
+      [voice.name, voice.description, voice.consent_note].some((part) =>
+        part.toLowerCase().includes(needle),
+      ),
+    );
+  }, [voices, needle]);
 
   return (
     <div className="voices-page">
@@ -121,8 +131,37 @@ export function Voices({
             <span>Runs on {system.device_label}</span>
           </div>
 
+          {voices.length > 2 && (
+            <div className="voices-toolbar">
+              <label className="search-field">
+                <Search size={15} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Search voices by name or notes"
+                  aria-label="Search voices"
+                />
+              </label>
+              {needle && (
+                <span className="voices-toolbar__count">
+                  {visibleVoices.length} of {voices.length} shown
+                </span>
+              )}
+            </div>
+          )}
+
+          {visibleVoices.length === 0 ? (
+            <div className="card empty-filter">
+              <strong>No voices match your search.</strong>
+              <p>Try another word, or clear the search to see every voice.</p>
+              <button type="button" className="btn btn--outline btn--small" onClick={() => setQuery("")}>
+                Clear search
+              </button>
+            </div>
+          ) : (
           <div className="voice-grid">
-            {voices.map((voice, index) => (
+            {visibleVoices.map((voice, index) => (
               <article
                 key={voice.id}
                 className="card voice-card"
@@ -231,6 +270,7 @@ export function Voices({
               <span>8–12 seconds of clear speech is all it takes.</span>
             </button>
           </div>
+          )}
 
           <p className="page-footnote">
             <ShieldCheck size={14} aria-hidden="true" />

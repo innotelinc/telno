@@ -406,6 +406,12 @@ export function Studio({
               className="script-input"
               value={text}
               onChange={(event) => setText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                  event.preventDefault();
+                  if (!isBusy && !submitting) void handleGenerate();
+                }
+              }}
               maxLength={maxChars}
               rows={7}
               spellCheck
@@ -418,7 +424,7 @@ export function Studio({
             <div className="script-meta">
               <span id="script-help" className="script-meta__help">
                 {wordCount(text).toLocaleString()} words · Long scripts split at sentence breaks and stitch back
-                into one file.
+                into one file · Ctrl/⌘ + Enter generates.
               </span>
               <span className={cls("script-count", count > maxChars * 0.92 && "is-near")}>
                 {charCountLabel(count, maxChars)}
