@@ -471,10 +471,11 @@ def get_generation_record(generation_id: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def list_generations(limit: int = 60) -> list[dict[str, Any]]:
+def list_generations(limit: int = 60, offset: int = 0) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM generations ORDER BY created_at DESC LIMIT ?", (limit,)
+            "SELECT * FROM generations ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            (limit, max(0, offset)),
         ).fetchall()
     return [_generation_public(row) for row in rows]
 

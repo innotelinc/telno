@@ -1451,8 +1451,11 @@ def create_generation(payload: GenerationCreate) -> dict[str, Any]:
 
 
 @app.get("/api/generations")
-def list_generations(limit: int = Query(default=60, ge=1, le=200)) -> list[dict[str, Any]]:
-    return db.list_generations(limit)
+def list_generations(
+    limit: int = Query(default=60, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict[str, Any]]:
+    return db.list_generations(limit, offset)
 
 
 def _safe_name_part(value: str, fallback: str) -> str:

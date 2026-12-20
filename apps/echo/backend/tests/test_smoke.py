@@ -424,6 +424,46 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(client.delete(f"/api/generations/{job_id}").status_code, 204)
         self.assertEqual(client.delete(f"/api/voices/{voice['id']}").status_code, 204)
 
+    def test_generations_pagination_with_offset(self) -> None:
+        client = self.client
+        ids: list[str] = []
+        for _ in range(3):
+            gen_id = secrets.token_hex(16)
+            db.insert_generation(
+                {
+                    "id": gen_id,
+                    "voice_id": None,
+                    "voice_name": "Pager",
+                    "engine": "nano",
+                    "language": "en",
+                    "text": "Pagination take",
+                    "settings": {"seed": 1},
+                    "seed": 1,
+                    "char_count": 15,
+                    "created_at": db.now_iso(),
+                }
+            )
+            ids.append(gen_id)
+        try:
+            seen: list[str] = []
+            offset = 0
+            for _ in range(50):
+                page = client.get(f"/api/generations?limit=2&offset={offset}")
+                self.assertEqual(page.status_code, 200, page.text)
+                batch = page.json()
+                seen.extend(item["id"] for item in batch)
+                if len(batch) < 2:
+                    break
+                offset += 2
+            self.assertEqual(len(seen), len(set(seen)))
+            for gen_id in ids:
+                self.assertIn(gen_id, seen)
+            self.assertEqual(client.get("/api/generations?offset=-1").status_code, 422)
+            self.assertEqual(client.get("/api/generations?limit=0").status_code, 422)
+        finally:
+            for gen_id in ids:
+                db.delete_generation(gen_id)
+
     def test_edit_voice_profile_and_replace_reference(self) -> None:
         client = self.client
         draft = self._analyze(9.0)

@@ -221,7 +221,13 @@ export const api = {
   deleteVoice: (voiceId: string) =>
     request<void>(`/api/voices/${voiceId}`, { method: "DELETE" }),
 
-  generations: () => request<Generation[]>("/api/generations"),
+  generations: (params?: { limit?: number; offset?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.limit) query.set("limit", String(params.limit));
+    if (params?.offset) query.set("offset", String(params.offset));
+    const search = query.toString();
+    return request<Generation[]>(`/api/generations${search ? `?${search}` : ""}`);
+  },
 
   generation: (generationId: string) =>
     request<Generation>(`/api/generations/${generationId}`),

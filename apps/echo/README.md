@@ -104,7 +104,7 @@ When Echo runs behind a reverse proxy, keep HTTPS at the proxy and set `ECHO_PUB
 3. Name the voice, describe your consent, optionally upload a consent recording, and save it. You can later edit the name, description or consent note, replace the reference clip, or add, replace and remove the consent recording without deleting the voice or its recordings.
 4. Go to **Studio**, select the voice, pick an engine, and type or paste your script. Long scripts split automatically at sentence breaks. Press **Ctrl + Enter** (or **⌘ + Enter** on a Mac) inside the script box to generate.
 5. Press **Generate**. You can follow progress, cancel, and play or download the result when it finishes.
-6. Find past recordings in **Library**, where you can search by script or voice, filter by catch, replay, download, reuse the script and settings, or delete them. **Download all (ZIP)** saves every finished recording in one archive.
+6. Find past recordings in **Library**, where you can search all takes by script or voice, filter by status or voice, replay, download, reuse the script and settings, or delete them. Library shows 60 takes at a time; choose **Load more** to see the rest. **Download all (ZIP)** saves every finished recording in one archive.
 7. **System** shows hardware, memory, installed engines, lets you prepare an engine before generating, and holds **Access & API keys** for your password, the owner's user controls, Echo API keys and provider keys.
 
 ## Consent recordings
@@ -128,6 +128,8 @@ Choose **Import** on another Echo instance or the same one to restore that file.
 ## Export recordings as a ZIP
 
 On **Library**, choose **Download all (ZIP)** to save every finished recording as `echo-recordings-<date>-<time>.zip`. Each WAV is stored under `recordings/` in the archive. The archive also holds `recordings.json` with the script, voice, engine, language, settings, seed, duration and dates for each take. The endpoint is `GET /api/generations/export`.
+
+The recording list loads every page into the Library. `GET /api/generations` accepts `limit` (1 to 200) and `offset` (starting at 0) to page through takes.
 
 ## Provider API keys
 

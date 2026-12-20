@@ -49,6 +49,21 @@ function readStoredVoiceId(): string | null {
   }
 }
 
+const GENERATIONS_PAGE_SIZE = 200;
+
+// Load every page so Library search, filters and counts cover all recordings.
+async function fetchAllGenerations(): Promise<Generation[]> {
+  const all: Generation[] = [];
+  let offset = 0;
+  for (let page = 0; page < 100; page += 1) {
+    const batch = await api.generations({ limit: GENERATIONS_PAGE_SIZE, offset });
+    all.push(...batch);
+    if (batch.length < GENERATIONS_PAGE_SIZE) break;
+    offset += batch.length;
+  }
+  return all;
+}
+
 export default function App() {
   const [route, setRoute] = useState<RouteName>(() => readRoute());
   const [auth, setAuth] = useState<AuthState | null>(null);
@@ -106,7 +121,7 @@ export default function App() {
       const [nextSystem, nextVoices, nextGenerations] = await Promise.all([
         api.system(),
         api.voices(),
-        api.generations(),
+        fetchAllGenerations(),
       ]);
       setSystem(nextSystem);
       setVoices(nextVoices);
@@ -223,7 +238,7 @@ export default function App() {
 
   const refreshGenerations = useCallback(async (): Promise<Generation[] | null> => {
     try {
-      const fresh = await api.generations();
+      const fresh = await fetchAllGenerations();
       setGenerations(fresh);
       return fresh;
     } catch {
@@ -251,8 +266,7 @@ export default function App() {
     if (!hasActive) return undefined;
     const timer = window.setInterval(() => {
       if (document.hidden) return;
-      api
-        .generations()
+      fetchAllGenerations()
         .then((fresh) => setGenerations(fresh))
         .catch(() => undefined);
     }, 2500);

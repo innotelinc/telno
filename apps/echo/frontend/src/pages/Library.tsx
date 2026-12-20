@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -33,6 +33,8 @@ interface LibraryProps {
 
 type Filter = "all" | "done" | "active" | "problem";
 
+const PAGE_SIZE = 60;
+
 const FILTERS: { id: Filter; label: string }[] = [
   { id: "all", label: "All" },
   { id: "done", label: "Ready" },
@@ -54,6 +56,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [voiceFilter, setVoiceFilter] = useState("all");
+  const [shown, setShown] = useState(PAGE_SIZE);
   const [refreshing, setRefreshing] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Generation | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -93,6 +96,14 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
       );
     });
   }, [filter, generations, needle, voiceFilter]);
+
+  // Start each new view from the newest 60 takes.
+  useEffect(() => {
+    setShown(PAGE_SIZE);
+  }, [filter, needle, voiceFilter]);
+
+  const displayed = visible.slice(0, shown);
+  const hiddenCount = visible.length - displayed.length;
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -264,7 +275,7 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
             </div>
           ) : (
             <div className="recording-list">
-              {visible.map((generation, index) => {
+              {displayed.map((generation, index) => {
                 const active = isActive(generation);
                 const elapsed = formatElapsed(generation.elapsed_s);
                 return (
@@ -424,6 +435,22 @@ export function Library({ system, generations, onRefresh, onReuse, notify, navig
                   </article>
                 );
               })}
+            </div>
+          )}
+
+          {hiddenCount > 0 && (
+            <div className="library-more">
+              <span>
+                Showing {displayed.length.toLocaleString()} of {visible.length.toLocaleString()}
+                {hasNarrowing ? " matching " : " "}takes
+              </span>
+              <button
+                type="button"
+                className="btn btn--outline"
+                onClick={() => setShown((current) => current + PAGE_SIZE)}
+              >
+                Load {Math.min(PAGE_SIZE, hiddenCount)} more
+              </button>
             </div>
           )}
 
