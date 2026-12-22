@@ -1087,11 +1087,23 @@ function dialplan(
       if (did.agent) {
         const stasis = safe(did.agent.dograh_stasis_app || dograh.stasisApp, '');
         const label = did.agentLabel || 'Interview agent';
+        // A voice agent that owns its number is the line, so its inbound
+        // recording policy has to start MixMonitor here, before Stasis takes
+        // the channel. An interview agent keeps its own recording rules in
+        // Dograh and is not touched by this policy.
+        const policy = policyFor(agentPolicy.get(did.number_id));
+        const recordLines = did.agent.kind === 'voice' && policy.inbound
+          ? [
+              ` same => n,Set(__TELNO_AGENT=${safe(did.agent.name, 'agent')})`,
+              ` same => n,${record(`inbound-${safe(did.agent.name, 'agent')}`)}`,
+            ]
+          : [];
         out.push(
           `;[agent] ${plain(did.agent.name)} <- ${plain(did.e164)}`,
           `exten => ${digits},1,NoOp(${label} ${plain(did.agent.name)} <- ${plain(did.e164)})`,
           ` same => n,Set(__TELNO_DID=${plain(did.e164)})`,
           ` same => n,Set(__TELNO_CALL=\${PJSIP_HEADER(read,call-id)})`,
+          ...recordLines,
           stasis ? ` same => n,Stasis(${stasis})` : ' same => n,Playback(ss-noservice)',
           ' same => n,Hangup()',
           `exten => _+${digits},1,Goto(${digits},1)`

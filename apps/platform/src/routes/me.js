@@ -32,6 +32,7 @@ import {
   agentByDigits,
   agentCoversUnanswered,
   answeringAgentsByNumber,
+  dialledKeys,
 } from '../lib/agent-numbers.js';
 import { ensureAccountGreetings, generateLineGreetings, greetingView, readGreeting, saveLineGreeting } from '../lib/greetings.js';
 import { assignMailbox, mailboxRow, mailboxViewFor, optOut, useTelnoAddress } from '../lib/mail-accounts.js';
@@ -367,8 +368,10 @@ export default async function meRoutes(app) {
   app.get('/me/calls', async (request) => {
     const scope = ownedScope(request.account.id);
     // Calls carry the extension and the two numbers, but no number_id: scoping
-    // them by a row id would be a column that does not exist.
-    const filter = scopeFilter(scope, { extension: true, numberId: false, from: 'from_number', to: 'to_number' });
+    // them by a row id would be a column that does not exist. The switch reports
+    // the same number as E.164, national 10-digit, or a short channel form, so
+    // both sides are compared by their digits.
+    const filter = callScopeFilter(scope);
     if (!filter) return { items: [] };
     // `recorded=1` feeds My Telno's Recordings panel: the same rows, limited to
     // the ones that have audio to play.
@@ -1496,10 +1499,39 @@ function scopeFilter(scope, { extension = false, from = '', to = '', numberId = 
   return clauses.length ? { sql: `(${clauses.join(' OR ')})`, params } : null;
 }
 
+/** A call belongs to the account when its line or either endpoint is owned. */
+const callScopeFilter = (scope) => {
+  const clauses = [];
+  const params = [];
+  if (scope.extensions.length) {
+    clauses.push(inList('extension', scope.extensions));
+    params.push(...scope.extensions);
+  }
+  // A number can arrive with its country code, without it, or with punctuation.
+  // Compare the digits so a softphone's 10-digit caller ID still matches the
+  // account's E.164 number.
+  const keys = [...new Set(scope.e164.flatMap((value) => dialledKeys(value)))];
+  if (keys.length) {
+    const marks = keys.map(() => '?').join(', ');
+    const digits = (column) =>
+      `replace(replace(replace(replace(replace(COALESCE(${column}, ''), '+', ''), ' ', ''), '-', ''), '(', ''), ')', '')`;
+    clauses.push(`${digits('from_number')} IN (${marks})`);
+    params.push(...keys);
+    clauses.push(`${digits('to_number')} IN (${marks})`);
+    params.push(...keys);
+  }
+  return clauses.length ? { sql: `(${clauses.join(' OR ')})`, params } : null;
+};
+
+const callNumberOwned = (scope, value) => {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  return !!digits && scope.e164.some((number) => dialledKeys(number).includes(digits));
+};
+
 const callBelongsTo = (scope, row) =>
   scope.extensions.includes(row.extension) ||
-  scope.e164.includes(row.to_number) ||
-  scope.e164.includes(row.from_number);
+  callNumberOwned(scope, row.to_number) ||
+  callNumberOwned(scope, row.from_number);
 
 const voicemailBelongsTo = (scope, row) =>
   scope.extensions.includes(row.extension) || scope.numberIds.includes(row.number_id);

@@ -86,10 +86,19 @@ test('an agent-only DID enters the Stasis app instead of failing as an invalid e
   assert.ok(!block.includes('Goto(internal'), 'the agent, not a desk ring, answers');
 });
 
+test('an answering voice agent that asks to record starts MixMonitor before Stasis', () => {
+  const block = didBlock('14138808180');
+  const mix = block.indexOf('MixMonitor(/data/recordings/');
+  const stasis = block.indexOf('Stasis(dograh_test)');
+  assert.ok(mix >= 0, 'the dialplan starts a recording');
+  assert.ok(mix < stasis, 'recording starts before the channel goes to Stasis');
+});
+
 test('a number that still has a line rings it rather than the agent', () => {
   const block = didBlock('14132951200');
   assert.ok(block.includes('Goto(internal,101'), block);
   assert.ok(!block.includes('Stasis('), 'an agent attached to a line does not take the call over');
+  assert.ok(block.includes('MixMonitor('), 'the line still records per the agent policy');
 });
 
 test('an agent asked to cover missed calls gets the ring first, then the call', () => {
