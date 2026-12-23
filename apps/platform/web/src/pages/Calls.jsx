@@ -98,6 +98,7 @@ export default function Calls({ embedded = false, recordedOnly = false }) {
   const [direction, setDirection] = useState('');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [retention, setRetention] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -118,8 +119,9 @@ export default function Calls({ embedded = false, recordedOnly = false }) {
         setHasMore(!!calls.hasMore);
         setStats(statsData);
         setRetention(calls.retention || null);
-      } catch {
-        /* surfaced by the empty state */
+        setError('');
+      } catch (err) {
+        setError(err.message || 'Could not load calls');
       } finally {
         setLoading(false);
       }
@@ -142,8 +144,9 @@ export default function Calls({ embedded = false, recordedOnly = false }) {
         return [...list, ...calls.items.filter((call) => !seen.has(call.id))];
       });
       setHasMore(!!calls.hasMore);
-    } catch {
-      /* the button stays available to try again */
+      setError('');
+    } catch (err) {
+      setError(err.message || 'Could not load calls');
     } finally {
       setLoadingMore(false);
     }
