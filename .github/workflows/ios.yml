@@ -77,10 +77,11 @@ jobs:
   testflight:
     name: Build and upload
     # macOS 26, not 15: App Store Connect refuses any upload built with an SDK
-    # older than iOS 26, and the Xcode that ships on a macos-15 runner compiles
+    # older than iOS 26, and the default Xcode on a macos-15 runner compiles
     # with the iOS 18.5 SDK. The upload came back "Validation failed (409) SDK
-    # version issue" until this moved.
-    runs-on: macos-26
+    # version issue" until this moved. Use the Intel pool: the arm64 macOS
+    # runners are capacity constrained and can fail a build without starting it.
+    runs-on: macos-26-intel
     timeout-minutes: 60
     env:
       KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
