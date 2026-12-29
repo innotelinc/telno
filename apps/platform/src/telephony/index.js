@@ -347,7 +347,10 @@ export function ingestEvent(msg) {
       }
       case 'MixMonitorStart':
       case 'MixMonitorStop': {
-        const name = recordingName(msg.Filename);
+        // These events carry the channel snapshot, not a filename. The dialplan
+        // records every monitored channel as <UNIQUEID>.wav, so the leg's id is
+        // the file; File is accepted too if an event ever carries it.
+        const name = recordingName(msg.File || msg.Filename || msg.Uniqueid);
         if (!name) break;
         recordings.set(msg.Uniqueid, name);
         if (recordings.size > 500) recordings.delete(recordings.keys().next().value);

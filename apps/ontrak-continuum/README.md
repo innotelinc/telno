@@ -63,7 +63,7 @@ on a mounted volume. Do not commit the data file.
 
 ### Where it is staged today
 
-The ledger runs on the lab host `192.168.1.156` as `ontrak-continuum.service`
+The ledger runs on the lab host `192.168.1.54` (i4) as `ontrak-continuum.service`
 (systemd, port 8090, `Restart=always`). Its admin key and data live under
 `/opt/ontrak-continuum` on that host, outside the repository, and the unit keeps
 writes inside that directory. The Telno platform's OnTrak page talks to it with

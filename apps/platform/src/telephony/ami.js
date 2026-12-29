@@ -215,9 +215,10 @@ export class AmiClient extends EventEmitter {
     // voicemail priority, and hung up with "No entry in voicemail config file"
     // — measured 2026-12-05 on a line whose box had just been created.
     const commands = {
-      all: ['dialplan reload', 'module reload res_pjsip.so', 'voicemail reload'],
+      all: ['dialplan reload', 'module reload res_pjsip.so', 'voicemail reload', 'module reload res_musiconhold.so'],
       dialplan: ['dialplan reload'],
       pjsip: ['module reload res_pjsip.so'],
+      musiconhold: ['module reload res_musiconhold.so'],
     }[what] || ['dialplan reload'];
     const results = [];
     for (const command of commands) {

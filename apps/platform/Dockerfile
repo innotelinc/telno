@@ -175,6 +175,8 @@ COPY --from=switch /staging/usr/lib/libasterisk* /usr/lib/
 COPY --from=switch /staging/usr/lib/asterisk /usr/lib/asterisk
 COPY --from=switch /staging/var/lib/asterisk /var/lib/asterisk
 COPY docker/asterisk/ /etc/asterisk/
+# Bundled hold music; entrypoint.sh seeds it into the shared data volume on boot.
+COPY docker/moh/ /usr/share/telno/moh/
 COPY docker/supervisord.conf /etc/supervisor/telno.conf
 # The split roles: the control plane alone, and the switch alone.
 COPY docker/supervisord.app.conf /etc/supervisor/telno-app.conf

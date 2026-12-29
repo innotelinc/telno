@@ -87,6 +87,22 @@ rm -f "$DATA_DIR/.write-test"
 mkdir -p "$DATA_DIR" "$DATA_DIR/run" /var/lib/asterisk /var/log/asterisk \
          /var/spool/asterisk /var/run/asterisk
 
+# Hold music lives on the shared data volume so both the app and the engine
+# containers see it. Seed any classes the image ships, without overwriting
+# audio an operator has already placed there.
+if [ -d /usr/share/telno/moh ]; then
+  for source_dir in /usr/share/telno/moh/*; do
+    [ -d "$source_dir" ] || continue
+    class_dir="$DATA_DIR/moh/$(basename "$source_dir")"
+    mkdir -p "$class_dir"
+    for audio in "$source_dir"/*; do
+      [ -f "$audio" ] || continue
+      target="$class_dir/$(basename "$audio")"
+      [ -e "$target" ] || cp "$audio" "$target"
+    done
+  done
+fi
+
 # Persisted secrets: generate once, reuse forever, never printed.
 persist_secret() {
   name="$1"

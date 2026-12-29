@@ -124,6 +124,11 @@ ami().once('connected', async () => {
   const [reply] = await ami().reload('dialplan');
   const detail = (reply?.Output || '').trim().split('\n').filter(Boolean).pop();
   console.log(`[telephony] dialplan re-read after boot${detail ? `: ${detail}` : ''}`);
+  // Hold music lives in musiconhold.conf, which only res_musiconhold reads. An
+  // app restart leaves the engine running, so it has to be told to read it too.
+  const [moh] = await ami().reload('musiconhold');
+  const mohDetail = (moh?.Output || '').trim().split('\n').filter(Boolean).pop();
+  console.log(`[telephony] music on hold re-read after boot${mohDetail ? `: ${mohDetail}` : ''}`);
 });
 // Fax reception is handed over as a receipt file by the dialplan, so a sweep
 // turns what the switch already received into rows — including anything that
