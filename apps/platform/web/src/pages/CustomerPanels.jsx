@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { Badge, Button, Card, Empty, Input, Loading, Modal, Select, Textarea, useToast } from '../ui.jsx';
+import { Badge, Button, Card, Empty, Input, Loading, Modal, Select, Switch, Textarea, useToast } from '../ui.jsx';
 
 /**
  * The customer's own activity: calls, texts, voicemail, fax and the agents
