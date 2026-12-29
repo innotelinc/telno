@@ -2428,14 +2428,20 @@ export default function Softphone() {
                 </dd>
                 <dt>Decided by</dt>
                 <dd className="tiny">
-                  {session.recording?.agent ? `Voice agent “${session.recording.agent}”` : 'No agent on this number'}
+                  {session.recording?.source === 'scif'
+                    ? 'SCIF — this line never records'
+                    : session.recording?.source === 'line'
+                      ? 'This line’s recording switch'
+                      : session.recording?.agent
+                        ? `Voice agent “${session.recording.agent}”`
+                        : 'Recording is off for this line'}
                 </dd>
                 <dt>Encryption</dt>
                 <dd className="tiny">DTLS-SRTP, mandatory on this endpoint</dd>
               </dl>
             ) : (
               <Empty icon="shield" title="Connect to see policy">
-                Recording follows the voice agent attached to the extension's number.
+                Recording follows the line’s recording switch or the voice agent attached to its number.
               </Empty>
             )}
           </Card>

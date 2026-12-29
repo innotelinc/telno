@@ -69,6 +69,7 @@ const extensionView = (row) => {
     hasAccount: !!row.account_id,
     voicemail: !!row.voicemail,
     dnd: !!row.dnd,
+    recordCalls: !!row.record_calls,
     forwardTo: row.forward_to,
     enabled: !!row.enabled,
     // True only when billing switched this extension off; reinstatement relies on
@@ -435,6 +436,13 @@ export default async function telephonyRoutes(app) {
     }
     if (body.voicemail !== undefined) patch.voicemail = v.bool(body.voicemail) ? 1 : 0;
     if (body.dnd !== undefined) patch.dnd = v.bool(body.dnd) ? 1 : 0;
+    if (body.recordCalls !== undefined) {
+      const on = v.bool(body.recordCalls);
+      patch.record_calls = on ? 1 : 0;
+      // A SCIF line never records at the switch, so turning recording on also
+      // disarms SCIF. The response says so and the console repeats it in a toast.
+      if (on && row.scif) patch.scif = 0;
+    }
     if (body.enabled !== undefined) patch.enabled = v.bool(body.enabled) ? 1 : 0;
     if (body.forwardTo !== undefined) {
       patch.forward_to = normalizeForwardTarget(body.forwardTo, row.extension);
@@ -520,7 +528,10 @@ export default async function telephonyRoutes(app) {
         WHERE e.id = ?`,
       [row.id]
     );
-    return { extension: extensionView({ ...fresh, extra_numbers: secondaryNumbers(row.id) }) };
+    return {
+      extension: extensionView({ ...fresh, extra_numbers: secondaryNumbers(row.id) }),
+      scifDisabled: patch.scif === 0 && !!row.scif,
+    };
   });
 
   writeRoute('delete', '/extensions/:id', { preHandler: requireWrite }, async (request) => {

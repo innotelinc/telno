@@ -1054,6 +1054,35 @@ function GreetingEditor({ line, onClose }) {
   );
 }
 
+/**
+ * The line's own recording switch, on this customer's screen. Turning it on
+ * turns SCIF off, because a SCIF line never records at the switch.
+ */
+function RecordingCell({ line, onChanged }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const change = async (value) => {
+    setBusy(true);
+    try {
+      const result = await api.patch(`/me/line/${line.id}`, { recordCalls: value });
+      toast.success(
+        result.line.recordCalls ? 'Recording on' : 'Recording off',
+        result.scifDisabled
+          ? 'SCIF was turned off for this line so calls can be recorded.'
+          : result.line.recordCalls
+            ? `Calls on extension ${line.extension} are recorded at the switch.`
+            : `Calls on extension ${line.extension} are no longer recorded.`
+      );
+      onChanged?.();
+    } catch (err) {
+      toast.error('Could not change recording', err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <Switch checked={!!line.recordCalls} onChange={change} disabled={busy} label="" />;
+}
+
 export function ExtensionsTab({ lines = [], onChanged, canBuy = false }) {
   const [greetingFor, setGreetingFor] = useState(null);
   return (
@@ -1069,6 +1098,7 @@ export function ExtensionsTab({ lines = [], onChanged, canBuy = false }) {
                   <th>Number</th>
                   <th>Voicemail</th>
                   <th>Do not disturb</th>
+                  <th>Recording</th>
                   <th>Forwarding</th>
                   <th>Greeting</th>
                   <th>State</th>
@@ -1079,9 +1109,14 @@ export function ExtensionsTab({ lines = [], onChanged, canBuy = false }) {
                   <tr key={line.id}>
                     <td className="mono">{line.extension}</td>
                     <td>{line.displayName || '—'}</td>
-                    <td className="mono">{line.number || '—'}</td>
+                    <td className="mono">
+                      {(line.numbers || []).map((entry) => entry.display).join(', ') || line.number || '—'}
+                    </td>
                     <td className="tiny dim">{line.voicemail ? 'On' : 'Off'}</td>
                     <td className="tiny dim">{line.dnd ? 'On' : 'Off'}</td>
+                    <td>
+                      <RecordingCell line={line} onChanged={onChanged} />
+                    </td>
                     <td>
                       <ForwardingCell line={line} />
                     </td>

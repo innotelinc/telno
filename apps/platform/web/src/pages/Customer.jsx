@@ -486,7 +486,12 @@ export default function Customer() {
         ...current,
         lines: current.lines.map((line) => (line.id === lineId ? result.line : line)),
       }));
-      toast.success('Saved', 'Your line updates on the switch as soon as a call comes in.');
+      toast.success(
+        'Saved',
+        result.scifDisabled
+          ? 'Recording is on. SCIF was turned off for this line so calls can be recorded.'
+          : 'Your line updates on the switch as soon as a call comes in.'
+      );
       loadActivity();
     } catch (err) {
       toast.error('Could not save that', err.message);
@@ -687,7 +692,13 @@ export default function Customer() {
                 <Card
                   key={line.id}
                   title={line.displayName || `Line ${line.extension}`}
-                  subtitle={line.number ? `${line.number} · extension ${line.extension}` : `Extension ${line.extension}`}
+                  subtitle={
+                    line.numbers?.length
+                      ? `${line.numbers.map((entry) => entry.display).join(' · ')} · extension ${line.extension}`
+                      : line.number
+                        ? `${line.number} · extension ${line.extension}`
+                        : `Extension ${line.extension}`
+                  }
                   actions={
                     <Badge tone={line.enabled && !line.suspendedByBilling ? 'success' : 'warning'}>
                       {line.suspendedByBilling ? 'Suspended for billing' : line.enabled ? 'Live' : 'Off'}
@@ -719,6 +730,11 @@ export default function Customer() {
                         label="Do not disturb"
                         onChange={(checked) => saveLine(line.id, { dnd: checked })}
                       />
+                      <Switch
+                        checked={line.recordCalls}
+                        label="Record calls"
+                        onChange={(checked) => saveLine(line.id, { recordCalls: checked })}
+                      />
                     </div>
                   </div>
                   <div className="row wrap" style={{ gap: 10, marginTop: 12 }}>
@@ -743,7 +759,7 @@ export default function Customer() {
             {activity.length ? (
               <Card
                 title="Recent line changes"
-                subtitle="Forwarding, voicemail and do-not-disturb changes on your lines"
+                subtitle="Forwarding, voicemail, do-not-disturb and recording changes on your lines"
               >
                 <div className="stack" style={{ gap: 8 }}>
                   {activity.map((item) => (

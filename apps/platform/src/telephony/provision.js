@@ -89,12 +89,14 @@ export function generateConfigs(options = {}) {
   // Every number a line answers, not only the one it presents: a line holds one
   // primary DID and any number of extra ones, and a call to any of them rings it.
   const dids = db_.all(
-    `SELECT n.id AS number_id, n.e164, n.fax_mode, e.extension, e.display_name, n.account_id
+    `SELECT n.id AS number_id, n.e164, n.fax_mode, e.extension, e.display_name, n.account_id,
+            e.record_calls, e.scif
        FROM numbers n
        JOIN extensions e ON e.number_id = n.id
       WHERE e.enabled = 1
      UNION
-     SELECT n.id, n.e164, n.fax_mode, e.extension, e.display_name, n.account_id
+     SELECT n.id, n.e164, n.fax_mode, e.extension, e.display_name, n.account_id,
+            e.record_calls, e.scif
        FROM extension_numbers en
        JOIN numbers n ON n.id = en.number_id
        JOIN extensions e ON e.id = en.extension_id
@@ -654,11 +656,12 @@ function dialplan(
     label: agent ? plain(agent.name) : '',
   });
   // Outbound calls are the same pattern for every caller, so the policy is
-  // resolved at dial time from the calling extension's own number.
+  // resolved at dial time from the calling line's own switch or the voice agent
+  // on its number. A SCIF line is never recorded.
   const outboundRecording = extensions
     .map((ext) => ({ ext, agent: ext.number_id ? agentPolicy.get(ext.number_id) : null }))
-    .map(({ ext, agent }) => ({ ext, policy: policyFor(agent) }))
-    .filter(({ ext, policy }) => policy.outbound && !ext.scif);
+    .map(({ ext, agent }) => ({ ext, policy: policyFor(agent), line: !!ext.record_calls }))
+    .filter(({ ext, policy, line }) => (policy.outbound || line) && !ext.scif);
 
   // A line that has a voice agent as its fallback still rings first. [registry]
   // sets `__TELNO_AGENT_FALLBACK` only for a number whose agent asked for it, so
@@ -1113,16 +1116,19 @@ function dialplan(
 
       const agent = agentPolicy.get(did.number_id);
       const policy = policyFor(agent);
-      // A SCIF line is never recorded, whatever the agent's policy says. The
-      // dialplan is where recording actually happens, so this is the check that
-      // matters — a console badge is not a guarantee.
-      const inboundScif = extensions.some((ext) => ext.scif && String(ext.extension) === String(did.extension));
-      // Recording is a policy decision made in the console, so it has to reach
+      // A SCIF line is never recorded, whatever its switches say. The dialplan
+      // is where recording actually happens, so this is the check that matters
+      // — a console badge is not a guarantee.
+      const inboundScif =
+        !!did.scif ||
+        extensions.some((ext) => ext.scif && String(ext.extension) === String(did.extension));
+      // Recording is either the line's own switch or the voice agent on its
+      // number. It is a policy decision made in the console, so it has to reach
       // the switch: no dialplan line means no recording, whatever the UI says.
-      const recordLines = policy.inbound && !inboundScif
+      const recordLines = (did.record_calls || policy.inbound) && !inboundScif
         ? [
-            ` same => n,Set(__TELNO_AGENT=${safe(agent.name, 'agent')})`,
-            ` same => n,${record(`inbound-${safe(agent.name, 'agent')}`)}`,
+            ...(agent ? [` same => n,Set(__TELNO_AGENT=${safe(agent.name, 'agent')})`] : []),
+            ` same => n,${record(agent ? `inbound-${safe(agent.name, 'agent')}` : `line-${safe(did.extension, 'line')}`)}`,
           ]
         : [];
       const isFax = did.fax_mode === 'fax' && config.fax.enabled;
@@ -1274,8 +1280,8 @@ function dialplan(
       : [];
     if (outboundRecording.length) {
       out.push(
-        `; outbound recording follows the agent policy for: ${outboundRecording
-          .map(({ ext, policy }) => `${safe(ext.extension)} (${policy.label})`)
+        `; outbound recording follows the line or agent policy for: ${outboundRecording
+          .map(({ ext, policy, line }) => `${safe(ext.extension)} (${line ? 'line recording' : policy.label})`)
           .join(', ')}`
       );
     }

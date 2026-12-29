@@ -266,6 +266,9 @@ function migrate(db) {
     // A caller should hear who they reached. The greeting is text on the line,
     // spoken into the mailbox's own WAV files; an existing install gets the
     // columns and its next regeneration fills them.
+    // A line's own recording switch: every call on it is recorded at the
+    // switch, unless the line is SCIF.
+    ['extensions', 'record_calls', 'INTEGER NOT NULL DEFAULT 0'],
     ['extensions', 'greeting_unavail', "TEXT NOT NULL DEFAULT ''"],
     ['extensions', 'greeting_busy', "TEXT NOT NULL DEFAULT ''"],
     ['extensions', 'greeting_voice', "TEXT NOT NULL DEFAULT ''"],

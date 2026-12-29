@@ -20,7 +20,7 @@ import { logEvent } from '../lib/audit.js';
 import { sendFax } from '../lib/fax.js';
 import { EXT_FOR_TYPE, describeMedia, mediaName, readStream, saveMedia } from '../lib/media.js';
 import { resolveNumber } from '../lib/registry.js';
-import { lineForNewNumber, normalizeForwardTarget } from '../lib/extensions.js';
+import { lineForNewNumber, normalizeForwardTarget, secondaryNumbers } from '../lib/extensions.js';
 import * as voipms from '../lib/carriers/voipms.js';
 import { monthPeriod, nextPeriod, parseBillingDate, recordRentalCharge } from '../lib/rentals.js';
 import { syncNumberToListing } from '../lib/profile.js';
@@ -71,12 +71,12 @@ const accountNumberFor = (account) =>
     .toUpperCase()}`;
 
 /** The line settings a customer may see described in their own activity. */
-const LINE_CHANGE_FIELDS = { forward_to: true, voicemail: true, dnd: true };
+const LINE_CHANGE_FIELDS = { forward_to: true, voicemail: true, dnd: true, record_calls: true };
 
 /**
  * Turn one audit row's detail into the sentence a customer reads.
  *
- * Only the three settings this view is about are ever described. An operator's
+ * Only the line settings this view is about are ever described. An operator's
  * patch can carry a SIP secret, a number or an account, and none of those
  * belongs in a customer's activity list — or in their browser at all.
  */
@@ -94,29 +94,53 @@ function describeLineChange(detail) {
     if (field === 'forward_to') {
       changes.push({ field, text: value ? `Forwarding set to ${value}` : 'Forwarding cleared' });
     } else {
-      const label = field === 'dnd' ? 'Do not disturb' : 'Voicemail';
+      const label =
+        field === 'dnd' ? 'Do not disturb' : field === 'record_calls' ? 'Recording' : 'Voicemail';
       changes.push({ field, text: `${label} ${Number(value) ? 'turned on' : 'turned off'}` });
     }
   }
   return changes;
 }
 
-const lineView = (row) => ({
-  id: row.id,
-  extension: row.extension,
-  displayName: row.display_name,
-  email: row.email,
-  voicemail: !!row.voicemail,
-  dnd: !!row.dnd,
-  forwardTo: row.forward_to,
-  enabled: !!row.enabled,
-  // A line billing switched off is not the same as one the customer turned off.
-  suspendedByBilling: !!row.suspended_by_billing,
-  number: row.e164 ? formatNumber(row.e164) : '',
-  e164: row.e164 || '',
-  secretSet: !!row.secret,
-  updatedAt: row.updated_at,
-});
+/**
+ * Every number behind a line: the primary first, then the extra DIDs it answers.
+ * A line can be left without a primary and still own secondary numbers, so the
+ * portal reads the same list the switch rings.
+ */
+const lineNumbers = (row) => [
+  ...(row.e164
+    ? [{ id: row.number_id, e164: row.e164, display: formatNumber(row.e164), primary: true }]
+    : []),
+  ...(row.extra_numbers || []).map((entry) => ({
+    id: entry.id,
+    e164: entry.e164,
+    display: formatNumber(entry.e164),
+    primary: false,
+  })),
+];
+
+const lineView = (row) => {
+  const numbers = lineNumbers(row);
+  return {
+    id: row.id,
+    extension: row.extension,
+    displayName: row.display_name,
+    email: row.email,
+    voicemail: !!row.voicemail,
+    dnd: !!row.dnd,
+    recordCalls: !!row.record_calls,
+    scif: !!row.scif,
+    forwardTo: row.forward_to,
+    enabled: !!row.enabled,
+    // A line billing switched off is not the same as one the customer turned off.
+    suspendedByBilling: !!row.suspended_by_billing,
+    number: numbers[0]?.display || '',
+    e164: numbers[0]?.e164 || '',
+    numbers,
+    secretSet: !!row.secret,
+    updatedAt: row.updated_at,
+  };
+};
 
 const invoiceView = (row) => ({
   id: row.id,
@@ -193,13 +217,15 @@ export default async function meRoutes(app) {
   const retailPriceCents = () => Number(config.voipms.monthlyCostCents) || 0;
 
   const ownLines = (accountId) =>
-    db_.all(
-      `SELECT e.*, n.e164 FROM extensions e
-         LEFT JOIN numbers n ON n.id = e.number_id
-        WHERE e.account_id = ?
-        ORDER BY CAST(e.extension AS INTEGER), e.extension`,
-      [accountId]
-    );
+    db_
+      .all(
+        `SELECT e.*, n.e164 FROM extensions e
+           LEFT JOIN numbers n ON n.id = e.number_id
+          WHERE e.account_id = ?
+          ORDER BY CAST(e.extension AS INTEGER), e.extension`,
+        [accountId]
+      )
+      .map((row) => ({ ...row, extra_numbers: secondaryNumbers(row.id) }));
 
   /** Everything the customer portal renders, in one request. */
   app.get('/me', async (request) => {
@@ -221,9 +247,11 @@ export default async function meRoutes(app) {
     const numbers = db_.all(
       `SELECT DISTINCT n.* FROM numbers n
          LEFT JOIN extensions e ON e.number_id = n.id
-        WHERE n.account_id = ? OR e.account_id = ?
+         LEFT JOIN extension_numbers en ON en.number_id = n.id
+         LEFT JOIN extensions e2 ON e2.id = en.extension_id
+        WHERE n.account_id = ? OR e.account_id = ? OR e2.account_id = ?
         ORDER BY n.e164`,
-      [account.id, account.id]
+      [account.id, account.id, account.id]
     );
     const lines = ownLines(account.id).map(lineView);
     const registeredE164 = lines.find((line) => line.e164)?.e164 || numbers.find((row) => row.e164)?.e164 || '';
@@ -297,16 +325,21 @@ export default async function meRoutes(app) {
    */
   app.get('/me/telephony', async (request) => {
     const scope = ownedScope(request.account.id);
-    const extensions = scope.lines.map((line) => ({
-      id: line.id,
-      extension: line.extension,
-      displayName: line.display_name,
-      number: line.e164 ? formatNumber(line.e164) : '',
-      enabled: !!line.enabled,
-      voicemail: !!line.voicemail,
-      dnd: !!line.dnd,
-      forwardTo: line.forward_to || '',
-    }));
+    const extensions = scope.lines.map((line) => {
+      const numbers = lineNumbers(line);
+      return {
+        id: line.id,
+        extension: line.extension,
+        displayName: line.display_name,
+        number: numbers[0]?.display || '',
+        numbers,
+        enabled: !!line.enabled,
+        voicemail: !!line.voicemail,
+        dnd: !!line.dnd,
+        recordCalls: !!line.record_calls,
+        forwardTo: line.forward_to || '',
+      };
+    });
 
     // One row per carrier, not per DID: this is connectivity, not a bill.
     const carriers = new Map();
@@ -320,7 +353,10 @@ export default async function meRoutes(app) {
 
     const routing = scope.numbers.map((number) => {
       const line = scope.lines.find(
-        (row) => row.number_id === number.id || (row.e164 && row.e164 === number.e164)
+        (row) =>
+          row.number_id === number.id ||
+          (row.e164 && row.e164 === number.e164) ||
+          (row.extra_numbers || []).some((entry) => entry.id === number.id)
       );
       let destination = number.fax_mode === 'fax' ? 'Fax machine' : 'Voicemail';
       if (line) {
@@ -1215,6 +1251,13 @@ export default async function meRoutes(app) {
     if (body.displayName !== undefined) patch.display_name = v.str(body.displayName, { name: 'displayName', max: 80 });
     if (body.voicemail !== undefined) patch.voicemail = v.bool(body.voicemail) ? 1 : 0;
     if (body.dnd !== undefined) patch.dnd = v.bool(body.dnd) ? 1 : 0;
+    if (body.recordCalls !== undefined) {
+      const on = v.bool(body.recordCalls);
+      patch.record_calls = on ? 1 : 0;
+      // A SCIF line never records at the switch. Turning recording on also
+      // disarms SCIF so the switch really records, and the response says so.
+      if (on && row.scif) patch.scif = 0;
+    }
     if (body.forwardTo !== undefined) {
       // An extension or any dialable number; the dialplan stores it as digits.
       patch.forward_to = normalizeForwardTarget(body.forwardTo, row.extension);
@@ -1233,15 +1276,20 @@ export default async function meRoutes(app) {
       detail: JSON.stringify(patch),
       ip: request.ip,
     });
-    // Forwarding, voicemail and DND are all read by the generated dialplan, so a
-    // saved change has to reach the switch now: without this the portal says the
-    // call forwards while the switch keeps ringing the old destination.
+    // Forwarding, voicemail, DND and recording are all read by the generated
+    // dialplan, so a saved change has to reach the switch now: without this the
+    // portal says the call forwards while the switch keeps ringing the old
+    // destination.
     const applied = await applyAfterChange(request);
     const fresh = db_.get(
       `SELECT e.*, n.e164 FROM extensions e LEFT JOIN numbers n ON n.id = e.number_id WHERE e.id = ?`,
       [row.id]
     );
-    return { line: lineView(fresh), applied: applied || null };
+    return {
+      line: lineView({ ...fresh, extra_numbers: secondaryNumbers(row.id) }),
+      applied: applied || null,
+      scifDisabled: patch.scif === 0 && !!row.scif,
+    };
   });
 
   /* -------------------------------------------------------------- mailbox -- */
@@ -1453,19 +1501,23 @@ const inList = (column, values) => `${column} IN (${values.map(() => '?').join('
  * "my calls" cannot become "every call" by leaving a filter out.
  */
 function ownedScope(accountId) {
-  const lines = db_.all(
-    `SELECT e.*, n.e164 FROM extensions e
-       LEFT JOIN numbers n ON n.id = e.number_id
-      WHERE e.account_id = ?
-      ORDER BY CAST(e.extension AS INTEGER), e.extension`,
-    [accountId]
-  );
+  const lines = db_
+    .all(
+      `SELECT e.*, n.e164 FROM extensions e
+         LEFT JOIN numbers n ON n.id = e.number_id
+        WHERE e.account_id = ?
+        ORDER BY CAST(e.extension AS INTEGER), e.extension`,
+      [accountId]
+    )
+    .map((row) => ({ ...row, extra_numbers: secondaryNumbers(row.id) }));
   const numbers = db_.all(
     `SELECT DISTINCT n.* FROM numbers n
        LEFT JOIN extensions e ON e.number_id = n.id
-      WHERE n.account_id = ? OR e.account_id = ?
+       LEFT JOIN extension_numbers en ON en.number_id = n.id
+       LEFT JOIN extensions e2 ON e2.id = en.extension_id
+      WHERE n.account_id = ? OR e.account_id = ? OR e2.account_id = ?
       ORDER BY n.e164`,
-    [accountId, accountId]
+    [accountId, accountId, accountId]
   );
   return {
     lines,

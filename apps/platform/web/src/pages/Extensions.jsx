@@ -47,7 +47,10 @@ export default function Extensions() {
 
   const toggle = async (row, field, value) => {
     try {
-      await api.patch(`/extensions/${row.id}`, { [field]: value });
+      const result = await api.patch(`/extensions/${row.id}`, { [field]: value });
+      if (result?.scifDisabled) {
+        toast.success('Recording enabled', 'SCIF was turned off for this line so calls can be recorded.');
+      }
       load();
     } catch (err) {
       toast.error('Update failed', err.message);
@@ -103,6 +106,7 @@ export default function Extensions() {
                   <th>Direct number</th>
                   <th>Voicemail</th>
                   <th>DND</th>
+                  <th>Recording</th>
                   <th>Forward to</th>
                   <th>Status</th>
                   <th className="align-right">Actions</th>
@@ -155,6 +159,14 @@ export default function Extensions() {
                     </td>
                     <td>
                       <Switch checked={row.dnd} onChange={(value) => toggle(row, 'dnd', value)} label="" />
+                    </td>
+                    <td>
+                      <Switch
+                        checked={row.recordCalls}
+                        onChange={(value) => toggle(row, 'recordCalls', value)}
+                        label=""
+                        title={`Record calls on extension ${row.extension}`}
+                      />
                     </td>
                     <td className="tiny mono">{row.forwardTo || <span className="dim">—</span>}</td>
                     <td>
@@ -750,6 +762,7 @@ function EditExtension({ row, onClose, onSaved }) {
     email: row.email || '',
     forwardTo: row.forwardTo || '',
     voicemail: !!row.voicemail,
+    recordCalls: !!row.recordCalls,
     voiceAgentsOptOut: !!row.voiceAgentsOptOut,
   });
   const [greeting, setGreeting] = useState({
@@ -1017,6 +1030,7 @@ function EditExtension({ row, onClose, onSaved }) {
     if (form.email.trim() !== (row.email || '')) patch.email = form.email.trim();
     if (form.forwardTo.trim() !== (row.forwardTo || '')) patch.forwardTo = form.forwardTo.trim();
     if (form.voicemail !== !!row.voicemail) patch.voicemail = form.voicemail;
+    if (form.recordCalls !== !!row.recordCalls) patch.recordCalls = form.recordCalls;
     if (form.voiceAgentsOptOut !== !!row.voiceAgentsOptOut) patch.voiceAgentsOptOut = form.voiceAgentsOptOut;
     const greetingChanged =
       form.voicemail &&
@@ -1030,7 +1044,11 @@ function EditExtension({ row, onClose, onSaved }) {
     setBusy(true);
     setError('');
     try {
-      if (Object.keys(patch).length) await api.patch(`/extensions/${row.id}`, patch);
+      let scifOff = false;
+      if (Object.keys(patch).length) {
+        const saved = await api.patch(`/extensions/${row.id}`, patch);
+        scifOff = !!saved?.scifDisabled;
+      }
       let spoken = null;
       if (greetingChanged) {
         const result = await api.put(`/extensions/${row.id}/greeting`, { ...greeting, voice });
@@ -1038,11 +1056,13 @@ function EditExtension({ row, onClose, onSaved }) {
       }
       toast.success(
         'Extension updated',
-        spoken
-          ? 'The greeting has been recorded and is on the switch'
-          : patch.extension
-            ? `Calls to ${patch.extension} now ring this line`
-            : 'The switch has the change'
+        scifOff
+          ? 'Recording is on; SCIF was turned off for this line'
+          : spoken
+            ? 'The greeting has been recorded and is on the switch'
+            : patch.extension
+              ? `Calls to ${patch.extension} now ring this line`
+              : 'The switch has the change'
       );
       onSaved();
     } catch (err) {
@@ -1164,6 +1184,16 @@ function EditExtension({ row, onClose, onSaved }) {
         onChange={(value) => setForm({ ...form, voicemail: value })}
         label="Voicemail box"
       />
+      <Switch
+        checked={form.recordCalls}
+        onChange={(value) => setForm({ ...form, recordCalls: value })}
+        label="Record calls on this line"
+      />
+      {row.scif && form.recordCalls ? (
+        <p className="tiny dim" style={{ marginTop: -4 }}>
+          This line is SCIF. Saving turns SCIF off so the switch records its calls.
+        </p>
+      ) : null}
       {row.hasAccount && row.accountKind === 'customer' ? (
         <Switch
           checked={form.voiceAgentsOptOut}

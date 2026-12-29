@@ -285,6 +285,9 @@ CREATE TABLE IF NOT EXISTS extensions (
   -- 1 means the platform switched this extension off for non-payment, so
   -- reinstatement re-enables it and never an extension an operator disabled.
   suspended_by_billing INTEGER NOT NULL DEFAULT 0,
+  -- 1 records every call on this line at the switch, both directions. A SCIF
+  -- line is never recorded: arming SCIF clears this and the dialplan ignores it.
+  record_calls INTEGER NOT NULL DEFAULT 0,
   -- Whose line this is. NULL is a platform or staff extension, which is what
   -- every extension was before customers could hold one.
   account_id   TEXT REFERENCES accounts (id) ON DELETE SET NULL,

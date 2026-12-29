@@ -7,6 +7,7 @@ import { CALLER_ID_MODES, VOICE_MASKS, scifPolicy } from '../lib/scif.js';
 import { takeVoiceTicket, voiceGate } from '../lib/voiceprint.js';
 import { devicesFor, maybeRingForDial, maybeRingForParkedCall, pushStatus, registerDevice, removeDevice, ringExtension } from '../lib/push.js';
 import { normalizeNumber } from '../lib/e164.js';
+import { secondaryNumbers } from '../lib/extensions.js';
 import { applyAfterChange } from '../telephony/index.js';
 import { badRequest, forbidden, notFound, voiceRequired } from '../lib/errors.js';
 import { logEvent } from '../lib/audit.js';
@@ -114,20 +115,27 @@ function publicWssUrl(request) {
 
 /* -------------------------------------------------------------- policy -- */
 
-/** The agent that answers this extension's number decides how it is recorded. */
+/**
+ * The line's own recording switch, or the active voice agent on its number,
+ * decides how a call is recorded. A SCIF line is never recorded.
+ */
 function recordingPolicy(extension) {
-  if (!extension?.number_id) return { inbound: false, outbound: false, agent: null, source: 'none' };
-  const agent = db_.get(
-    `SELECT name, record_inbound, record_outbound FROM voice_agents
-      WHERE number_id = ? AND status = 'active'`,
-    [extension.number_id]
-  );
-  if (!agent) return { inbound: false, outbound: false, agent: null, source: 'none' };
+  if (!extension) return { inbound: false, outbound: false, agent: null, source: 'none' };
+  if (extension.scif) return { inbound: false, outbound: false, agent: null, source: 'scif' };
+  const agent = extension.number_id
+    ? db_.get(
+        `SELECT name, record_inbound, record_outbound FROM voice_agents
+          WHERE number_id = ? AND status = 'active'`,
+        [extension.number_id]
+      )
+    : null;
+  const line = !!extension.record_calls;
+  if (!line && !agent) return { inbound: false, outbound: false, agent: null, source: 'none' };
   return {
-    inbound: !!agent.record_inbound,
-    outbound: !!agent.record_outbound,
-    agent: agent.name,
-    source: 'voice-agent',
+    inbound: line || !!agent?.record_inbound,
+    outbound: line || !!agent?.record_outbound,
+    agent: agent?.name || null,
+    source: line ? 'line' : 'voice-agent',
   };
 }
 
@@ -391,9 +399,12 @@ export default async function softphoneRoutes(app) {
       extension: {
         extension: extension.extension,
         displayName: extension.display_name,
-        number: extension.number_id
-          ? db_.get('SELECT e164 FROM numbers WHERE id = ?', [extension.number_id])?.e164 || ''
-          : '',
+        number:
+          (extension.number_id
+            ? db_.get('SELECT e164 FROM numbers WHERE id = ?', [extension.number_id])?.e164
+            : '') ||
+          secondaryNumbers(extension.id)[0]?.e164 ||
+          '',
         voicemail: !!extension.voicemail,
       },
       // Digest authentication is the only WebRTC registration path chan_pjsip
@@ -480,7 +491,12 @@ export default async function softphoneRoutes(app) {
     const extension = extensionFor(request.body?.extension, account);
     const body = request.body || {};
     const patch = {};
-    if (body.scif !== undefined) patch.scif = v.bool(body.scif) ? 1 : 0;
+    if (body.scif !== undefined) {
+      patch.scif = v.bool(body.scif) ? 1 : 0;
+      // A SCIF line never records. Arming SCIF also turns the line's own
+      // recording switch off so the screen and the switch agree.
+      if (patch.scif === 1) patch.record_calls = 0;
+    }
     if (body.callerIdMode !== undefined) {
       patch.caller_id_mode = v.oneOf(body.callerIdMode, CALLER_ID_MODES, 'callerIdMode');
     }
