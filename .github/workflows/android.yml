@@ -1,0 +1,104 @@
+# Build the Telno softphone as an Android APK.
+#
+# The iOS workflow in ios.yml wraps the console in a Capacitor shell that loads
+# https://telno.services/softphone?window=1&scif=1, so the phone runs the live
+# console and a website change reaches it without a new build. Android gets the
+# same shell: Capacitor generates the Gradle project on the runner, the console
+# keeps the microphone and camera permissions, and Gradle produces an installable
+# debug APK. Publish it beside the iOS build in the platform's /data/mobile
+# directory, which app.js serves publicly at /mobile/.
+#
+# Run from Actions → Android → Run workflow, or push a tag android-v*.
+
+name: Android
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['android-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Build the Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install the Capacitor tooling
+        working-directory: apps/platform/native
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund
+          npm install --no-audit --no-fund @capacitor/android@^7.0.0
+
+      - name: Point the shell at the current console
+        working-directory: apps/platform/native
+        run: |
+          set -euo pipefail
+          npm run origin -- https://telno.services
+          grep -q "telno.services" capacitor.config.json
+          # cap sync copies webDir even when server.url is set, so it has to exist.
+          mkdir -p www
+          printf '<!doctype html><meta charset="utf-8"><title>Telno</title><p>Opening Telno…</p>\n' > www/index.html
+
+      - name: Generate the Android project
+        working-directory: apps/platform/native
+        run: |
+          set -euo pipefail
+          npx cap add android
+          npx cap sync android
+
+      - name: Allow the microphone and camera
+        working-directory: apps/platform/native/android/app/src/main
+        run: |
+          set -euo pipefail
+          sed -i 's|<application|<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <application|' AndroidManifest.xml
+          cat > java/us/innotel/scif/MainActivity.java <<'JAVA'
+          package us.innotel.scif;
+
+          import android.Manifest;
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  requestPermissions(new String[]{
+                      Manifest.permission.RECORD_AUDIO,
+                      Manifest.permission.CAMERA,
+                      Manifest.permission.MODIFY_AUDIO_SETTINGS
+                  }, 1001);
+              }
+          }
+          JAVA
+
+      - name: Build the debug APK
+        working-directory: apps/platform/native/android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          ls -l app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v5
+        with:
+          name: Telno-android-${{ github.run_number }}
+          path: apps/platform/native/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

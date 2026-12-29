@@ -184,6 +184,7 @@ export default function Site() {
           <a href="#product">Product</a>
           <a href="#ai-numbers">AI Numbers</a>
           <a href="#how">How it works</a>
+          <a href="#apps">Apps</a>
           <a href="#pricing">Pricing</a>
           <a href="#signup">Sign up</a>
           <a href="#faq">FAQ</a>
@@ -477,6 +478,51 @@ export default function Site() {
           </ol>
         </section>
 
+        <section id="apps" className="site-section">
+          <div className="site-section-head">
+            <h2>Take Telno with you.</h2>
+            <p>
+              Install the Telno softphone on your phone so calls ring wherever you are. The apps sign in to this
+              platform with the same account and connect to the same switch as the browser console.
+            </p>
+          </div>
+          <div className="site-cards">
+            <article className="site-card">
+              <span className="site-icon">
+                <Icon name="phone" size={18} />
+              </span>
+              <h3>Android</h3>
+              <p>
+                Download the Telno APK and open it on your Android phone. If Android asks, allow your browser to
+                install apps, then sign in with your Telno account.
+              </p>
+              <div className="site-cta" style={{ justifyContent: 'flex-start', marginTop: 12 }}>
+                <a className="btn primary" href="/mobile/telno-android.apk" download>
+                  Download Android APK
+                </a>
+              </div>
+            </article>
+            <article className="site-card">
+              <span className="site-icon">
+                <Icon name="phone" size={18} />
+              </span>
+              <h3>iPhone &amp; iPad</h3>
+              <p>
+                Download the Telno iPhone app (.ipa). It is signed for Apple distribution, so install it through
+                TestFlight or Apple Configurator on a Mac.
+              </p>
+              <div className="site-cta" style={{ justifyContent: 'flex-start', marginTop: 12 }}>
+                <a className="btn primary" href="/mobile/telno-ios.ipa" download>
+                  Download iPhone app
+                </a>
+              </div>
+              <p className="tiny dim" style={{ marginTop: 8 }}>
+                App Store and TestFlight links will appear here once Apple has approved the listing.
+              </p>
+            </article>
+          </div>
+        </section>
+
         <section id="pricing" className="site-section">
           <div className="site-section-head">
             <h2>Pricing.</h2>
@@ -702,6 +748,7 @@ export default function Site() {
         </div>
         <nav aria-label="Footer">
           <a href="#product">Product</a>
+          <a href="#apps">Apps</a>
           <a href="#pricing">Pricing</a>
           <a href="#signup">Sign up</a>
           <a href="#faq">FAQ</a>

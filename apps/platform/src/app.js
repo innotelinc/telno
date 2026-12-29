@@ -232,6 +232,24 @@ export async function buildApp(opts = {}) {
       { prefix: '/download/' }
     );
 
+    // The phone apps are public downloads: the Android APK and the iOS build for
+    // the Telno softphone. They live on the data volume beside the releases so
+    // publishing a new build does not need a new image, and unlike /download/
+    // they are meant for every visitor — no session or installer key required.
+    const mobile = join(config.dataDir, 'mobile');
+    mkdirSync(mobile, { recursive: true });
+    await app.register(
+      async (scoped) => {
+        await scoped.register(fastifyStatic, {
+          root: mobile,
+          decorateReply: false,
+          index: false,
+          list: false,
+        });
+      },
+      { prefix: '/mobile/' }
+    );
+
     app.setNotFoundHandler((request, reply) => {
       if (request.url.startsWith('/api/')) {
         return reply.status(404).send({ error: { code: 'not_found', message: 'Unknown endpoint' } });
@@ -244,7 +262,7 @@ export async function buildApp(opts = {}) {
       // /assets/ because /d/<host> paths legitimately end in a TLD. A release
       // that is not there is the same kind of answer: the installer has to be
       // told "no archive" rather than handed a page and told to load it.
-      if (request.url.startsWith('/assets/') || request.url.startsWith('/download/')) {
+      if (request.url.startsWith('/assets/') || request.url.startsWith('/download/') || request.url.startsWith('/mobile/')) {
         return reply.status(404).send({ error: { code: 'not_found', message: 'Not found' } });
       }
       return reply.type('text/html').sendFile('index.html');
