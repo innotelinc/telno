@@ -44,6 +44,7 @@ export default function Trunks() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -120,6 +121,9 @@ export default function Trunks() {
               <div className="row" style={{ marginTop: 14 }}>
                 <Switch checked={trunk.enabled} onChange={(value) => toggle(trunk, value)} label="Enabled" />
                 <div className="spacer" />
+                <Button size="sm" variant="ghost" icon="edit" onClick={() => setEditing(trunk)}>
+                  Edit
+                </Button>
                 <Button size="sm" variant="ghost" icon="trash" onClick={() => remove(trunk)}>
                   Delete
                 </Button>
@@ -136,7 +140,62 @@ export default function Trunks() {
       )}
 
       {creating ? <CreateTrunk onClose={() => setCreating(false)} onSaved={load} /> : null}
+      {editing ? <EditTrunk trunk={editing} onClose={() => setEditing(null)} onSaved={load} /> : null}
     </>
+  );
+}
+
+function EditTrunk({ trunk, onClose, onSaved }) {
+  const toast = useToast();
+  const [name, setName] = useState(trunk.name || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const submit = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api.patch(`/trunks/${trunk.id}`, { name });
+      toast.success(
+        'Trunk updated',
+        result.applied?.error
+          ? `Saved, but the switch did not reload: ${result.applied.error}`
+          : 'The new name is shown to customers in My Telno'
+      );
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="Edit trunk"
+      subtitle={trunk.provider ? `${trunk.provider} · ${trunk.host}` : trunk.host}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={submit} loading={busy} disabled={!name.trim()}>Save name</Button>
+        </>
+      }
+    >
+      <Input
+        label="Name"
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        placeholder="Telno"
+        hint="Shown to customers in My Telno instead of the wholesale carrier, for example Telno or Innotel. Letters, digits, dot, dash and underscore."
+        autoFocus
+      />
+      {error ? <p className="tiny" style={{ color: 'var(--danger)' }}>{error}</p> : null}
+      <p className="tiny dim">
+        The switch regenerates the trunk endpoint and outbound route when the name changes.
+      </p>
+    </Modal>
   );
 }
 
@@ -145,7 +204,7 @@ function CreateTrunk({ onClose, onSaved }) {
   const [kind, setKind] = useState('voipms');
   const [pop, setPop] = useState('atlanta');
   const [form, setForm] = useState({
-    name: 'voip.ms',
+    name: 'Telno',
     provider: 'voipms',
     host: 'atlanta.voip.ms',
     username: '',
@@ -163,7 +222,7 @@ function CreateTrunk({ onClose, onSaved }) {
     if (value === 'voipms') {
       setForm((current) => ({
         ...current,
-        name: current.name || 'voip.ms',
+        name: current.name || 'Telno',
         provider: 'voipms',
         host: `${pop}.voip.ms`,
         codecs: 'ulaw,alaw',
@@ -222,8 +281,8 @@ function CreateTrunk({ onClose, onSaved }) {
           label="Name"
           value={form.name}
           onChange={(event) => setForm({ ...form, name: event.target.value })}
-          placeholder="primary"
-          hint="Letters, digits, dot, dash"
+          placeholder="Telno"
+          hint="Shown to customers in My Telno instead of the carrier name. Letters, digits, dot, dash and underscore."
           autoFocus
         />
         {kind === 'voipms' ? (

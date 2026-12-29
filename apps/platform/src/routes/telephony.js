@@ -910,6 +910,12 @@ export default async function telephonyRoutes(app) {
     if (!row) throw notFound('Trunk not found');
     const body = request.body || {};
     const patch = {};
+    if (body.name !== undefined) {
+      const name = v.str(body.name, { name: 'name', max: 40, pattern: /^[A-Za-z0-9_.-]+$/ });
+      const taken = db_.get('SELECT id FROM trunks WHERE name = ? AND id <> ?', [name, row.id]);
+      if (taken) throw conflict(`Trunk ${name} already exists`);
+      patch.name = name;
+    }
     if (body.host !== undefined) patch.host = v.str(body.host, { name: 'host', max: 120, pattern: /^[A-Za-z0-9.:_-]+$/ });
     if (body.username !== undefined) patch.username = v.str(body.username, { name: 'username', max: 80, required: false });
     if (body.secret !== undefined) patch.secret = v.str(body.secret, { name: 'secret', max: 200, required: false });
@@ -921,7 +927,7 @@ export default async function telephonyRoutes(app) {
     if (!Object.keys(patch).length) throw badRequest('Nothing to update');
     const sets = Object.keys(patch).map((k) => `${k} = ?`).join(', ');
     db_.run(`UPDATE trunks SET ${sets}, updated_at = ? WHERE id = ?`, [...Object.values(patch), now(), row.id]);
-    logEvent({ actor:   actorOf(request), action: 'telephony.trunk_updated', subject: row.name, ip: request.ip });
+    logEvent({ actor:   actorOf(request), action: 'telephony.trunk_updated', subject: patch.name || row.name, ip: request.ip });
     return { trunk: trunkView(db_.get('SELECT * FROM trunks WHERE id = ?', [row.id])) };
   });
 

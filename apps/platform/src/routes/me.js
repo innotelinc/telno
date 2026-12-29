@@ -342,13 +342,21 @@ export default async function meRoutes(app) {
     });
 
     // One row per carrier, not per DID: this is connectivity, not a bill.
+    // The customer sees the trunk's editable name, never the wholesale carrier
+    // it registers with. Prefer an enabled trunk when a provider has several.
+    const trunkNames = new Map();
+    for (const trunk of db_.all('SELECT name, provider FROM trunks ORDER BY enabled DESC, name')) {
+      const key = String(trunk.provider || '').trim().toLowerCase();
+      if (key && !trunkNames.has(key)) trunkNames.set(key, trunk.name);
+    }
     const carriers = new Map();
     for (const number of scope.numbers) {
-      const key = number.provider || number.carrier || 'Telno';
-      const entry = carriers.get(key) || { provider: key, numbers: 0, regions: new Set(), status: number.status };
+      const key = String(number.provider || number.carrier || '').trim().toLowerCase();
+      const name = trunkNames.get(key) || 'Telno';
+      const entry = carriers.get(name) || { name, numbers: 0, regions: new Set(), status: number.status };
       entry.numbers += 1;
       if (number.region) entry.regions.add(number.region);
-      carriers.set(key, entry);
+      carriers.set(name, entry);
     }
 
     const routing = scope.numbers.map((number) => {
@@ -382,7 +390,7 @@ export default async function meRoutes(app) {
       items: {
         extensions,
         trunks: [...carriers.values()].map((entry) => ({
-          provider: entry.provider,
+          name: entry.name,
           numbers: entry.numbers,
           regions: [...entry.regions].join(', '),
           status: entry.status,

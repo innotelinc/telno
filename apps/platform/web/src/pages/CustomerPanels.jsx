@@ -1425,8 +1425,8 @@ export function TrunksTab() {
             </thead>
             <tbody>
               {rows.map((trunk) => (
-                <tr key={trunk.provider}>
-                  <td>{trunk.provider}</td>
+                <tr key={trunk.name || trunk.provider}>
+                  <td>{trunk.name || trunk.provider}</td>
                   <td className="mono">{trunk.numbers}</td>
                   <td className="tiny dim">{trunk.regions || '—'}</td>
                   <td>
