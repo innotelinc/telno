@@ -7,9 +7,10 @@
  *                                                    plain HTTP and so does the
  *                                                    microphone policy)
  *
- * The shell loads the softphone that is already deployed, so there is one build
- * to reason about: the app is the window onto it, and the platform remains the
- * thing that enforces encryption, caller ID and recording.
+ * The shell loads the full console that is already deployed, so there is one
+ * build to reason about: the app signs in to the console and shows the same
+ * screens as the browser, and the platform remains the thing that enforces
+ * encryption, caller ID and recording.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -34,10 +35,11 @@ if (url.protocol !== 'https:' && !/^(localhost|127\.0\.0\.1|192\.168\.|10\.)/.te
 
 const file = resolve(process.cwd(), 'capacitor.config.json');
 const config = JSON.parse(readFileSync(file, 'utf8'));
-const base = `${url.origin}${url.pathname.replace(/\/$/, '')}`;
+const path = url.pathname.replace(/\/+$/, '').replace(/\/softphone$/, '');
+const base = `${url.origin}${path}`;
 config.server = config.server || {};
-config.server.url = `${base.includes('/softphone') ? base : `${base}/softphone`}?window=1&scif=1`;
+config.server.url = `${base}/`;
 config.server.cleartext = url.protocol === 'http:';
 config.server.allowNavigation = [url.hostname, `*.${url.hostname}`];
 writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
-console.log(`SCIF app will open ${config.server.url}`);
+console.log(`Telno app will open ${config.server.url}`);

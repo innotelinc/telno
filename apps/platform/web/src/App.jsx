@@ -41,7 +41,7 @@ import Setup, { useSetupStatus } from './pages/Setup.jsx';
 import Onboarding from './pages/Onboarding.jsx';
 import Recordings from './pages/Recordings.jsx';
 import { productName } from './product.js';
-import { isNativeApp } from './native.js';
+import { isNativeApp, isNativeShell } from './native.js';
 
 const PAGES = [
   { path: '/', title: 'Dashboard', subtitle: 'Platform and registry at a glance', Component: Dashboard },
@@ -154,7 +154,7 @@ function Router() {
     // somebody in, so an unrecognised visitor goes to the sign-in, never the shop
     // window. On an edge host the sign-in screen asks the proxy and, when it
     // answers 202, comes straight back to the console.
-    if (pathname === '/' && !isNativeApp() && !edgeHost) return <Site />;
+    if (pathname === '/' && !isNativeApp() && !isNativeShell() && !edgeHost) return <Site />;
     navigate('/login', { replace: true });
     return <Login />;
   }

@@ -1,9 +1,9 @@
-# Build the Telno softphone as an Android APK.
+# Build the Telno system console as an Android APK.
 #
 # The iOS workflow in ios.yml wraps the console in a Capacitor shell that loads
-# https://telno.services/softphone?window=1&scif=1, so the phone runs the live
-# console and a website change reaches it without a new build. Android gets the
-# same shell: Capacitor generates the Gradle project on the runner, the console
+# https://telno.services/, so the phone signs in to the live console and a
+# website change reaches it without a new build. Android gets the same shell:
+# Capacitor generates the Gradle project on the runner, the console
 # keeps the microphone and camera permissions, and Gradle produces an installable
 # debug APK. Publish it beside the iOS build in the platform's /data/mobile
 # directory, which app.js serves publicly at /mobile/.

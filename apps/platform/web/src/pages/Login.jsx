@@ -199,7 +199,7 @@ export default function Login() {
       <div className="auth-form-wrap">
         <form className="auth-form" onSubmit={submit} noValidate>
           <div>
-            <h2>{sso ? 'Sign in' : 'Customer Portal'}</h2>
+            <h2>{product?.host === 'my.telno.services' ? 'Sign in to My Telno' : 'Sign in to Telno'}</h2>
           </div>
 
           {sso ? (

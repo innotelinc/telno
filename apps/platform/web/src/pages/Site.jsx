@@ -482,8 +482,8 @@ export default function Site() {
           <div className="site-section-head">
             <h2>Take Telno with you.</h2>
             <p>
-              Install the Telno softphone on your phone so calls ring wherever you are. The apps sign in to this
-              platform with the same account and connect to the same switch as the browser console.
+              Install the Telno app on your phone. Both apps sign in to your Telno account and open the full system
+              console — the same screens, lines and switch as the browser.
             </p>
           </div>
           <div className="site-cards">
@@ -493,8 +493,8 @@ export default function Site() {
               </span>
               <h3>Android</h3>
               <p>
-                Download the Telno APK and open it on your Android phone. If Android asks, allow your browser to
-                install apps, then sign in with your Telno account.
+                Download the Telno Android app and open it on your Android phone. If Android asks, allow your
+                browser to install apps, then sign in with your Telno account.
               </p>
               <div className="site-cta" style={{ justifyContent: 'flex-start', marginTop: 12 }}>
                 <a className="btn primary" href="/mobile/telno-android.apk" download>
@@ -508,8 +508,8 @@ export default function Site() {
               </span>
               <h3>iPhone &amp; iPad</h3>
               <p>
-                Download the Telno iPhone app (.ipa). It is signed for Apple distribution, so install it through
-                TestFlight or Apple Configurator on a Mac.
+                Download the Telno iPhone app (.ipa). It opens the same system console and is signed for Apple
+                distribution, so install it through TestFlight or Apple Configurator on a Mac.
               </p>
               <div className="site-cta" style={{ justifyContent: 'flex-start', marginTop: 12 }}>
                 <a className="btn primary" href="/mobile/telno-ios.ipa" download>

@@ -150,12 +150,11 @@ jobs:
         working-directory: apps/platform/native
         run: npm install --no-audit --no-fund
 
-      # The app is the softphone window onto the current console, so it loads the
+      # The app opens the full system console and signs in to it, so it loads the
       # console the platform is serving rather than a copy compiled into the
-      # .ipa. That copy was a second generation of the UI — it drifted, and the
-      # phone showed a sign-in screen the site had already replaced. There is one
-      # console now; a release of it reaches the phone without a new build, and
-      # what the binary owns is the native part (CallKit, PushKit, speech, Face ID).
+      # .ipa. There is one console; a release of it reaches the phone without a
+      # new build, and what the binary owns is the native part (CallKit, PushKit,
+      # speech, Face ID).
       - name: Point the shell at the current console
         working-directory: apps/platform/native
         run: |
