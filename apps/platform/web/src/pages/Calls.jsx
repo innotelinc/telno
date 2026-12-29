@@ -99,7 +99,6 @@ export default function Calls({ embedded = false, recordedOnly = false }) {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [retention, setRetention] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [openId, setOpenId] = useState('');
@@ -118,7 +117,6 @@ export default function Calls({ embedded = false, recordedOnly = false }) {
         setItems(calls.items);
         setHasMore(!!calls.hasMore);
         setStats(statsData);
-        setRetention(calls.retention || null);
         setError('');
       } catch (err) {
         setError(err.message || 'Could not load calls');
@@ -184,22 +182,6 @@ export default function Calls({ embedded = false, recordedOnly = false }) {
       ) : (
         <PageHeader title="Call history" subtitle="Ingested from the switch over AMI; idempotent on call id" />
       )}
-
-      {retention ? (
-        <div className="inline-notice" style={{ marginBottom: 14, alignItems: 'flex-start' }}>
-          <Icon name="shield" size={16} />
-          <div>
-            <strong style={{ fontSize: '0.8125rem' }}>Call history is retained evidence.</strong>
-            <p className="tiny dim" style={{ margin: '2px 0 0' }}>
-              Customers, users and staff cannot delete a call or its recording. Only{' '}
-              {retention.primaryAdmin}’s admin identities can authorize a recording replacement.
-              {retention.canRemove
-                ? ' Your account is on that list; a replacement is written to the audit trail.'
-                : ` The primary admin is ${retention.primaryEmail}.`}
-            </p>
-          </div>
-        </div>
-      ) : null}
 
       <div className="grid stats">
         <Stat label="Last 24h" value={last24.total} foot="All directions" />

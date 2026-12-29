@@ -281,6 +281,29 @@ test('an inventory is refused, not faked, without a service token', async () => 
   assert.equal(called, false);
 });
 
+test('the portal health check bypasses the sign-in gate', async () => {
+  const seen = [];
+  const server = await stub(async (request, response) => {
+    seen.push(request.url);
+    if (request.url === '/health') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ status: 'ok', service: 'ontrak-portal' }));
+      return;
+    }
+    response.writeHead(307, { location: '/login' });
+    response.end();
+  });
+  try {
+    const client = createOntrakClient({ portalUrl: server.url });
+    const status = await client.portalStatus();
+    assert.deepEqual(seen, ['/health']);
+    assert.equal(status.state, 'up');
+    assert.equal(status.statusCode, 200);
+  } finally {
+    await server.close();
+  }
+});
+
 test('a sign-in redirect is health: the portal is answering, it just wants a session', async () => {
   const server = await stub(async (request, response) => {
     response.writeHead(307, { location: '/login' });

@@ -128,19 +128,28 @@ export function createOntrakClient(options = {}) {
   }
 
   /**
-   * The portal's own front door. A 307 to /login is health, not failure: the
-   * question is whether the console is serving, not whether we are signed in.
+   * The portal's own front door.
+   *
+   * Ask the public `/health` route rather than `/`: the dashboard sends a
+   * signed-out browser to the sign-in gate, and the gate must not hide whether
+   * the console is serving. The health route is the portal's own liveness
+   * answer, so this check bypasses the gate without a session. A deployment
+   * that predates that route still gets the redirect-aware `/` fallback.
    */
   async function portalStatus() {
     const started = performance.now();
-    const response = await call(`${portalUrl}/`);
-    const reachable =
-      (response.status >= 200 && response.status < 400) ||
-      response.status === 401 ||
-      response.status === 403;
+    let response = await call(`${portalUrl}/health`);
+    let payload = await json(response);
+    if (response.status === 404) {
+      response = await call(`${portalUrl}/`);
+      payload = await json(response);
+    }
+    const redirected = response.status >= 300 && response.status < 400;
+    const healthy = response.ok && (payload === null || payload.status === 'ok' || !payload.error);
+    const reachable = healthy || redirected || response.status === 401 || response.status === 403;
     return {
       url: portalUrl,
-      state: !reachable ? 'down' : response.status >= 300 ? 'sign-in' : 'up',
+      state: !reachable ? 'down' : healthy ? 'up' : 'sign-in',
       statusCode: response.status,
       latencyMs: Math.round(performance.now() - started),
       redirect: text(response.headers.get('location')).slice(0, 200),

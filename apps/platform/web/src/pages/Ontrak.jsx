@@ -270,8 +270,8 @@ export default function Ontrak() {
                 {portal?.redirect ? <span className="tiny dim">→ {portal.redirect}</span> : null}
               </div>
               <p className="tiny dim" style={{ margin: 0 }}>
-                A redirect to a sign-in page is health, not failure: the portal is supposed to gate its
-                dashboard. The account table and the Network's hosts come from OnTrak Sync, the same
+                The status check asks the portal&apos;s public /health route, so the sign-in gate does not
+                block it. The account table and the Network&apos;s hosts come from OnTrak Sync, the same
                 authority the portal itself uses, with a token held on this server and never sent to a
                 browser.
               </p>
